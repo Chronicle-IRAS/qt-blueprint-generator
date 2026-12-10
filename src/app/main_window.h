@@ -16,7 +16,9 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <functional>
+#include <memory>
 class BlueprintV2EditDialog;
+class BlueprintV2LayoutStore;
 
 class BlueprintScene;
 class BlueprintV2Reader;
@@ -64,6 +66,11 @@ public:
     void openV2Project(const QString &directory, const QString &trustedBundlePath = {});
     bool isV2Mode() const { return m_v2Mode; }
     void exitV2Mode();
+    bool saveV2Layout();
+    bool isV2SemanticModified() const { return m_v2Mode && !m_v2Edits.isEmpty(); }
+    bool isV2LayoutModified() const { return m_v2Mode && m_v2LayoutDirty; }
+    bool isV2LayoutWritable() const { return m_v2Mode && m_v2LayoutWritable; }
+    BlueprintV2View *v2View() const { return m_v2View; }
     void setV2ReaderConfiguration(const QString &nodeExecutable, const QString &entryPoint, int timeoutMs = 15000);
     bool saveProject();
     bool saveProjectAs(const QString &projectDirectory);
@@ -80,6 +87,7 @@ signals:
     void v2LoadFinished(bool success);
     void v2PreviewFinished(bool success);
     void v2SaveFinished(bool success);
+    void v2LayoutSaveFinished(bool success);
 
 protected:
     void changeEvent(QEvent *event) override;
@@ -93,19 +101,33 @@ private:
     void finishV2Operation(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
     void acceptV2Load(const QJsonObject &reply, const QString &directory, const QJsonObject &registry);
     void editV2Values();
+    bool saveV2LayoutInternal(bool bumpInteractionEpoch);
+    void clearV2Resume();
+    void updateV2LayoutUi();
     bool confirmV2Transition(std::function<void()> resume);
     void leaveV2Mode();
+    enum class V2LayoutNotice { None, OpenFailed, Saved, SaveFailed };
     QJsonObject m_v2Registry, m_pendingV2Registry, m_v2Baseline, m_v2Accepted;
     QJsonArray m_v2Edits, m_v2CandidateEdits;
     QString m_v2Operation;
     bool m_v2Uncertain = false;
     QPointer<BlueprintV2EditDialog> m_v2Dialog;
     std::function<void()> m_v2Resume;
+    quint64 m_v2ResumeEpoch = 0;
+    quint64 m_v2ResumeSerial = 0;
+    quint64 m_v2ResumeInteractionEpoch = 0;
+    QString m_v2ResumeDirectory;
     quint64 m_v2InteractionEpoch = 0;
+    std::unique_ptr<BlueprintV2LayoutStore> m_v2LayoutStore;
+    bool m_v2LayoutWritable = false;
+    bool m_v2LayoutDirty = false;
+    bool m_suppressV2LayoutDirty = false;
+    V2LayoutNotice m_v2LayoutNotice = V2LayoutNotice::None;
+    QString m_v2LayoutErrorDetail;
     BlueprintV2Reader *m_v2Reader = nullptr;
     BlueprintV2View *m_v2View = nullptr;
     QStackedWidget *m_canvasStack = nullptr;
-    QAction *m_openV2Action = nullptr, *m_exitV2Action = nullptr;
+    QAction *m_openV2Action = nullptr, *m_exitV2Action = nullptr, *m_saveV2LayoutAction = nullptr;
     bool m_v2Mode = false;
     bool m_legacyPropertiesVisible = true, m_legacyBuildVisible = true;
     QString m_v2Directory, m_pendingV2Directory;

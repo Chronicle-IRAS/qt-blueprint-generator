@@ -3,6 +3,8 @@
 #include "editor/node_item.h"
 #include "app/blueprint_v2_reader.h"
 #include "app/blueprint_v2_edit_dialog.h"
+#include "app/blueprint_v2_layout.h"
+#include "app/blueprint_v2_view.h"
 #include "app/workspace_browser_widget.h"
 #include "blueprint/blueprint_project_store.h"
 #include "ai/ai_client.h"
@@ -34,6 +36,21 @@
 #include <QWheelEvent>
 #include <QDialogButtonBox>
 #include <QProcess>
+#include <QCryptographicHash>
+#include <QStandardPaths>
+#include <QJsonObject>
+#include <QFileInfo>
+#include <QGraphicsScene>
+#include <QGraphicsRectItem>
+#include <QGraphicsLineItem>
+#include <QLineF>
+#include <QMouseEvent>
+#include <QHash>
+#include <QStringList>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <functional>
+#include <cmath>
 
 namespace {
 QByteArray read(const QString &path) { QFile file(path); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(); }
@@ -90,6 +107,111 @@ void prepareGeneration(MainWindow &w,const QString &workspace) {
     }
     QVERIFY(w.scene()->connectNodes("start","logic"));QVERIFY(w.scene()->connectNodes("logic","end"));w.scene()->nodeItem("logic")->setSelected(true);
 }
+
+// Single source of truth: the store resolves the external layout path, so the tests never
+// maintain an independent hash of the canonicalization scheme.
+QString v2LayoutFilePathFor(const QString &blueprintFile) {
+    return BlueprintV2LayoutStore::pathForBlueprint(blueprintFile);
+}
+bool v2PointsNear(const QPointF &lhs, const QPointF &rhs, double epsilon = 1e-6) {
+    return qAbs(lhs.x() - rhs.x()) <= epsilon && qAbs(lhs.y() - rhs.y()) <= epsilon;
+}
+bool v2OnGrid(qreal value) {
+    const qreal step = BlueprintV2View::GridStep;
+    return qAbs(value - std::round(value / step) * step) <= 1e-6;
+}
+qreal v2GridFraction(qreal value) {
+    const qreal step = BlueprintV2View::GridStep;
+    return value - std::floor(value / step) * step;
+}
+QGraphicsItem *v2NodeForIndex(QGraphicsScene *scene, int sourceIndex) {
+    for (QGraphicsItem *item : scene->items())
+        if (item->data(0).isValid() && item->data(0).toInt() == sourceIndex) return item;
+    return nullptr;
+}
+void v2SendHeldMouseMove(QGraphicsView *view, const QPoint &position, Qt::MouseButton held,
+                         Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    QMouseEvent event(QEvent::MouseMove, QPointF(position), QPointF(view->viewport()->mapToGlobal(position)),
+                      Qt::NoButton, held, modifiers);
+    QApplication::sendEvent(view->viewport(), &event);
+}
+void v2SendWheel(QGraphicsView *view, int deltaY) {
+    const QPoint anchor = view->viewport()->rect().center();
+    QWheelEvent wheel(anchor, view->viewport()->mapToGlobal(anchor), QPoint(), QPoint(0, deltaY),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(view->viewport(), &wheel);
+}
+bool v2WaitFor(const std::function<bool()> &predicate, int timeoutMs = 20000) {
+    QElapsedTimer elapsed; elapsed.start();
+    while (!predicate() && elapsed.elapsed() < timeoutMs) QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    return predicate();
+}
+bool v2Open(MainWindow &w, const QString &directory, const QString &bundlePath = {}) {
+    QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+    w.openV2Project(directory, bundlePath);
+    if (!v2WaitFor([&] { return !loaded.isEmpty(); })) return false;
+    return loaded.constFirst().at(0).toBool();
+}
+bool v2DragNode(MainWindow &w, int sourceIndex, const QPoint &delta) {
+    BlueprintV2View *view = w.v2View();
+    if (!view) return false;
+    QGraphicsView *graphics = view->graphicsView();
+    QGraphicsItem *item = v2NodeForIndex(graphics->scene(), sourceIndex);
+    if (!item) return false;
+    graphics->centerOn(item->sceneBoundingRect().center());
+    QCoreApplication::processEvents();
+    const QPoint start = graphics->mapFromScene(item->sceneBoundingRect().center());
+    QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+    v2SendHeldMouseMove(graphics, start + delta, Qt::LeftButton);
+    QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, start + delta);
+    return true;
+}
+QPointF v2LayoutPosition(const QString &layoutPath, const QString &id, bool *found = nullptr) {
+    if (found) *found = false;
+    const QJsonArray positions = QJsonDocument::fromJson(read(layoutPath)).object().value(QStringLiteral("positions")).toArray();
+    for (const QJsonValue &value : positions) {
+        const QJsonObject position = value.toObject();
+        if (position.value(QStringLiteral("id")).toString() == id) {
+            if (found) *found = true;
+            return QPointF(position.value(QStringLiteral("x")).toDouble(), position.value(QStringLiteral("y")).toDouble());
+        }
+    }
+    return QPointF();
+}
+// Drive the modal prompt by role and record a mismatch if its button is unavailable.
+class PromptSequence {
+public:
+    explicit PromptSequence(QVector<QMessageBox::ButtonRole> roles, int deadlineMs = 25000)
+        : m_roles(std::move(roles)) {
+        m_timer.setInterval(10);
+        QObject::connect(&m_timer, &QTimer::timeout, [this] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box || box == m_last) return;
+            m_last = box; ++seen;
+            const auto role = m_next < m_roles.size() ? m_roles.at(m_next++) : QMessageBox::RejectRole;
+            if (clickRole(box, role)) { chosen << role; return; }
+            // Never silently choose a different role: record the mismatch and abort.
+            chosen << QMessageBox::InvalidRole;
+            box->reject();
+        });
+        m_timer.start();
+        m_deadline.setSingleShot(true);
+        QObject::connect(&m_deadline, &QTimer::timeout, [] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) box->reject();
+        });
+        m_deadline.start(deadlineMs);
+    }
+    int seen = 0;
+    QVector<QMessageBox::ButtonRole> chosen;
+private:
+    static bool clickRole(QMessageBox *box, QMessageBox::ButtonRole role) {
+        for (auto *button : box->buttons())
+            if (box->buttonRole(button) == role && button->isEnabled()) { button->click(); return true; }
+        return false;
+    }
+    QVector<QMessageBox::ButtonRole> m_roles; qsizetype m_next = 0;
+    QPointer<QMessageBox> m_last; QTimer m_timer, m_deadline;
+};
 }
 class BlueprintV2GuiTest : public QObject {
  Q_OBJECT
@@ -338,7 +460,12 @@ private slots:
    QApplication::sendEvent(view->viewport(),&zoom); QVERIFY(view->transform().m11()>scale);
    w.findChild<QAction *>("resetLayoutAction")->trigger(); QCoreApplication::processEvents();
    QVERIFY(!legacyProperties->isVisible()); QVERIFY(!legacyBuild->isVisible());
+   // The wheel zoom dirtied the layout, so returning to Schema 1 prompts: discard it.
+   PromptSequence exitPrompt({QMessageBox::DestructiveRole});
    w.exitV2Mode(); QCOMPARE(legacyProperties->isVisible(),propertiesVisible); QCOMPARE(legacyBuild->isVisible(),buildVisible);
+   QCOMPARE(exitPrompt.seen, 1);
+   QCOMPARE(exitPrompt.chosen.size(), 1);
+   QCOMPARE(int(exitPrompt.chosen.at(0)), int(QMessageBox::DestructiveRole));
  }
  void failedLoadsPreserveProjectAndDirtyHistory() {
    QTemporaryDir temp; MainWindow w; configure(w);QVERIFY(w.addNodeOfType(NodeType::Start));const auto prior=w.document();const auto title=w.windowTitle();const auto undo=w.scene()->undoStack()->count();
@@ -496,6 +623,737 @@ private slots:
    auto *generate=w.findChild<QAction *>("generateSelectedNodeAction");QVERIFY(generate->isEnabled());generate->trigger();QVERIFY(client);client->reply();QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());const auto before=files(workspace.path());
    QPointer<CandidateReviewDialog> review=w.findChild<CandidateReviewDialog *>();write(invalid.filePath("blueprint.json"),"{");QSignalSpy done(&w,&MainWindow::v2LoadFinished);w.openV2Project(invalid.path());QTRY_COMPARE_WITH_TIMEOUT(done.size(),1,20000);QVERIFY(!done[0][0].toBool());QVERIFY(review);QVERIFY(review->isVisible());
    w.openV2Project(QStringLiteral(V2_FIXTURE_DIR));QTRY_COMPARE_WITH_TIMEOUT(done.size(),2,20000);QVERIFY(done[1][0].toBool());QTRY_VERIFY(!review || !review->isVisible());QCOMPARE(files(workspace.path()),before);QVERIFY(!generate->isEnabled());
+ }
+ void v2LayoutDragUpdatesEdgesMidDragAndPersistsViewport() {
+   QTemporaryDir project; QVERIFY(project.isValid());
+   const QByteArray original = read(fixture("blueprint.json"));
+   write(project.filePath("blueprint.json"), original);
+
+   MainWindow w; configure(w); w.resize(1100, 700); w.show(); QCoreApplication::processEvents();
+   QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+   w.openV2Project(project.path());
+   QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 20000); QVERIFY(loaded[0][0].toBool()); QVERIFY(w.isV2Mode());
+   BlueprintV2View *view = w.v2View(); QVERIFY(view);
+   QGraphicsView *graphics = view->graphicsView(); QVERIFY(graphics);
+   QCoreApplication::processEvents();
+
+   QGraphicsItem *source = v2NodeForIndex(graphics->scene(), 0); QVERIFY(source);
+   graphics->centerOn(source->sceneBoundingRect().center()); QCoreApplication::processEvents();
+   const QPointF before = source->pos();
+   QHash<QGraphicsLineItem *, QLineF> linesBefore;
+   for (QGraphicsItem *item : graphics->scene()->items())
+     if (auto *line = dynamic_cast<QGraphicsLineItem *>(item)) linesBefore.insert(line, line->line());
+   QVERIFY2(!linesBefore.isEmpty(), "the fixture has resolvable edges to track");
+
+   const QPoint start = graphics->mapFromScene(source->sceneBoundingRect().center());
+   QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+   v2SendHeldMouseMove(graphics, start + QPoint(90, 60), Qt::LeftButton);
+   // Mid-drag, before release: the node has moved and connected edge geometry follows.
+   QVERIFY2(source->pos() != before, "a real drag must move the node");
+   bool edgeFollowed = false;
+   for (auto it = linesBefore.cbegin(); it != linesBefore.cend(); ++it)
+     if (it.key()->line() != it.value()) edgeFollowed = true;
+   QVERIFY2(edgeFollowed, "edge geometry must update during the drag, before release");
+   QVERIFY(w.isV2LayoutModified());
+   QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, start + QPoint(90, 60));
+   const QPointF after = source->pos();
+   QVERIFY(v2PointsNear(view->nodePosition(0), after));
+
+   const BlueprintV2Layout exported = view->exportLayout();
+   QVERIFY(exported.positions.contains(QStringLiteral("source")));
+   QVERIFY(v2PointsNear(exported.center, view->viewportCenter()));
+   QVERIFY(qAbs(exported.zoom - view->viewportZoom()) <= 1e-9);
+   QCOMPARE(read(project.filePath("blueprint.json")), original);
+
+   QAction *saveLayoutAction = w.findChild<QAction *>(QStringLiteral("saveV2LayoutAction"));
+   QVERIFY(saveLayoutAction);
+   QVERIFY2(saveLayoutAction->isEnabled(), "the explicit layout save action is enabled after a drag");
+   QSignalSpy layoutSaved(&w, &MainWindow::v2LayoutSaveFinished);
+   saveLayoutAction->trigger();
+   QTRY_COMPARE_WITH_TIMEOUT(layoutSaved.size(), 1, 5000);
+   QVERIFY(layoutSaved[0][0].toBool());
+   QCOMPARE(read(project.filePath("blueprint.json")), original); // B2 bytes untouched by the layout save
+   QVERIFY(QFileInfo::exists(v2LayoutFilePathFor(project.filePath("blueprint.json"))));
+
+   // Independent reopen restores node positions and viewport through the real view + store.
+   w.openV2Project(project.path());
+   QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 2, 20000); QVERIFY(loaded[1][0].toBool());
+   BlueprintV2View *reopened = w.v2View(); QVERIFY(reopened);
+   const BlueprintV2Layout restored = reopened->exportLayout();
+   for (auto it = exported.positions.cbegin(); it != exported.positions.cend(); ++it) {
+     QVERIFY2(restored.positions.contains(it.key()), qPrintable(it.key()));
+     QVERIFY(v2PointsNear(restored.positions.value(it.key()), it.value()));
+   }
+   QVERIFY2(v2PointsNear(restored.center, exported.center, 2.0),
+            qPrintable(QStringLiteral("restored center (%1, %2) vs exported (%3, %4)")
+                           .arg(restored.center.x()).arg(restored.center.y())
+                           .arg(exported.center.x()).arg(exported.center.y())));
+   QVERIFY(qAbs(restored.zoom - exported.zoom) <= 1e-6);
+   QCOMPARE(read(project.filePath("blueprint.json")), original);
+ }
+ void v2LayoutDuplicateIdsMoveIndependentlyAndAreOmitted() {
+   QTemporaryDir project; QVERIFY(project.isValid());
+   QJsonObject document = QJsonDocument::fromJson(read(fixture("blueprint.json"))).object();
+   QJsonArray nodes = document.value(QStringLiteral("nodes")).toArray();
+   QJsonObject duplicate = nodes.at(1).toObject();
+   duplicate.insert(QStringLiteral("id"), QStringLiteral("source"));
+   nodes[1] = duplicate;
+   document.insert(QStringLiteral("nodes"), nodes);
+   const QByteArray original = QJsonDocument(document).toJson();
+   write(project.filePath("blueprint.json"), original);
+
+   BlueprintV2Reader reader;
+   reader.setConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY));
+   QSignalSpy done(&reader, &BlueprintV2Reader::finished);
+   reader.load(project.path(), QJsonObject{{"descriptors", QJsonArray()}, {"trustedLocks", QJsonArray()}});
+   QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 20000); QVERIFY(done[0][1].toString().isEmpty());
+   const QJsonObject readResult = done[0][0].toJsonObject().value(QStringLiteral("readResult")).toObject();
+   QVERIFY(!readResult.isEmpty());
+
+   BlueprintV2View view; view.resize(1100, 700); view.show(); QCoreApplication::processEvents();
+   view.openDocument(readResult);
+   QGraphicsView *graphics = view.graphicsView(); QVERIFY(graphics);
+   QGraphicsItem *first = v2NodeForIndex(graphics->scene(), 0); QVERIFY(first);
+   QGraphicsItem *second = v2NodeForIndex(graphics->scene(), 1); QVERIFY(second);
+
+   graphics->centerOn(first->sceneBoundingRect().center()); QCoreApplication::processEvents();
+   const QPointF firstBefore = first->pos();
+   const QPoint firstPoint = graphics->mapFromScene(first->sceneBoundingRect().center());
+   QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, firstPoint);
+   v2SendHeldMouseMove(graphics, firstPoint + QPoint(70, 30), Qt::LeftButton);
+   QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, firstPoint + QPoint(70, 30));
+   QVERIFY(first->pos() != firstBefore);
+
+   graphics->centerOn(second->sceneBoundingRect().center()); QCoreApplication::processEvents();
+   const QPointF secondBefore = second->pos();
+   const QPoint secondPoint = graphics->mapFromScene(second->sceneBoundingRect().center());
+   QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, secondPoint);
+   v2SendHeldMouseMove(graphics, secondPoint + QPoint(-40, 60), Qt::LeftButton);
+   QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, secondPoint + QPoint(-40, 60));
+   QVERIFY(second->pos() != secondBefore);
+   QVERIFY(!v2PointsNear(view.nodePosition(0), view.nodePosition(1)));
+
+   const BlueprintV2Layout captured = view.exportLayout();
+   QVERIFY2(!captured.positions.contains(QStringLiteral("source")), "duplicate IDs are session-only");
+   QVERIFY(captured.positions.contains(QStringLiteral("archive-consumer")));
+
+   BlueprintV2LayoutStore store; BlueprintV2Layout stored; bool found = true; QString error;
+   QVERIFY2(store.open(project.filePath("blueprint.json"), stored, found, error), qPrintable(error));
+   QVERIFY(!found);
+   QVERIFY2(store.save(captured, error), qPrintable(error));
+   const QJsonArray onDisk = QJsonDocument::fromJson(read(v2LayoutFilePathFor(project.filePath("blueprint.json"))))
+                                .object().value(QStringLiteral("positions")).toArray();
+   QStringList diskIds;
+   for (const QJsonValue &value : onDisk) diskIds << value.toObject().value(QStringLiteral("id")).toString();
+   QCOMPARE(diskIds, QStringList{QStringLiteral("archive-consumer")});
+   QCOMPARE(read(project.filePath("blueprint.json")), original);
+
+   // A restored layout never places duplicate IDs and ignores IDs absent from the document.
+   BlueprintV2Layout saved;
+   saved.positions.insert(QStringLiteral("source"), QPointF(1234.0, 5678.0));
+   saved.positions.insert(QStringLiteral("archive-consumer"), QPointF(321.0, 654.0));
+   saved.positions.insert(QStringLiteral("ghost"), QPointF(9.0, 9.0));
+   saved.center = view.viewportCenter(); saved.zoom = 1.0;
+   view.openDocument(readResult, &saved);
+   QVERIFY(!v2PointsNear(view.nodePosition(0), QPointF(1234.0, 5678.0), 0.5));
+   QVERIFY(!v2PointsNear(view.nodePosition(1), QPointF(1234.0, 5678.0), 0.5));
+   QVERIFY(v2PointsNear(view.nodePosition(2), QPointF(321.0, 654.0)));
+   QVERIFY(!v2PointsNear(view.nodePosition(0), view.nodePosition(1)));
+   QVERIFY(!view.exportLayout().positions.contains(QStringLiteral("ghost")));
+ }
+ void v2LayoutRealWheelZoomAndMiddleDragPanRoundTrip() {
+   BlueprintV2Reader reader;
+   reader.setConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY));
+   QSignalSpy done(&reader, &BlueprintV2Reader::finished);
+   reader.load(QStringLiteral(V2_FIXTURE_DIR), QJsonObject{{"descriptors", QJsonArray()}, {"trustedLocks", QJsonArray()}});
+   QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 20000); QVERIFY(done[0][1].toString().isEmpty());
+   const QJsonObject readResult = done[0][0].toJsonObject().value(QStringLiteral("readResult")).toObject();
+   QVERIFY(!readResult.isEmpty());
+
+   BlueprintV2View view; view.resize(1000, 700); view.show(); QCoreApplication::processEvents();
+   view.openDocument(readResult);
+   QGraphicsView *graphics = view.graphicsView(); QVERIFY(graphics);
+
+   // A genuine wheel event changes the viewport zoom (up, or down when already at the ceiling).
+   const double zoomBefore = graphics->transform().m11();
+   const bool atCeiling = zoomBefore >= BlueprintV2View::MaxZoom - 1e-9;
+   v2SendWheel(graphics, atCeiling ? -120 : 120);
+   const double zoomAfter = graphics->transform().m11();
+   QVERIFY2(atCeiling ? zoomAfter < zoomBefore : zoomAfter > zoomBefore,
+            "a real wheel event must change the viewport zoom");
+
+   // A genuine middle-button drag pans the viewport; zoom in near the scene corner so both
+   // axes have scroll range and panning right/down moves into the scene (never clamps).
+   view.setViewportState(QPointF(0.0, 0.0), 2.0);
+   QCoreApplication::processEvents();
+   const QPointF centerBefore = view.viewportCenter();
+   const QPoint anchor = graphics->viewport()->rect().center();
+   QTest::mousePress(graphics->viewport(), Qt::MiddleButton, Qt::NoModifier, anchor);
+   v2SendHeldMouseMove(graphics, anchor + QPoint(120, 80), Qt::MiddleButton);
+   QTest::mouseRelease(graphics->viewport(), Qt::MiddleButton, Qt::NoModifier, anchor + QPoint(120, 80));
+   const QPointF centerAfter = view.viewportCenter();
+   QVERIFY2(QLineF(centerBefore, centerAfter).length() > 1.0, "a real middle-drag must pan the viewport");
+
+   const BlueprintV2Layout captured = view.exportLayout();
+   QVERIFY(qAbs(captured.zoom - view.viewportZoom()) <= 1e-9);
+   QVERIFY(v2PointsNear(captured.center, view.viewportCenter()));
+
+   BlueprintV2View restored; restored.resize(1000, 700); restored.show(); QCoreApplication::processEvents();
+   restored.openDocument(readResult);
+   restored.setViewportState(captured.center, captured.zoom);
+   QVERIFY(v2PointsNear(restored.viewportCenter(), captured.center, 2.0));
+   QVERIFY(qAbs(restored.viewportZoom() - captured.zoom) <= 1e-6);
+ }
+ void v2LayoutExternalArrivalFailsClosedUntilReopen() {
+   QTemporaryDir project; QVERIFY(project.isValid());
+   const QByteArray original = read(fixture("blueprint.json"));
+   write(project.filePath("blueprint.json"), original);
+   MainWindow w; configure(w); w.resize(1100, 700); w.show(); QCoreApplication::processEvents();
+   QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+   w.openV2Project(project.path());
+   QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 20000); QVERIFY(loaded[0][0].toBool());
+   BlueprintV2View *view = w.v2View(); QVERIFY(view);
+   QGraphicsView *graphics = view->graphicsView(); QVERIFY(graphics);
+   QCoreApplication::processEvents();
+
+   QGraphicsItem *node = v2NodeForIndex(graphics->scene(), 0); QVERIFY(node);
+   graphics->centerOn(node->sceneBoundingRect().center()); QCoreApplication::processEvents();
+   const QPoint press = graphics->mapFromScene(node->sceneBoundingRect().center());
+   QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, press);
+   v2SendHeldMouseMove(graphics, press + QPoint(60, 40), Qt::LeftButton);
+   QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, press + QPoint(60, 40));
+   QVERIFY(w.isV2LayoutModified());
+
+   // A layout file arrives externally after open, so the store's CAS baseline no longer matches.
+   const QString layoutPath = v2LayoutFilePathFor(project.filePath("blueprint.json"));
+   QVERIFY(QDir().mkpath(QFileInfo(layoutPath).absolutePath()));
+   QJsonObject position; position.insert(QStringLiteral("id"), QStringLiteral("source"));
+   position.insert(QStringLiteral("x"), 5.0); position.insert(QStringLiteral("y"), 6.0);
+   QJsonObject center; center.insert(QStringLiteral("x"), 10.0); center.insert(QStringLiteral("y"), 20.0);
+   QJsonObject root; root.insert(QStringLiteral("schemaVersion"), 1);
+   root.insert(QStringLiteral("center"), center); root.insert(QStringLiteral("zoom"), 1.0);
+   root.insert(QStringLiteral("positions"), QJsonArray{position});
+   write(layoutPath, QJsonDocument(root).toJson());
+
+   QAction *action = w.findChild<QAction *>(QStringLiteral("saveV2LayoutAction")); QVERIFY(action);
+   QSignalSpy layoutSaved(&w, &MainWindow::v2LayoutSaveFinished);
+   action->trigger();
+   QTRY_COMPARE_WITH_TIMEOUT(layoutSaved.size(), 1, 5000);
+   QVERIFY2(!layoutSaved[0][0].toBool(), "an externally arrived layout must not be overwritten");
+   QCOMPARE(read(project.filePath("blueprint.json")), original);
+   // The GUI intentionally disables the layout action after an external conflict; a second
+   // trigger is inert (no new signal), and neither the arrived layout nor B2 bytes are touched.
+   QVERIFY2(!action->isEnabled(), "the layout save action is disabled after an external conflict");
+   const int signalsAfterConflict = layoutSaved.size();
+   action->trigger();
+   QCoreApplication::processEvents();
+   QCOMPARE(layoutSaved.size(), signalsAfterConflict);
+   QCOMPARE(read(layoutPath), QJsonDocument(root).toJson());
+   QCOMPARE(read(project.filePath("blueprint.json")), original);
+
+   // Explicit reopen adopts the arrived layout and re-enables saving. The in-session layout is
+   // still dirty and the store was closed by the conflict, so a layout prompt is expected;
+   // discard the stale session layout so the arrived file is adopted.
+   PromptSequence reopenPrompts({QMessageBox::DestructiveRole});
+   w.openV2Project(project.path());
+   QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 2, 20000); QVERIFY(loaded[1][0].toBool());
+   BlueprintV2View *reopened = w.v2View(); QVERIFY(reopened);
+   QVERIFY(v2PointsNear(reopened->nodePosition(0), QPointF(5.0, 6.0), 1.0));
+   QCOMPARE(read(project.filePath("blueprint.json")), original);
+ }
+ void v2LayoutRubberBandGroupMovePreservesOffsetsUnderSnap() {
+   BlueprintV2Reader reader;
+   reader.setConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY));
+   QSignalSpy done(&reader, &BlueprintV2Reader::finished);
+   reader.load(QStringLiteral(V2_FIXTURE_DIR), QJsonObject{{"descriptors", QJsonArray()}, {"trustedLocks", QJsonArray()}});
+   QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 20000); QVERIFY(done[0][1].toString().isEmpty());
+   const QJsonObject readResult = done[0][0].toJsonObject().value(QStringLiteral("readResult")).toObject();
+   QVERIFY(!readResult.isEmpty());
+
+   BlueprintV2View view; view.resize(1200, 800); view.show(); QCoreApplication::processEvents();
+   BlueprintV2Layout saved;
+   saved.positions.insert(QStringLiteral("source"), QPointF(10.3, 20.7));
+   saved.positions.insert(QStringLiteral("consumer"), QPointF(400.1, 60.9));
+   saved.positions.insert(QStringLiteral("archive-consumer"), QPointF(10.2, 400.4));
+   saved.center = QPointF(250.0, 150.0); saved.zoom = 1.0;
+   view.openDocument(readResult, &saved);
+   QGraphicsView *graphics = view.graphicsView(); QVERIFY(graphics);
+   QGraphicsItem *first = v2NodeForIndex(graphics->scene(), 0); QVERIFY(first);
+   QGraphicsItem *second = v2NodeForIndex(graphics->scene(), 1); QVERIFY(second);
+
+   // Separate non-grid-aligned initial positions with different grid phases.
+   QVERIFY(!v2OnGrid(first->pos().x()) || !v2OnGrid(first->pos().y()));
+   QVERIFY(!v2OnGrid(second->pos().x()) || !v2OnGrid(second->pos().y()));
+   QVERIFY(qAbs(v2GridFraction(first->pos().x()) - v2GridFraction(second->pos().x())) > 1.0
+           || qAbs(v2GridFraction(first->pos().y()) - v2GridFraction(second->pos().y())) > 1.0);
+
+   // Real rubber-band selection (Ctrl + left drag over empty canvas) of nodes 0 and 1 only.
+   const QRectF band = first->sceneBoundingRect().united(second->sceneBoundingRect());
+   graphics->fitInView(band.adjusted(-80.0, -80.0, 80.0, 80.0), Qt::KeepAspectRatio);
+   QCoreApplication::processEvents();
+   graphics->scene()->clearSelection();
+   const QPoint bandStart = graphics->mapFromScene(band.topLeft() - QPointF(30.0, 30.0));
+   const QPoint bandEnd = graphics->mapFromScene(band.bottomRight() + QPointF(30.0, 30.0));
+   QVERIFY(graphics->viewport()->rect().contains(bandStart));
+   QVERIFY(graphics->viewport()->rect().contains(bandEnd));
+   // The band must start on empty canvas (no node), so the press opens a rubber band, not a node grab.
+   const QPointF bandStartScene = graphics->mapToScene(bandStart);
+   QVERIFY(!first->sceneBoundingRect().contains(bandStartScene));
+   QVERIFY(!second->sceneBoundingRect().contains(bandStartScene));
+   QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::ControlModifier, bandStart);
+   v2SendHeldMouseMove(graphics, bandEnd, Qt::LeftButton, Qt::ControlModifier);
+   QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::ControlModifier, bandEnd);
+   const QVector<int> bandSelection = view.selectedSourceIndices();
+   const QVector<int> expectedSelection{0, 1};
+   QCOMPARE(bandSelection, expectedSelection);
+
+   view.setGridSnapEnabled(true);
+   QVERIFY(view.isGridSnapEnabled());
+
+   const QPointF before0 = first->pos();
+   const QPointF before1 = second->pos();
+   const QPoint grab = graphics->mapFromScene(first->sceneBoundingRect().center());
+   QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, grab);
+   v2SendHeldMouseMove(graphics, grab + QPoint(60, 60), Qt::LeftButton);
+   QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, grab + QPoint(60, 60));
+   const QPointF delta0 = first->pos() - before0;
+   const QPointF delta1 = second->pos() - before1;
+   QVERIFY(delta0.manhattanLength() > 1.0);
+   QVERIFY(delta1.manhattanLength() > 1.0);
+   QVERIFY2(v2PointsNear(delta0, delta1, 1e-6),
+            qPrintable(QStringLiteral("grid snap must move the selection rigidly: node0 delta (%1, %2), node1 delta (%3, %4)")
+                           .arg(delta0.x()).arg(delta0.y()).arg(delta1.x()).arg(delta1.y())));
+
+   // Snap remains active for a single-node drag (grid-aligned result).
+   QGraphicsItem *third = v2NodeForIndex(graphics->scene(), 2); QVERIFY(third);
+   graphics->centerOn(third->sceneBoundingRect().center()); QCoreApplication::processEvents();
+   const QPoint single = graphics->mapFromScene(third->sceneBoundingRect().center());
+   QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, single);
+   v2SendHeldMouseMove(graphics, single + QPoint(40, 40), Qt::LeftButton);
+   QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, single + QPoint(40, 40));
+   QVERIFY(v2OnGrid(third->pos().x()));
+   QVERIFY(v2OnGrid(third->pos().y()));
+ }
+ void v2LayoutSameDocumentRefreshPreservesMultiSelectionAndViewport() {
+   BlueprintV2Reader reader;
+   reader.setConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY));
+   QSignalSpy done(&reader, &BlueprintV2Reader::finished);
+   reader.load(QStringLiteral(V2_FIXTURE_DIR), QJsonObject{{"descriptors", QJsonArray()}, {"trustedLocks", QJsonArray()}});
+   QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 20000); QVERIFY(done[0][1].toString().isEmpty());
+   const QJsonObject readResult = done[0][0].toJsonObject().value(QStringLiteral("readResult")).toObject();
+   QVERIFY(!readResult.isEmpty());
+
+   BlueprintV2View view; view.resize(1200, 800); view.show(); QCoreApplication::processEvents();
+   view.openDocument(readResult);
+   QGraphicsView *graphics = view.graphicsView(); QVERIFY(graphics);
+   QGraphicsItem *first = v2NodeForIndex(graphics->scene(), 0); QVERIFY(first);
+   QGraphicsItem *third = v2NodeForIndex(graphics->scene(), 2); QVERIFY(third);
+
+   graphics->centerOn(first->sceneBoundingRect().center()); QCoreApplication::processEvents();
+   QTest::mouseClick(graphics->viewport(), Qt::LeftButton, Qt::NoModifier,
+                     graphics->mapFromScene(first->sceneBoundingRect().center()));
+   graphics->centerOn(third->sceneBoundingRect().center()); QCoreApplication::processEvents();
+   QTest::mouseClick(graphics->viewport(), Qt::LeftButton, Qt::ControlModifier,
+                     graphics->mapFromScene(third->sceneBoundingRect().center()));
+   const QVector<int> expectedSelection{0, 2};
+   QCOMPARE(view.selectedSourceIndices(), expectedSelection);
+
+   view.setViewportState(QPointF(220.0, 160.0), 1.5);
+   QCoreApplication::processEvents();
+   const QPointF center = view.viewportCenter();
+   const double zoom = view.viewportZoom();
+   const QPointF pos0 = view.nodePosition(0);
+   const QPointF pos2 = view.nodePosition(2);
+
+   view.setReply(readResult); // same-document refresh
+   QCoreApplication::processEvents();
+
+   QCOMPARE(view.selectedSourceIndices(), expectedSelection);
+   QVERIFY2(v2PointsNear(view.nodePosition(0), pos0), "same-document refresh must preserve node positions");
+   QVERIFY2(v2PointsNear(view.nodePosition(2), pos2), "same-document refresh must preserve node positions");
+   QVERIFY2(v2PointsNear(view.viewportCenter(), center, 2.0),
+            qPrintable(QStringLiteral("viewport center (%1, %2) vs (%3, %4)")
+                           .arg(view.viewportCenter().x()).arg(view.viewportCenter().y())
+                           .arg(center.x()).arg(center.y())));
+   QVERIFY(qAbs(view.viewportZoom() - zoom) <= 1e-6);
+ }
+ void v2LayoutNodeOnlyClose_data() {
+   QTest::addColumn<int>("role");
+   QTest::newRow("save") << int(QMessageBox::AcceptRole);
+   QTest::newRow("discard") << int(QMessageBox::DestructiveRole);
+   QTest::newRow("cancel") << int(QMessageBox::RejectRole);
+ }
+ void v2LayoutNodeOnlyClose() {
+   QFETCH(int, role);
+   QTemporaryDir project; QVERIFY(project.isValid());
+   const QByteArray original = read(fixture("blueprint.json"));
+   write(project.filePath("blueprint.json"), original);
+   const QString blueprintFile = project.filePath("blueprint.json");
+   const QString layoutPath = v2LayoutFilePathFor(blueprintFile);
+   QFile::remove(layoutPath);
+
+   MainWindow w; configure(w); w.resize(1100, 700); w.show(); QCoreApplication::processEvents();
+   QVERIFY(v2Open(w, project.path()));
+   BlueprintV2View *view = w.v2View(); QVERIFY(view);
+   const QPointF before = view->nodePosition(0);
+   QVERIFY(v2DragNode(w, 0, QPoint(70, 40)));
+   const QPointF moved = view->nodePosition(0);
+   QVERIFY(!v2PointsNear(moved, before));
+   QVERIFY(w.isV2LayoutModified());
+   QVERIFY(!w.isV2SemanticModified());
+   QCOMPARE(read(blueprintFile), original);
+
+   PromptSequence prompts({QMessageBox::ButtonRole(role)});
+   w.close();
+   QCOMPARE(prompts.seen, 1);
+   QCOMPARE(prompts.chosen.size(), 1);
+   QCOMPARE(int(prompts.chosen.at(0)), int(QMessageBox::ButtonRole(role)));
+   if (role == int(QMessageBox::AcceptRole)) {
+     QVERIFY(v2WaitFor([&] { return !w.isVisible(); }));
+     bool found = false;
+     const QPointF saved = v2LayoutPosition(layoutPath, QStringLiteral("source"), &found);
+     QVERIFY(found);
+     QVERIFY(v2PointsNear(saved, moved));
+   } else if (role == int(QMessageBox::DestructiveRole)) {
+     QVERIFY(v2WaitFor([&] { return !w.isVisible(); }));
+     QVERIFY(!QFileInfo::exists(layoutPath));
+   } else {
+     QVERIFY(w.isVisible());
+     QVERIFY(w.isV2LayoutModified());
+     QVERIFY(!w.isV2SemanticModified());
+     QVERIFY(v2PointsNear(view->nodePosition(0), moved));
+   }
+   QCOMPARE(read(blueprintFile), original);
+ }
+ void v2LayoutZoomPanOnlyClose_data() {
+   QTest::addColumn<int>("role");
+   QTest::newRow("save") << int(QMessageBox::AcceptRole);
+   QTest::newRow("discard") << int(QMessageBox::DestructiveRole);
+ }
+ void v2LayoutZoomPanOnlyClose() {
+   QFETCH(int, role);
+   QTemporaryDir project; QVERIFY(project.isValid());
+   const QByteArray original = read(fixture("blueprint.json"));
+   write(project.filePath("blueprint.json"), original);
+   const QString blueprintFile = project.filePath("blueprint.json");
+   const QString layoutPath = v2LayoutFilePathFor(blueprintFile);
+   QFile::remove(layoutPath);
+
+   MainWindow w; configure(w); w.resize(1100, 700); w.show(); QCoreApplication::processEvents();
+   QVERIFY(v2Open(w, project.path()));
+   BlueprintV2View *view = w.v2View(); QVERIFY(view);
+   QGraphicsView *graphics = view->graphicsView(); QVERIFY(graphics);
+   const QPointF positionBefore = view->nodePosition(0);
+   v2SendWheel(graphics, 120);
+   const QPoint anchor = graphics->viewport()->rect().center();
+   QTest::mousePress(graphics->viewport(), Qt::MiddleButton, Qt::NoModifier, anchor);
+   v2SendHeldMouseMove(graphics, anchor + QPoint(90, 60), Qt::MiddleButton);
+   QTest::mouseRelease(graphics->viewport(), Qt::MiddleButton, Qt::NoModifier, anchor + QPoint(90, 60));
+   QVERIFY(w.isV2LayoutModified());
+   QVERIFY(!w.isV2SemanticModified());
+   QVERIFY(v2PointsNear(view->nodePosition(0), positionBefore)); // only the viewport moved
+   const QPointF center = view->viewportCenter();
+   const double zoom = view->viewportZoom();
+   QCOMPARE(read(blueprintFile), original);
+
+   PromptSequence prompts({QMessageBox::ButtonRole(role)});
+   w.close();
+   QCOMPARE(prompts.seen, 1);
+   QCOMPARE(prompts.chosen.size(), 1);
+   QCOMPARE(int(prompts.chosen.at(0)), int(QMessageBox::ButtonRole(role)));
+   QVERIFY(v2WaitFor([&] { return !w.isVisible(); }));
+   if (role == int(QMessageBox::AcceptRole)) {
+     const QJsonObject root = QJsonDocument::fromJson(read(layoutPath)).object();
+     const QJsonObject savedCenter = root.value(QStringLiteral("center")).toObject();
+     QVERIFY(v2PointsNear(QPointF(savedCenter.value(QStringLiteral("x")).toDouble(),
+                                   savedCenter.value(QStringLiteral("y")).toDouble()), center, 2.0));
+     QVERIFY(qAbs(root.value(QStringLiteral("zoom")).toDouble() - zoom) <= 1e-6);
+     QCOMPARE(read(blueprintFile), original);
+   } else {
+     QVERIFY(!QFileInfo::exists(layoutPath));
+   }
+ }
+ void v2LayoutOnlyTransition_data() {
+   QTest::addColumn<QString>("kind");
+   QTest::addColumn<int>("role");
+   for (const QString kind : {QStringLiteral("openV2"), QStringLiteral("returnSchema1"),
+                              QStringLiteral("newProject"), QStringLiteral("openSchema1")})
+     for (auto role : {QMessageBox::AcceptRole, QMessageBox::DestructiveRole, QMessageBox::RejectRole})
+       QTest::newRow(qPrintable(kind + QString::number(int(role)))) << kind << int(role);
+ }
+ void v2LayoutOnlyTransition() {
+   QFETCH(QString, kind);
+   QFETCH(int, role);
+   QTemporaryDir project, legacy, other;
+   QVERIFY(project.isValid() && legacy.isValid() && other.isValid());
+   const QByteArray original = read(fixture("blueprint.json"));
+   write(project.filePath("blueprint.json"), original);
+   QJsonObject otherDoc = QJsonDocument::fromJson(original).object();
+   otherDoc.insert(QStringLiteral("projectName"), QStringLiteral("OtherProject"));
+   write(other.filePath("blueprint.json"), QJsonDocument(otherDoc).toJson());
+   const QString blueprintFile = project.filePath("blueprint.json");
+   const QString layoutPath = v2LayoutFilePathFor(blueprintFile);
+   QFile::remove(layoutPath);
+
+   MainWindow w; configure(w); w.resize(1100, 700); w.show(); QCoreApplication::processEvents();
+   QVERIFY(w.addNodeOfType(NodeType::Start));
+   QVERIFY(w.saveProjectAs(legacy.path()));
+   QVERIFY(v2Open(w, project.path()));
+   BlueprintV2View *view = w.v2View(); QVERIFY(view);
+   view->selectAllNodes();
+   const QVector<int> selection = view->selectedSourceIndices();
+   QCOMPARE(selection.size(), 3);
+   const QPointF before = view->nodePosition(0);
+   QVERIFY(v2DragNode(w, 0, QPoint(60, 30)));
+   QVERIFY(!v2PointsNear(view->nodePosition(0), before));
+   view->setViewportState(QPointF(200.0, 150.0), 1.25);
+   QCoreApplication::processEvents();
+   const QPointF center = view->viewportCenter();
+   const double zoom = view->viewportZoom();
+   QVector<QPointF> positions;
+   for (int i = 0; i < 3; ++i) positions << view->nodePosition(i);
+   QVERIFY(w.isV2LayoutModified());
+   QVERIFY(!w.isV2SemanticModified());
+   QCOMPARE(read(blueprintFile), original);
+
+   QSignalSpy loads(&w, &MainWindow::v2LoadFinished);
+   PromptSequence prompts({QMessageBox::ButtonRole(role)});
+   if (kind == QLatin1String("openV2")) w.openV2Project(other.path());
+   else if (kind == QLatin1String("returnSchema1")) w.exitV2Mode();
+   else if (kind == QLatin1String("newProject")) w.newProject();
+   else w.openProject(legacy.path());
+
+   const bool save = role == int(QMessageBox::AcceptRole);
+   const bool cancel = role == int(QMessageBox::RejectRole);
+   if (cancel) {
+     if (kind == QLatin1String("openV2")) QVERIFY(v2WaitFor([&] { return !loads.isEmpty(); }));
+     QVERIFY(w.isV2Mode());
+     QVERIFY(w.isV2LayoutModified());
+     QVERIFY(!w.isV2SemanticModified());
+     QCOMPARE(view->selectedSourceIndices(), selection);
+     for (int i = 0; i < 3; ++i) QVERIFY(v2PointsNear(view->nodePosition(i), positions.at(i)));
+     QVERIFY(v2PointsNear(view->viewportCenter(), center, 2.0));
+     QVERIFY(qAbs(view->viewportZoom() - zoom) <= 1e-6);
+     if (kind == QLatin1String("openV2")) QVERIFY(!loads.constFirst().at(0).toBool());
+   } else {
+     if (kind == QLatin1String("openV2")) {
+       QVERIFY(v2WaitFor([&] { return !loads.isEmpty() && loads.constFirst().at(0).toBool(); }));
+       QVERIFY(w.windowTitle().contains(QStringLiteral("OtherProject")));
+     } else if (kind == QLatin1String("returnSchema1")) {
+       QVERIFY(v2WaitFor([&] { return !w.isV2Mode(); }));
+     } else if (kind == QLatin1String("newProject")) {
+       QVERIFY(v2WaitFor([&] { return !w.isV2Mode() && w.document().nodes.isEmpty(); }));
+     } else {
+       QVERIFY(v2WaitFor([&] { return !w.isV2Mode() && w.document().nodes.size() == 1; }));
+     }
+     if (save) {
+       bool found = false;
+       const QPointF saved = v2LayoutPosition(layoutPath, QStringLiteral("source"), &found);
+       QVERIFY(found);
+       QVERIFY(v2PointsNear(saved, positions.at(0)));
+     } else {
+       QVERIFY(!QFileInfo::exists(layoutPath));
+     }
+   }
+   QCOMPARE(prompts.seen, 1);
+   QCOMPARE(prompts.chosen.size(), 1);
+   QCOMPARE(int(prompts.chosen.at(0)), int(QMessageBox::ButtonRole(role)));
+   QCOMPARE(read(blueprintFile), original);
+ }
+ void v2LayoutMixedClose_data() {
+   QTest::addColumn<int>("role");
+   QTest::newRow("save") << int(QMessageBox::AcceptRole);
+   QTest::newRow("discard") << int(QMessageBox::DestructiveRole);
+   QTest::newRow("cancel") << int(QMessageBox::RejectRole);
+ }
+ void v2LayoutMixedClose() {
+   QFETCH(int, role);
+   QTemporaryDir project, trust;
+   QVERIFY(project.isValid() && trust.isValid());
+   const QByteArray original = read(fixture("blueprint.json"));
+   write(project.filePath("blueprint.json"), original);
+   const QString blueprintFile = project.filePath("blueprint.json");
+   const QString layoutPath = v2LayoutFilePathFor(blueprintFile);
+   QFile::remove(layoutPath);
+   const QString bundlePath = bundle(trust);
+   MainWindow w; configure(w); w.resize(1100, 700); w.show(); QCoreApplication::processEvents();
+   QVERIFY(v2Open(w, project.path(), bundlePath));
+   editProjectName(w, QStringLiteral("draft"));
+   QVERIFY(w.isModified());
+   QVERIFY(v2DragNode(w, 0, QPoint(60, 40)));
+   const QPointF moved = w.v2View()->nodePosition(0);
+   QVERIFY(w.isV2LayoutModified());
+   QCOMPARE(read(blueprintFile), original);
+
+   PromptSequence prompts({QMessageBox::ButtonRole(role)});
+   w.close();
+   QCOMPARE(prompts.seen, 1);
+   QCOMPARE(prompts.chosen.size(), 1);
+   QCOMPARE(int(prompts.chosen.at(0)), int(QMessageBox::ButtonRole(role)));
+   if (role == int(QMessageBox::RejectRole)) {
+     QVERIFY(w.isVisible());
+     QVERIFY(w.isModified());
+     QVERIFY(w.isV2SemanticModified());
+     QVERIFY(w.isV2LayoutModified());
+     QCOMPARE(read(blueprintFile), original);
+     QVERIFY(!QFileInfo::exists(layoutPath));
+   } else if (role == int(QMessageBox::AcceptRole)) {
+     QVERIFY(v2WaitFor([&] { return !w.isVisible(); }, 30000));
+     QVERIFY(QByteArray(read(blueprintFile)).contains("draft"));
+     bool found = false;
+     const QPointF saved = v2LayoutPosition(layoutPath, QStringLiteral("source"), &found);
+     QVERIFY(found);
+     QVERIFY(v2PointsNear(saved, moved));
+   } else {
+     QVERIFY(v2WaitFor([&] { return !w.isVisible(); }));
+     QCOMPARE(read(blueprintFile), original);
+     QVERIFY(!QFileInfo::exists(layoutPath));
+   }
+ }
+ void v2LayoutTransitionSaveFailureRetriesAsDiscard() {
+   QTemporaryDir project; QVERIFY(project.isValid());
+   const QByteArray original = read(fixture("blueprint.json"));
+   write(project.filePath("blueprint.json"), original);
+   const QString blueprintFile = project.filePath("blueprint.json");
+   const QString layoutPath = v2LayoutFilePathFor(blueprintFile);
+   QFile::remove(layoutPath);
+   MainWindow w; configure(w); w.resize(1100, 700); w.show(); QCoreApplication::processEvents();
+   QVERIFY(v2Open(w, project.path()));
+   QVERIFY(v2DragNode(w, 0, QPoint(50, 30)));
+   QVERIFY(w.isV2LayoutModified());
+
+   QJsonObject external;
+   external.insert(QStringLiteral("schemaVersion"), 1);
+   external.insert(QStringLiteral("center"), QJsonObject{{"x", 0.0}, {"y", 0.0}});
+   external.insert(QStringLiteral("zoom"), 1.0);
+   external.insert(QStringLiteral("positions"), QJsonArray{});
+   const QByteArray externalBytes = QJsonDocument(external).toJson();
+   QVERIFY(QDir().mkpath(QFileInfo(layoutPath).absolutePath()));
+   QFile::remove(layoutPath);
+   write(layoutPath, externalBytes);
+
+   {
+     PromptSequence first({QMessageBox::AcceptRole});
+     w.exitV2Mode();
+     QVERIFY(v2WaitFor([&] { return first.seen >= 1; }));
+     QTest::qWait(200);
+     QVERIFY(w.isV2Mode());
+     QVERIFY(w.isV2LayoutModified());
+     QVERIFY(!w.isV2SemanticModified());
+     QVERIFY(w.isModified());
+     QCOMPARE(first.seen, 1);
+     QCOMPARE(int(first.chosen.at(0)), int(QMessageBox::AcceptRole));
+     QCOMPARE(read(layoutPath), externalBytes);
+     QCOMPARE(read(blueprintFile), original);
+   }
+   // Saving is disabled after the conflict; discarding the stale layout completes the transition.
+   PromptSequence retry({QMessageBox::DestructiveRole});
+   w.exitV2Mode();
+   QVERIFY(v2WaitFor([&] { return !w.isV2Mode(); }));
+   QCOMPARE(retry.chosen.size(), 1);
+   QCOMPARE(int(retry.chosen.at(0)), int(QMessageBox::DestructiveRole));
+   QCOMPARE(read(layoutPath), externalBytes);
+   QCOMPARE(read(blueprintFile), original);
+ }
+ void v2LayoutMixedB2SaveFailureRetries() {
+   QTemporaryDir project, trust;
+   QVERIFY(project.isValid() && trust.isValid());
+   const QByteArray original = read(fixture("blueprint.json"));
+   write(project.filePath("blueprint.json"), original);
+   const QString blueprintFile = project.filePath("blueprint.json");
+   const QString layoutPath = v2LayoutFilePathFor(blueprintFile);
+   QFile::remove(layoutPath);
+   const QString bundlePath = bundle(trust);
+   MainWindow w; configure(w); w.resize(1100, 700); w.show(); QCoreApplication::processEvents();
+   QVERIFY(v2Open(w, project.path(), bundlePath));
+   editProjectName(w, QStringLiteral("draft"));
+   QVERIFY(w.isModified());
+   QVERIFY(v2DragNode(w, 0, QPoint(50, 30)));
+   const QPointF moved = w.v2View()->nodePosition(0);
+   QVERIFY(w.isV2LayoutModified());
+
+   // An external blueprint edit after open makes the B2 save conflict.
+   const QByteArray conflicted = original + "\n";
+   write(blueprintFile, conflicted);
+   {
+     QSignalSpy saves(&w, &MainWindow::v2SaveFinished);
+     PromptSequence first({QMessageBox::AcceptRole});
+     w.exitV2Mode();
+     QVERIFY(v2WaitFor([&] { return !saves.isEmpty(); }, 30000));
+     QVERIFY(!saves.constFirst().at(0).toBool());
+     QVERIFY(w.isV2Mode());
+     QVERIFY(w.isModified());
+     QVERIFY(w.isV2SemanticModified());
+     QVERIFY(!w.isV2LayoutModified()); // the layout was written first and is clean
+     bool layoutSaved = false;
+     const QPointF written = v2LayoutPosition(layoutPath, QStringLiteral("source"), &layoutSaved);
+     QVERIFY(layoutSaved);
+     QVERIFY(v2PointsNear(written, moved));
+     QCOMPARE(first.seen, 1);
+     QCOMPARE(int(first.chosen.at(0)), int(QMessageBox::AcceptRole));
+     QCOMPARE(read(blueprintFile), conflicted);
+   }
+   // Restore the semantic baseline and retry the remaining save.
+   write(blueprintFile, original);
+   PromptSequence retry({QMessageBox::AcceptRole});
+   w.exitV2Mode();
+   QVERIFY(v2WaitFor([&] { return !w.isV2Mode(); }, 30000));
+   QCOMPARE(retry.chosen.size(), 1);
+   QCOMPARE(int(retry.chosen.at(0)), int(QMessageBox::AcceptRole));
+   QVERIFY(QByteArray(read(blueprintFile)).contains("draft"));
+   bool found = false;
+   const QPointF saved = v2LayoutPosition(layoutPath, QStringLiteral("source"), &found);
+   QVERIFY(found);
+   QVERIFY(v2PointsNear(saved, moved));
+ }
+ void v2LayoutMixedLayoutSaveFailureKeepsBothDirty() {
+   QTemporaryDir project, trust;
+   QVERIFY(project.isValid() && trust.isValid());
+   const QByteArray original = read(fixture("blueprint.json"));
+   write(project.filePath("blueprint.json"), original);
+   const QString blueprintFile = project.filePath("blueprint.json");
+   const QString layoutPath = v2LayoutFilePathFor(blueprintFile);
+   QFile::remove(layoutPath);
+   const QString bundlePath = bundle(trust);
+   MainWindow w; configure(w); w.resize(1100, 700); w.show(); QCoreApplication::processEvents();
+   QVERIFY(v2Open(w, project.path(), bundlePath));
+   editProjectName(w, QStringLiteral("draft"));
+   QVERIFY(w.isV2SemanticModified());
+   QVERIFY(v2DragNode(w, 0, QPoint(50, 30)));
+   QVERIFY(w.isV2LayoutModified());
+
+   // External layout edit after open makes the layout save conflict; layout saves first.
+   QJsonObject external;
+   external.insert(QStringLiteral("schemaVersion"), 1);
+   external.insert(QStringLiteral("center"), QJsonObject{{"x", 0.0}, {"y", 0.0}});
+   external.insert(QStringLiteral("zoom"), 1.0);
+   external.insert(QStringLiteral("positions"), QJsonArray{});
+   const QByteArray externalBytes = QJsonDocument(external).toJson();
+   QVERIFY(QDir().mkpath(QFileInfo(layoutPath).absolutePath()));
+   QFile::remove(layoutPath);
+   write(layoutPath, externalBytes);
+
+   {
+     PromptSequence first({QMessageBox::AcceptRole});
+     w.exitV2Mode();
+     QVERIFY(v2WaitFor([&] { return first.seen >= 1; }));
+     QTest::qWait(200);
+     QVERIFY(w.isV2Mode());
+     QVERIFY(w.isV2SemanticModified()); // semantic is untouched because layout saves first
+     QVERIFY(w.isV2LayoutModified());
+     QVERIFY(w.isModified());
+     QCOMPARE(int(first.chosen.at(0)), int(QMessageBox::AcceptRole));
+     QCOMPARE(read(layoutPath), externalBytes);
+     QCOMPARE(read(blueprintFile), original);
+   }
+   // Save is disabled after the conflict; discarding both completes the transition.
+   PromptSequence retry({QMessageBox::DestructiveRole});
+   w.exitV2Mode();
+   QVERIFY(v2WaitFor([&] { return !w.isV2Mode(); }));
+   QCOMPARE(retry.chosen.size(), 1);
+   QCOMPARE(int(retry.chosen.at(0)), int(QMessageBox::DestructiveRole));
+   QCOMPARE(read(layoutPath), externalBytes);
+   QCOMPARE(read(blueprintFile), original);
  }
 };
 QTEST_MAIN(BlueprintV2GuiTest)

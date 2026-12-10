@@ -670,6 +670,16 @@ Read-only snapshot
     <message><source>Diagnostics</source><translation>诊断</translation></message>
     <message><source>No diagnostics.</source><translation>无诊断。</translation></message>
     <message><source>Relationships</source><translation>关系</translation></message>
+    <message><source>Duplicate node ID — movable in session via source index, omitted when saving layout.</source><translation>重复节点 ID — 可在当前会话中按源索引独立移动，保存布局时省略。</translation></message>
+    <message><source>Snap to grid</source><translation>吸附网格</translation></message>
+    <message><source>Save layout</source><translation>保存布局</translation></message>
+    <message><source>Save layout *</source><translation>保存布局 *</translation></message>
+    <message><source>Snap dragged nodes to the %1 px grid</source><translation>拖动节点时吸附到 %1 px 网格</translation></message>
+    <message><source>Save external Blueprint v2 node positions and viewport (does not modify blueprint.json)</source><translation>保存外部蓝图 v2 节点位置和视口（不修改 blueprint.json）</translation></message>
+    <message><source>Layout saving is disabled until the Blueprint v2 project is reopened</source><translation>重新打开蓝图 v2 工程前已禁用布局保存</translation></message>
+    <message><source>%1 nodes selected (source indices: %2).
+Select a single node to inspect its full properties and port snapshot.</source><translation>已选中 %1 个节点（源索引：%2）。
+选择单个节点以查看完整属性和端口快照。</translation></message>
 </context>
 <context>
     <name>BlueprintV2Reader</name>
@@ -686,6 +696,10 @@ Read-only snapshot
 <context>
     <name>MainWindow</name>
     <message><source>Open Blueprint v2...</source><translation>打开蓝图 v2...</translation></message>
+    <message><source>Save Blueprint v2 layout</source><translation>保存蓝图 v2 布局</translation></message>
+    <message><source>Layout could not be loaded; layout saving is disabled until explicit reopen: %1</source><translation>无法加载布局；显式重新打开前已禁用布局保存：%1</translation></message>
+    <message><source>Blueprint v2 layout save failed: %1</source><translation>蓝图 v2 布局保存失败：%1</translation></message>
+    <message><source>Blueprint v2 layout saved.</source><translation>蓝图 v2 布局已保存。</translation></message>
     <message><source>Open Blueprint v2</source><translation>打开蓝图 v2</translation></message>
     <message><source>Blueprint v2</source><translation>蓝图 v2</translation></message>
     <message><source>Saving Blueprint v2…</source><translation>正在保存蓝图 v2…</translation></message>
