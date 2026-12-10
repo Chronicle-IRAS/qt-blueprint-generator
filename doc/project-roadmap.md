@@ -6,6 +6,12 @@ Qt Desktop Editor 承担毕业设计要求的 Qt 图形界面、画布和本地�
 
 当前能力已有蓝图编辑与工程持久化（语义与布局分开）、ExternalCode GUI 导入与验证、Qt 模块生成、候选审核、Workspace Editor 安全编辑、构建和导出。Runtime Assembly Phase 1 的 PR #50 已于 2026-10-11 合入 `main`，合并提交为 `843138c0a5f295eefaf1799a4a8e92656275f301`；真实 Runtime v2 有限样例验收于 2026-10-12 完成。行级评论与 AI 返工闭环仍未实现。
 
+## P1.2E · Blueprint v2 交互画布与布局
+
+KnownNode 和 UnknownNode 都可在 Qt 画布上移动。用户可框选多个节点、平移和缩放视图，并通过“保存布局”记录位置、视图中心与缩放倍率。布局按蓝图路径保存在当前用户的应用数据目录，B1/B2 的独立工程目录仍只包含 `blueprint.json`。复制或移动工程到新路径后会使用该路径自己的布局。
+
+重复 ID 的节点在当前会话中按源索引区分，保存时跳过这些有歧义的位置。布局文件损坏或与打开时的内容冲突时，编辑器报告错误并保留磁盘内容。修复文件后重新打开蓝图可重新读取布局。交互步骤见[示例说明](../examples/blueprint-v2-readonly/README.md)。
+
 ## Runtime Assembly Phase 1 当前范围
 
 默认运行时生成使用 `startRuntime()` / `createRuntime()`，创建 generation manifest v2 工程。确定性生成器负责受保护的 `main.cpp`、WorkflowController、CMake 和公共契约，AI 负责当前节点 `implementation/` 与 `tests/`，必须定义契约声明的固定 `createModule_HASH` factory，返回保护契约类的 `std::unique_ptr`；装配器不猜测 AI 的具体类名。manifest 严格保留 `version`、`blueprintSha256`、`modules`、`protectedFiles`、`files`、`batches` 六字段，只接受版本 1 或 2。

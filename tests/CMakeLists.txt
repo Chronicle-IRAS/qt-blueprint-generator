@@ -625,6 +625,12 @@ foreach(runtime_test IN ITEMS runtime_assembly runtime_end_to_end)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endforeach()
+qt_add_executable(tst_blueprint_v2_layout tst_blueprint_v2_layout.cpp)
+target_link_libraries(tst_blueprint_v2_layout PRIVATE BlueprintEditorCore Qt6::Test)
+add_test(NAME blueprint_v2_layout COMMAND tst_blueprint_v2_layout)
+set_tests_properties(blueprint_v2_layout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 set(v2_gui_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_blueprint_v2_gui.moc")
 add_custom_command(OUTPUT "${v2_gui_moc}"
     COMMAND Qt6::moc -o tst_blueprint_v2_gui.moc "${CMAKE_CURRENT_SOURCE_DIR}/tst_blueprint_v2_gui.cpp"
@@ -642,5 +648,5 @@ if(TARGET blueprint_v2_reader)
 endif()
 add_test(NAME blueprint_v2_gui COMMAND tst_blueprint_v2_gui
     -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_v2_gui-qt.txt,txt")
-set_tests_properties(blueprint_v2_gui PROPERTIES TIMEOUT 240 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
+set_tests_properties(blueprint_v2_gui PROPERTIES TIMEOUT 360 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")

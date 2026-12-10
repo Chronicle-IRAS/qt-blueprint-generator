@@ -1,5 +1,6 @@
 #include "app/main_window.h"
 #include "app/workspace_browser_widget.h"
+#include "app/blueprint_v2_layout.h"
 #include "app/blueprint_v2_reader.h"
 #include "app/blueprint_v2_view.h"
 #include "app/blueprint_v2_edit_dialog.h"
@@ -379,9 +380,20 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_canvasStack->addWidget(m_view);
     m_v2View = new BlueprintV2View(this); m_canvasStack->addWidget(m_v2View);
     setCentralWidget(m_canvasStack);
+    m_v2LayoutStore = std::make_unique<BlueprintV2LayoutStore>();
     m_v2Reader = new BlueprintV2Reader(this);
     connect(m_v2Reader,&BlueprintV2Reader::finished,this,&MainWindow::finishV2Operation);
     connect(m_v2View,&BlueprintV2View::editRequested,this,&MainWindow::editV2Values);
+    connect(m_v2View,&BlueprintV2View::saveLayoutRequested,this,[this]{ saveV2Layout(); });
+    connect(m_v2View,&BlueprintV2View::layoutChanged,this,[this]{
+        if (!m_v2Mode) return;
+        m_v2LayoutDirty = true;
+        if (m_v2LayoutNotice == V2LayoutNotice::Saved) {
+            m_v2LayoutNotice = V2LayoutNotice::None;
+            m_v2LayoutErrorDetail.clear();
+        }
+        updateV2LayoutUi();
+    });
 
     m_fileMenu = menuBar()->addMenu(tr("File"));
     m_fileMenu->setObjectName(QStringLiteral("fileMenu"));
@@ -395,8 +407,10 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_newProjectAction = addFileAction(tr("New"), QStringLiteral("newProjectAction"), QKeySequence::New);
     m_openProjectAction = addFileAction(tr("Open..."), QStringLiteral("openProjectAction"), QKeySequence::Open);
     m_openV2Action = m_fileMenu->addAction(tr("Open Blueprint v2...")); m_openV2Action->setObjectName("openV2ProjectAction");
+    m_saveV2LayoutAction = m_fileMenu->addAction(tr("Save Blueprint v2 layout")); m_saveV2LayoutAction->setObjectName(QStringLiteral("saveV2LayoutAction")); m_saveV2LayoutAction->setEnabled(false);
     m_exitV2Action = m_fileMenu->addAction(tr("Return to Schema 1 project")); m_exitV2Action->setObjectName("exitV2ModeAction"); m_exitV2Action->setEnabled(false);
     connect(m_openV2Action, &QAction::triggered, this, &MainWindow::chooseOpenV2Project);
+    connect(m_saveV2LayoutAction, &QAction::triggered, this, [this] { saveV2Layout(); });
     connect(m_exitV2Action, &QAction::triggered, this, &MainWindow::exitV2Mode);
     m_fileMenu->addSeparator();
     m_saveProjectAction = addFileAction(tr("Save"), QStringLiteral("saveProjectAction"), QKeySequence::Save);
@@ -908,7 +922,97 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     resetProjectGenerationContext();m_scene->cancelConnection();
     if(!m_v2Mode){m_legacyPropertiesVisible=!m_propertiesDock->isHidden();m_legacyBuildVisible=!m_buildDock->isHidden();}
     m_propertiesDock->hide();m_buildDock->hide();m_v2Mode=true;m_v2Directory=directory;m_v2Registry=registry;m_v2Baseline=reply;m_v2Accepted=reply;m_v2Edits={};m_v2Uncertain=false;
-    m_v2View->setReply(reply["readResult"].toObject());m_v2View->setOperationStatus({});m_canvasStack->setCurrentWidget(m_v2View);m_view->setEnabled(false);updateModePermissions();updateProjectTitle();emit v2LoadFinished(true);
+
+    BlueprintV2Layout loadedLayout;
+    bool layoutFound = false;
+    QString layoutError;
+    const QString blueprintFile = QDir(directory).filePath(QStringLiteral("blueprint.json"));
+    const bool layoutOpened = m_v2LayoutStore->open(blueprintFile, loadedLayout, layoutFound, layoutError);
+    m_v2LayoutWritable = layoutOpened;
+    m_v2LayoutDirty = false;
+    if (!layoutOpened) {
+        m_v2LayoutNotice = V2LayoutNotice::OpenFailed;
+        m_v2LayoutErrorDetail = layoutError;
+    } else {
+        m_v2LayoutNotice = V2LayoutNotice::None;
+        m_v2LayoutErrorDetail.clear();
+    }
+
+    m_v2View->setOperationStatus({});
+    m_canvasStack->setCurrentWidget(m_v2View);
+    m_view->setEnabled(false);
+    updateModePermissions();
+    if (m_canvasStack->layout()) {
+        m_canvasStack->layout()->activate();
+    }
+    if (m_v2View->isVisible() && m_v2View->layout()) {
+        m_v2View->layout()->activate();
+    }
+    m_v2View->openDocument(reply["readResult"].toObject(),
+                           (layoutOpened && layoutFound) ? &loadedLayout : nullptr);
+    updateProjectTitle();
+    if (!layoutOpened) {
+        statusBar()->showMessage(
+            tr("Layout could not be loaded; layout saving is disabled until explicit reopen: %1")
+                .arg(layoutError));
+    }
+    emit v2LoadFinished(true);
+}
+
+bool MainWindow::saveV2Layout()
+{
+    if (!m_v2Mode || !m_v2LayoutWritable || !m_v2Operation.isEmpty() || m_v2Dialog) {
+        return false;
+    }
+    const BlueprintV2Layout layout = m_v2View->exportLayout();
+    QString error;
+    if (!m_v2LayoutStore->save(layout, error)) {
+        m_v2LayoutWritable = false;
+        m_v2LayoutDirty = true;
+        m_v2LayoutNotice = V2LayoutNotice::SaveFailed;
+        m_v2LayoutErrorDetail = error;
+        updateV2LayoutUi();
+        statusBar()->showMessage(tr("Blueprint v2 layout save failed: %1").arg(error));
+        emit v2LayoutSaveFinished(false);
+        return false;
+    }
+    m_v2LayoutDirty = false;
+    m_v2LayoutNotice = V2LayoutNotice::Saved;
+    m_v2LayoutErrorDetail.clear();
+    updateV2LayoutUi();
+    statusBar()->showMessage(tr("Blueprint v2 layout saved."));
+    emit v2LayoutSaveFinished(true);
+    return true;
+}
+
+void MainWindow::updateV2LayoutUi()
+{
+    const bool busy = !m_v2Operation.isEmpty();
+    const bool canSaveLayout = m_v2Mode && m_v2LayoutWritable && !busy;
+    if (m_saveV2LayoutAction) {
+        m_saveV2LayoutAction->setEnabled(canSaveLayout);
+    }
+    if (!m_v2View) {
+        return;
+    }
+    QString notice;
+    if (m_v2Mode) {
+        switch (m_v2LayoutNotice) {
+        case V2LayoutNotice::None:
+            break;
+        case V2LayoutNotice::OpenFailed:
+            notice = tr("Layout could not be loaded; layout saving is disabled until explicit reopen: %1")
+                         .arg(m_v2LayoutErrorDetail);
+            break;
+        case V2LayoutNotice::Saved:
+            notice = tr("Blueprint v2 layout saved.");
+            break;
+        case V2LayoutNotice::SaveFailed:
+            notice = tr("Blueprint v2 layout save failed: %1").arg(m_v2LayoutErrorDetail);
+            break;
+        }
+    }
+    m_v2View->setLayoutSaveState(canSaveLayout, m_v2Mode && m_v2LayoutDirty, notice);
 }
 void MainWindow::editV2Values() {
     if(!m_v2Mode||!m_v2Operation.isEmpty()||m_v2Uncertain||!m_v2Baseline["writable"].toBool())return;
@@ -988,7 +1092,14 @@ void MainWindow::leaveV2Mode() {
         ++m_v2InteractionEpoch;
         m_v2Resume = {};
     }
-    cancelV2Load(); m_v2Mode = false; m_v2Directory.clear();m_v2Edits={};m_v2Uncertain=false; m_canvasStack->setCurrentWidget(m_view); m_view->setEnabled(true);
+    cancelV2Load(); m_v2Mode = false; m_v2Directory.clear();m_v2Edits={};m_v2Uncertain=false;
+    m_v2LayoutStore = std::make_unique<BlueprintV2LayoutStore>();
+    m_v2LayoutWritable = false;
+    m_v2LayoutDirty = false;
+    m_v2LayoutNotice = V2LayoutNotice::None;
+    m_v2LayoutErrorDetail.clear();
+    if (m_v2View) m_v2View->clearDocument();
+    m_canvasStack->setCurrentWidget(m_view); m_view->setEnabled(true);
     if (wasV2) { m_propertiesDock->setVisible(m_legacyPropertiesVisible); m_buildDock->setVisible(m_legacyBuildVisible); }
     updateModePermissions(); updateProjectTitle(); updatePropertyEditor();
 }
@@ -1009,6 +1120,7 @@ void MainWindow::updateModePermissions() {
         m_saveProjectAction->setEnabled(editable&&!busy&&isModified());m_v2View->setEditState(editable,busy,m_v2Uncertain?tr("Save outcome unknown; explicit reload required"):policy.isEmpty()?QString():tr("Directory protection prevents editing (%1)").arg(policy));
         for(auto *action:{m_newProjectAction,m_openProjectAction,m_openV2Action,m_exitV2Action})action->setEnabled(!busy);
     }else for(auto *action:{m_newProjectAction,m_openProjectAction,m_openV2Action})action->setEnabled(true);
+    updateV2LayoutUi();
 }
 
 bool MainWindow::newProject()
@@ -1335,7 +1447,8 @@ void MainWindow::updateThemeActions()
 
 void MainWindow::retranslateUi()
 {
-    m_openV2Action->setText(tr("Open Blueprint v2...")); m_exitV2Action->setText(tr("Return to Schema 1 project"));
+    m_openV2Action->setText(tr("Open Blueprint v2...")); m_saveV2LayoutAction->setText(tr("Save Blueprint v2 layout")); m_exitV2Action->setText(tr("Return to Schema 1 project"));
+    updateV2LayoutUi();
     updateProjectTitle();
     m_fileMenu->setTitle(tr("File"));
     m_newProjectAction->setText(tr("New"));
