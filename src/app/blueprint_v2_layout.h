@@ -43,6 +43,11 @@ struct BlueprintV2Layout
 class BlueprintV2LayoutStore
 {
 public:
+    // The external layout file path for `blueprintFile`, using the same
+    // canonical pathname calculation as open()/save(). Pure and side-effect
+    // free; no file is read or written.
+    static QString pathForBlueprint(const QString &blueprintFile);
+
     // Establishes the layout identity/baseline for `blueprintFile`. Resets the
     // store state and `layout` to the identity baseline first. On success
     // returns true and sets `found` to whether a stored layout exists; on

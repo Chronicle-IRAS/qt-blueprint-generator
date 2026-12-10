@@ -321,6 +321,16 @@ bool readLayoutBytes(const QString &path, bool &exists, QByteArray &bytes, QStri
 
 } // namespace
 
+QString BlueprintV2LayoutStore::pathForBlueprint(const QString &blueprintFile)
+{
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    const QByteArray digest = QCryptographicHash::hash(canonicalKey(blueprintFile).toUtf8(),
+                                                       QCryptographicHash::Sha256);
+    return QDir(base).filePath(QStringLiteral("blueprint-v2-layouts/")
+                               + QString::fromLatin1(digest.toHex())
+                               + QStringLiteral(".json"));
+}
+
 bool BlueprintV2LayoutStore::open(const QString &blueprintFile, BlueprintV2Layout &layout, bool &found, QString &error)
 {
     error.clear();
@@ -341,9 +351,7 @@ bool BlueprintV2LayoutStore::open(const QString &blueprintFile, BlueprintV2Layou
 
     m_canonicalBlueprint = resolveCanonicalPath(blueprintFile);
     m_layoutDir = QDir(base).filePath(QStringLiteral("blueprint-v2-layouts"));
-    const QByteArray digest = QCryptographicHash::hash(canonicalKey(blueprintFile).toUtf8(),
-                                                       QCryptographicHash::Sha256);
-    m_layoutPath = QDir(m_layoutDir).filePath(QString::fromLatin1(digest.toHex()) + QStringLiteral(".json"));
+    m_layoutPath = pathForBlueprint(blueprintFile);
 
     if (!protectPaths(base, m_canonicalBlueprint, m_layoutDir, m_layoutPath, error))
         return false; // Fail closed; saving stays disabled until a later open().

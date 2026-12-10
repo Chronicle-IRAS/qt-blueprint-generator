@@ -3,7 +3,6 @@
 #include "app/blueprint_v2_layout.h"
 
 #include <QApplication>
-#include <QCryptographicHash>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -76,8 +75,10 @@ QString windowsFinalPath(const QString &path)
 }
 #endif
 
-// Mirrors resolveCanonicalPath() in blueprint_v2_layout.cpp exactly so the
-// stable on-disk filename scheme stays testable.
+#ifdef Q_OS_WIN
+// Independent reimplementation of the OS-level canonicalization, kept so the
+// junction test can verify the underlying path resolution without depending on
+// BlueprintV2LayoutStore::pathForBlueprint().
 QString resolveCanonicalPath(const QString &path)
 {
     QString existing = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
@@ -103,23 +104,11 @@ QString resolveCanonicalPath(const QString &path)
         existing = parent;
     }
 }
-
-QString layoutFileFor(const QString &blueprintFile)
-{
-    QString key = resolveCanonicalPath(blueprintFile);
-#ifdef Q_OS_WIN
-    key = key.toCaseFolded();
 #endif
-    const QByteArray digest = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256);
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
-        .filePath(QStringLiteral("blueprint-v2-layouts/")
-                  + QString::fromLatin1(digest.toHex())
-                  + QStringLiteral(".json"));
-}
 
 void writeLayoutFile(const QString &blueprintFile, const QByteArray &bytes)
 {
-    const QString path = layoutFileFor(blueprintFile);
+    const QString path = BlueprintV2LayoutStore::pathForBlueprint(blueprintFile);
     QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
     write(path, bytes);
 }
@@ -384,7 +373,7 @@ void BlueprintV2LayoutStoreTest::serializationIsDeterministicAndSorted()
     layout.center = {5, 6};
     layout.zoom = 2.0;
     QVERIFY2(store.save(layout, error), qPrintable(error));
-    const QString path = layoutFileFor(blueprint);
+    const QString path = BlueprintV2LayoutStore::pathForBlueprint(blueprint);
     const QByteArray first = read(path);
     QVERIFY(!first.isEmpty());
     QVERIFY2(store.save(layout, error), qPrintable(error));
@@ -510,7 +499,7 @@ void BlueprintV2LayoutStoreTest::externalCreateEditDeleteConflictRequiresReopen(
     // External delete after an existing baseline.
     QVERIFY(store.open(blueprint, opened, found, error));
     QVERIFY(found);
-    QVERIFY(QFile::remove(layoutFileFor(blueprint)));
+    QVERIFY(QFile::remove(BlueprintV2LayoutStore::pathForBlueprint(blueprint)));
     QVERIFY(!store.save(layout, error));
 }
 
@@ -529,7 +518,7 @@ void BlueprintV2LayoutStoreTest::saveIsDisabledUntilSuccessfulOpen()
     QVERIFY(!store.open(blueprint, layout, found, error));
     QVERIFY(!store.save(sampleLayout(), error));
 
-    QVERIFY(QFile::remove(layoutFileFor(blueprint)));
+    QVERIFY(QFile::remove(BlueprintV2LayoutStore::pathForBlueprint(blueprint)));
     QVERIFY(store.open(blueprint, layout, found, error));
     QVERIFY(!found);
     QVERIFY2(store.save(sampleLayout(), error), qPrintable(error));
@@ -546,7 +535,7 @@ void BlueprintV2LayoutStoreTest::cooperatingWriterLockBlocksSaveAndDoesNotOverwr
     QVERIFY(store.open(blueprint, opened, found, error));
     QVERIFY(!found);
 
-    const QString lockPath = layoutFileFor(blueprint) + QStringLiteral(".lock");
+    const QString lockPath = BlueprintV2LayoutStore::pathForBlueprint(blueprint) + QStringLiteral(".lock");
     QVERIFY(QDir().mkpath(QFileInfo(lockPath).absolutePath()));
 
     // A separate process holds a real QLockFile (the same mechanism a concurrent
@@ -559,7 +548,7 @@ void BlueprintV2LayoutStoreTest::cooperatingWriterLockBlocksSaveAndDoesNotOverwr
 
     QVERIFY(!store.save(sampleLayout(), error));
     QVERIFY(!error.isEmpty());
-    QVERIFY(!QFile::exists(layoutFileFor(blueprint))); // Nothing was written.
+    QVERIFY(!QFile::exists(BlueprintV2LayoutStore::pathForBlueprint(blueprint))); // Nothing was written.
 
     // The helper exits cleanly, releasing the lock.
     QVERIFY(holder.waitForFinished(10000));
@@ -625,12 +614,12 @@ void BlueprintV2LayoutStoreTest::unusualAndEquivalentBlueprintPathsMapStably()
 
     // No layout file is written beside the blueprint, even for an unusual path.
     QVERIFY(QDir(directory).entryList(QDir::Files).isEmpty());
-    QVERIFY(QFile::exists(layoutFileFor(blueprint)));
+    QVERIFY(QFile::exists(BlueprintV2LayoutStore::pathForBlueprint(blueprint)));
 
 #ifdef Q_OS_WIN
     // Paths that differ only by case map to the same external layout file.
     const QString differentlyCased = blueprint.toUpper();
-    QCOMPARE(layoutFileFor(differentlyCased), layoutFileFor(blueprint));
+    QCOMPARE(BlueprintV2LayoutStore::pathForBlueprint(differentlyCased), BlueprintV2LayoutStore::pathForBlueprint(blueprint));
     BlueprintV2Layout loaded;
     bool loadedFound = false;
     QVERIFY2(store.open(differentlyCased, loaded, loadedFound, error), qPrintable(error));
@@ -668,8 +657,11 @@ void BlueprintV2LayoutStoreTest::symlinkAliasesShareOneLayout()
     QVERIFY(!found);
     QVERIFY2(store.save(expected, error), qPrintable(error));
 
+    // Independent OS-level check: the junction resolves to the real file.
+    QCOMPARE(resolveCanonicalPath(aliasBlueprint), resolveCanonicalPath(realBlueprint));
     // The alias resolves to the same canonical file, hence the same layout.
-    QCOMPARE(layoutFileFor(aliasBlueprint), layoutFileFor(realBlueprint));
+    QCOMPARE(BlueprintV2LayoutStore::pathForBlueprint(aliasBlueprint),
+             BlueprintV2LayoutStore::pathForBlueprint(realBlueprint));
     BlueprintV2Layout loaded;
     bool loadedFound = false;
     QVERIFY2(store.open(aliasBlueprint, loaded, loadedFound, error), qPrintable(error));

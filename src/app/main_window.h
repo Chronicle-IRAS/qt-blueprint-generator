@@ -67,6 +67,7 @@ public:
     bool isV2Mode() const { return m_v2Mode; }
     void exitV2Mode();
     bool saveV2Layout();
+    bool isV2SemanticModified() const { return m_v2Mode && !m_v2Edits.isEmpty(); }
     bool isV2LayoutModified() const { return m_v2Mode && m_v2LayoutDirty; }
     bool isV2LayoutWritable() const { return m_v2Mode && m_v2LayoutWritable; }
     BlueprintV2View *v2View() const { return m_v2View; }
@@ -100,6 +101,8 @@ private:
     void finishV2Operation(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
     void acceptV2Load(const QJsonObject &reply, const QString &directory, const QJsonObject &registry);
     void editV2Values();
+    bool saveV2LayoutInternal(bool bumpInteractionEpoch);
+    void clearV2Resume();
     void updateV2LayoutUi();
     bool confirmV2Transition(std::function<void()> resume);
     void leaveV2Mode();
@@ -110,10 +113,15 @@ private:
     bool m_v2Uncertain = false;
     QPointer<BlueprintV2EditDialog> m_v2Dialog;
     std::function<void()> m_v2Resume;
+    quint64 m_v2ResumeEpoch = 0;
+    quint64 m_v2ResumeSerial = 0;
+    quint64 m_v2ResumeInteractionEpoch = 0;
+    QString m_v2ResumeDirectory;
     quint64 m_v2InteractionEpoch = 0;
     std::unique_ptr<BlueprintV2LayoutStore> m_v2LayoutStore;
     bool m_v2LayoutWritable = false;
     bool m_v2LayoutDirty = false;
+    bool m_suppressV2LayoutDirty = false;
     V2LayoutNotice m_v2LayoutNotice = V2LayoutNotice::None;
     QString m_v2LayoutErrorDetail;
     BlueprintV2Reader *m_v2Reader = nullptr;

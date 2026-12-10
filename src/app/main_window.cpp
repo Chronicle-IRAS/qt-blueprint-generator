@@ -386,13 +386,15 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     connect(m_v2View,&BlueprintV2View::editRequested,this,&MainWindow::editV2Values);
     connect(m_v2View,&BlueprintV2View::saveLayoutRequested,this,[this]{ saveV2Layout(); });
     connect(m_v2View,&BlueprintV2View::layoutChanged,this,[this]{
-        if (!m_v2Mode) return;
+        if (!m_v2Mode || m_suppressV2LayoutDirty) return;
         m_v2LayoutDirty = true;
+        ++m_v2InteractionEpoch;
         if (m_v2LayoutNotice == V2LayoutNotice::Saved) {
             m_v2LayoutNotice = V2LayoutNotice::None;
             m_v2LayoutErrorDetail.clear();
         }
         updateV2LayoutUi();
+        updateProjectTitle();
     });
 
     m_fileMenu = menuBar()->addMenu(tr("File"));
@@ -868,7 +870,10 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         if (success) {
             m_v2Accepted = reply;
             m_v2Edits = m_v2CandidateEdits;
-            m_v2View->setReply(reply["readResult"].toObject());
+            {
+                const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
+                m_v2View->setReply(reply["readResult"].toObject());
+            }
             updateProjectTitle();
             if (m_v2Dialog) m_v2Dialog->accept();
         } else if (m_v2Dialog) {
@@ -881,19 +886,22 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
     if (operation == "save") {
         const auto result = reply["result"].toObject();
         const bool success = error.isEmpty() && result["status"] == "saved" && result["writeState"] == "verified";
-        const auto epoch = m_projectEpoch;
-        const auto serial = m_v2LoadSerial;
-        const auto interaction = m_v2InteractionEpoch;
-        const auto directory = m_v2Directory;
+        const auto epoch = m_v2ResumeEpoch;
+        const auto serial = m_v2ResumeSerial;
+        const auto interaction = m_v2ResumeInteractionEpoch;
+        const auto directory = m_v2ResumeDirectory;
         auto resume = std::move(m_v2Resume);
-        m_v2Resume = {};
+        clearV2Resume();
         if (success) {
             m_v2Baseline = reply;
             m_v2Baseline["writable"] = true;
             m_v2Accepted = m_v2Baseline;
             m_v2Edits = {};
             m_v2Uncertain = false;
-            m_v2View->setReply(reply["readResult"].toObject());
+            {
+                const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
+                m_v2View->setReply(reply["readResult"].toObject());
+            }
             statusBar()->showMessage(tr("Blueprint v2 saved and verified."));
         } else {
             m_v2Uncertain = outcome == BlueprintV2TransportOutcome::Unknown || result["writeState"] == "committed-unverified";
@@ -908,7 +916,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         updateModePermissions();
         updateProjectTitle();
         emit v2SaveFinished(success);
-        // Completion listeners can start a newer interaction, even one cancelled without edits.
+        // Completion listeners or in-flight user edits can start a newer interaction or dirty the layout.
         // Resume only while the same clean v2 document and the original intent still own the UI.
         if (success && resume && m_v2Mode && epoch == m_projectEpoch && serial == m_v2LoadSerial &&
             interaction == m_v2InteractionEpoch && directory == m_v2Directory &&
@@ -920,6 +928,8 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     if(!confirmProjectTransition()||serial!=m_v2LoadSerial||!m_workspaceBrowser->requestCanDiscardChanges()||serial!=m_v2LoadSerial){emit v2LoadFinished(false);return;}
     if(!m_v2Mode&&isModified()){const QScopedValueRollback<bool> replacing(m_replacingProject,true);QString error;if(!m_scene->resetDocument(m_savedDocument,m_savedLayout,&error)){emit v2LoadFinished(false);return;}}
     resetProjectGenerationContext();m_scene->cancelConnection();
+    ++m_v2InteractionEpoch;
+    clearV2Resume();
     if(!m_v2Mode){m_legacyPropertiesVisible=!m_propertiesDock->isHidden();m_legacyBuildVisible=!m_buildDock->isHidden();}
     m_propertiesDock->hide();m_buildDock->hide();m_v2Mode=true;m_v2Directory=directory;m_v2Registry=registry;m_v2Baseline=reply;m_v2Accepted=reply;m_v2Edits={};m_v2Uncertain=false;
 
@@ -938,18 +948,21 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
         m_v2LayoutErrorDetail.clear();
     }
 
-    m_v2View->setOperationStatus({});
-    m_canvasStack->setCurrentWidget(m_v2View);
-    m_view->setEnabled(false);
-    updateModePermissions();
-    if (m_canvasStack->layout()) {
-        m_canvasStack->layout()->activate();
+    {
+        const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
+        m_v2View->setOperationStatus({});
+        m_canvasStack->setCurrentWidget(m_v2View);
+        m_view->setEnabled(false);
+        updateModePermissions();
+        if (m_canvasStack->layout()) {
+            m_canvasStack->layout()->activate();
+        }
+        if (m_v2View->isVisible() && m_v2View->layout()) {
+            m_v2View->layout()->activate();
+        }
+        m_v2View->openDocument(reply["readResult"].toObject(),
+                               (layoutOpened && layoutFound) ? &loadedLayout : nullptr);
     }
-    if (m_v2View->isVisible() && m_v2View->layout()) {
-        m_v2View->layout()->activate();
-    }
-    m_v2View->openDocument(reply["readResult"].toObject(),
-                           (layoutOpened && layoutFound) ? &loadedLayout : nullptr);
     updateProjectTitle();
     if (!layoutOpened) {
         statusBar()->showMessage(
@@ -959,10 +972,27 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     emit v2LoadFinished(true);
 }
 
+void MainWindow::clearV2Resume()
+{
+    m_v2Resume = {};
+    m_v2ResumeEpoch = 0;
+    m_v2ResumeSerial = 0;
+    m_v2ResumeInteractionEpoch = 0;
+    m_v2ResumeDirectory.clear();
+}
+
 bool MainWindow::saveV2Layout()
+{
+    return saveV2LayoutInternal(/*bumpInteractionEpoch=*/true);
+}
+
+bool MainWindow::saveV2LayoutInternal(bool bumpInteractionEpoch)
 {
     if (!m_v2Mode || !m_v2LayoutWritable || !m_v2Operation.isEmpty() || m_v2Dialog) {
         return false;
+    }
+    if (bumpInteractionEpoch) {
+        ++m_v2InteractionEpoch;
     }
     const BlueprintV2Layout layout = m_v2View->exportLayout();
     QString error;
@@ -972,6 +1002,7 @@ bool MainWindow::saveV2Layout()
         m_v2LayoutNotice = V2LayoutNotice::SaveFailed;
         m_v2LayoutErrorDetail = error;
         updateV2LayoutUi();
+        updateProjectTitle();
         statusBar()->showMessage(tr("Blueprint v2 layout save failed: %1").arg(error));
         emit v2LayoutSaveFinished(false);
         return false;
@@ -980,6 +1011,7 @@ bool MainWindow::saveV2Layout()
     m_v2LayoutNotice = V2LayoutNotice::Saved;
     m_v2LayoutErrorDetail.clear();
     updateV2LayoutUi();
+    updateProjectTitle();
     statusBar()->showMessage(tr("Blueprint v2 layout saved."));
     emit v2LayoutSaveFinished(true);
     return true;
@@ -1022,21 +1054,77 @@ void MainWindow::editV2Values() {
     connect(&dialog,&BlueprintV2EditDialog::previewRequested,this,[this,&dialog,epoch]{
         if(epoch!=m_projectEpoch||!m_v2Operation.isEmpty())return;
         m_v2CandidateEdits=dialog.edits();
-        if(m_v2CandidateEdits.isEmpty()){m_v2Accepted=m_v2Baseline;m_v2Edits={};m_v2View->setReply(m_v2Baseline["readResult"].toObject());updateModePermissions();updateProjectTitle();dialog.accept();emit v2PreviewFinished(true);return;}
+        if(m_v2CandidateEdits.isEmpty()){
+            m_v2Accepted=m_v2Baseline;m_v2Edits={};
+            {
+                const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
+                m_v2View->setReply(m_v2Baseline["readResult"].toObject());
+            }
+            updateModePermissions();updateProjectTitle();dialog.accept();emit v2PreviewFinished(true);return;
+        }
         dialog.setPending(true);m_v2Operation="preview";updateModePermissions();m_v2Reader->preview(m_v2Baseline["readResult"].toObject()["sourceText"].toString(),m_v2CandidateEdits,m_v2Registry);
     });
     dialog.exec();m_v2Dialog=nullptr;
 }
 bool MainWindow::confirmV2Transition(std::function<void()> resume) {
-    if(!m_v2Operation.isEmpty()||m_v2Dialog)return false;
-    if(!isModified())return true;
-    const auto epoch=m_projectEpoch;
-    QMessageBox prompt(QMessageBox::Warning,tr("Unsaved blueprint changes"),tr("Save changes to the current blueprint project?"),QMessageBox::NoButton,this);prompt.setObjectName("unsavedBlueprintChangesDialog");
-    auto *save=prompt.addButton(tr("Save"),QMessageBox::AcceptRole);save->setEnabled(!m_v2Uncertain);
-    auto *discard=prompt.addButton(tr("Discard"),QMessageBox::DestructiveRole);auto *cancel=prompt.addButton(tr("Cancel"),QMessageBox::RejectRole);prompt.setDefaultButton(cancel);prompt.setEscapeButton(cancel);prompt.exec();
-    if(epoch!=m_projectEpoch||!m_v2Operation.isEmpty())return false;
-    if(prompt.clickedButton()==save){m_v2Resume=std::move(resume);if(!saveProject())m_v2Resume={};return false;}
-    return prompt.clickedButton()==discard;
+    if (!m_v2Operation.isEmpty() || m_v2Dialog) return false;
+    if (!isModified()) return true;
+    const quint64 epoch = m_projectEpoch;
+    const quint64 serial = m_v2LoadSerial;
+    const quint64 interaction = m_v2InteractionEpoch;
+    const QString directory = m_v2Directory;
+    const bool semanticDirty = isV2SemanticModified();
+    const bool layoutDirty = isV2LayoutModified();
+    const bool canSaveSemantic = !semanticDirty || (m_v2Baseline["writable"].toBool() && !m_v2Uncertain);
+    const bool canSaveLayout = !layoutDirty || m_v2LayoutWritable;
+    const bool canSaveAll = canSaveSemantic && canSaveLayout;
+
+    QMessageBox prompt(QMessageBox::Warning, tr("Unsaved blueprint changes"),
+                       tr("Save changes to the current blueprint project?"),
+                       QMessageBox::NoButton, this);
+    prompt.setObjectName(QStringLiteral("unsavedBlueprintChangesDialog"));
+    auto *save = prompt.addButton(tr("Save"), QMessageBox::AcceptRole);
+    save->setObjectName(QStringLiteral("saveBlueprintChangesButton"));
+    save->setEnabled(canSaveAll);
+    auto *discard = prompt.addButton(tr("Discard"), QMessageBox::DestructiveRole);
+    discard->setObjectName(QStringLiteral("discardBlueprintChangesButton"));
+    auto *cancel = prompt.addButton(tr("Cancel"), QMessageBox::RejectRole);
+    cancel->setObjectName(QStringLiteral("cancelBlueprintChangesButton"));
+    prompt.setDefaultButton(cancel);
+    prompt.setEscapeButton(cancel);
+    prompt.exec();
+
+    if (!m_v2Mode || epoch != m_projectEpoch || serial != m_v2LoadSerial
+        || interaction != m_v2InteractionEpoch || directory != m_v2Directory
+        || !m_v2Operation.isEmpty() || m_v2Dialog) {
+        return false;
+    }
+    if (prompt.clickedButton() == save) {
+        // Save layout synchronously first if dirty; partial success is preserved even if semantic save later fails.
+        if (isV2LayoutModified()) {
+            if (!saveV2LayoutInternal(/*bumpInteractionEpoch=*/false)) {
+                return false;
+            }
+            if (!m_v2Mode || epoch != m_projectEpoch || serial != m_v2LoadSerial
+                || interaction != m_v2InteractionEpoch || directory != m_v2Directory
+                || !m_v2Operation.isEmpty() || m_v2Dialog || isV2LayoutModified()) {
+                return false;
+            }
+        }
+        if (!isV2SemanticModified()) {
+            return !isModified();
+        }
+        m_v2Resume = std::move(resume);
+        m_v2ResumeEpoch = m_projectEpoch;
+        m_v2ResumeSerial = m_v2LoadSerial;
+        m_v2ResumeInteractionEpoch = m_v2InteractionEpoch;
+        m_v2ResumeDirectory = m_v2Directory;
+        if (!saveProject()) {
+            clearV2Resume();
+        }
+        return false;
+    }
+    return prompt.clickedButton() == discard;
 }
 void MainWindow::openV2Project(const QString &directory, const QString &bundlePath) {
     if(m_v2Operation=="save"||m_v2Operation=="preview"||m_v2Dialog)return;
@@ -1090,7 +1178,7 @@ void MainWindow::leaveV2Mode() {
     if (wasV2) {
         ++m_projectEpoch;
         ++m_v2InteractionEpoch;
-        m_v2Resume = {};
+        clearV2Resume();
     }
     cancelV2Load(); m_v2Mode = false; m_v2Directory.clear();m_v2Edits={};m_v2Uncertain=false;
     m_v2LayoutStore = std::make_unique<BlueprintV2LayoutStore>();
@@ -1098,7 +1186,10 @@ void MainWindow::leaveV2Mode() {
     m_v2LayoutDirty = false;
     m_v2LayoutNotice = V2LayoutNotice::None;
     m_v2LayoutErrorDetail.clear();
-    if (m_v2View) m_v2View->clearDocument();
+    {
+        const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
+        if (m_v2View) m_v2View->clearDocument();
+    }
     m_canvasStack->setCurrentWidget(m_view); m_view->setEnabled(true);
     if (wasV2) { m_propertiesDock->setVisible(m_legacyPropertiesVisible); m_buildDock->setVisible(m_legacyBuildVisible); }
     updateModePermissions(); updateProjectTitle(); updatePropertyEditor();
@@ -1117,7 +1208,7 @@ void MainWindow::updateModePermissions() {
     m_workspaceBrowser->setReadOnly(m_v2Mode); updateGenerationUi();
     if(m_v2Mode){const bool busy=!m_v2Operation.isEmpty();const bool editable=m_v2Baseline["writable"].toBool()&&!m_v2Uncertain;
         const QString policy=m_v2Baseline["readOnlyReason"].toString();
-        m_saveProjectAction->setEnabled(editable&&!busy&&isModified());m_v2View->setEditState(editable,busy,m_v2Uncertain?tr("Save outcome unknown; explicit reload required"):policy.isEmpty()?QString():tr("Directory protection prevents editing (%1)").arg(policy));
+        m_saveProjectAction->setEnabled(editable&&!busy&&isV2SemanticModified());m_v2View->setEditState(editable,busy,m_v2Uncertain?tr("Save outcome unknown; explicit reload required"):policy.isEmpty()?QString():tr("Directory protection prevents editing (%1)").arg(policy));
         for(auto *action:{m_newProjectAction,m_openProjectAction,m_openV2Action,m_exitV2Action})action->setEnabled(!busy);
     }else for(auto *action:{m_newProjectAction,m_openProjectAction,m_openV2Action})action->setEnabled(true);
     updateV2LayoutUi();
@@ -1142,7 +1233,7 @@ bool MainWindow::newProject()
 
 bool MainWindow::openProject(const QString &directory)
 {
-    if(m_v2Operation=="save"||m_v2Operation=="preview")return false;
+    if(m_v2Operation=="save"||m_v2Operation=="preview"||m_v2Dialog)return false;
     QString error;
     auto project = BlueprintProjectStore::load(directory, &error);
     if (!project) {
@@ -1225,7 +1316,9 @@ QString MainWindow::projectDirectory() const { return m_v2Mode ? m_v2Directory :
 
 bool MainWindow::isModified() const
 {
-    if(m_v2Mode)return !m_v2Edits.isEmpty();
+    if (m_v2Mode) {
+        return isV2SemanticModified() || isV2LayoutModified();
+    }
     return m_document != m_savedDocument || m_scene->layoutSnapshot() != m_savedLayout;
 }
 
@@ -1380,6 +1473,7 @@ bool MainWindow::applyLanguage(const QString &languageCode, bool persist)
         return false;
     }
 
+    const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
     if (languageCode != m_currentLanguage) {
         if (languageCode == QStringLiteral("zh_CN")) {
             if (!m_translator.load(QStringLiteral(":/i18n/BlueprintEditor_zh_CN.qm"))) {
@@ -1408,6 +1502,7 @@ void MainWindow::setTheme(EditorTheme::Theme theme)
 
 void MainWindow::applyTheme(EditorTheme::Theme theme, bool persist)
 {
+    const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
     m_theme = theme;
     EditorTheme::setTheme(*qApp, theme);
 
@@ -1717,6 +1812,7 @@ void MainWindow::exportProject()
 void MainWindow::resetWindowLayout()
 {
     if (!m_workspaceBrowser->requestCanDiscardChanges()) return;
+    const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
     m_workspaceDock->hide();
     m_workspaceDock->setFloating(false);
     removeDockWidget(m_workspaceDock);
