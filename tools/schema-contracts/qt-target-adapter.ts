@@ -204,6 +204,11 @@ function isPlainObject(value: unknown): value is Readonly<Record<string, unknown
   return proto === Object.prototype || proto === null;
 }
 
+// QString::trimmed uses QChar::isSpace, which follows Unicode White_Space.
+function isQtBlank(text: string): boolean {
+  return /^\p{White_Space}*$/u.test(text);
+}
+
 function isValidUtf16Text(text: string): boolean {
   for (let index = 0; index < text.length; index++) {
     const code = text.charCodeAt(index);
@@ -460,7 +465,7 @@ export class QtTargetAdapter {
             moduleCaseIds.set(folded, node.id);
           }
         }
-      } else if (node.id.trim().length === 0 || !isValidUtf16Text(node.id)) {
+      } else if (isQtBlank(node.id) || !isValidUtf16Text(node.id)) {
         add(
           QT_ADAPTER_DIAGNOSTIC_CODES.NODE_ID_INVALID,
           `Qt ${kind} node ID must be nonempty valid UTF-16 text`,
@@ -499,7 +504,7 @@ export class QtTargetAdapter {
         const rawDescription = hasDescription ? node.properties.description : undefined;
 
         if (kind === "LogicModule" || kind === "UiPage") {
-          if (typeof rawName !== "string" || rawName.trim().length === 0 || !isValidUtf16Text(rawName)) {
+          if (typeof rawName !== "string" || isQtBlank(rawName) || !isValidUtf16Text(rawName)) {
             add(
               QT_ADAPTER_DIAGNOSTIC_CODES.NODE_PROPERTIES_INVALID,
               `Qt ${kind} '${node.id}' requires a nonempty valid UTF-16 string property 'name'`,
@@ -509,7 +514,7 @@ export class QtTargetAdapter {
           } else {
             name = rawName;
           }
-          if (typeof rawDescription !== "string" || rawDescription.trim().length === 0 || !isValidUtf16Text(rawDescription)) {
+          if (typeof rawDescription !== "string" || isQtBlank(rawDescription) || !isValidUtf16Text(rawDescription)) {
             add(
               QT_ADAPTER_DIAGNOSTIC_CODES.NODE_PROPERTIES_INVALID,
               `Qt ${kind} '${node.id}' requires a nonempty valid UTF-16 string property 'description'`,
@@ -641,7 +646,7 @@ export class QtTargetAdapter {
         if (port.direction === "in") rawDataInPorts.push(port);
 
         let portValid = true;
-        if (port.name.trim().length === 0 || !isValidUtf16Text(port.name)) {
+        if (isQtBlank(port.name) || !isValidUtf16Text(port.name)) {
           portValid = false;
           add(
             QT_ADAPTER_DIAGNOSTIC_CODES.PORT_NAME_INVALID,
@@ -741,7 +746,7 @@ export class QtTargetAdapter {
       const edgePath = `/edges/${edge.id}`;
       const edgeLoc: DiagnosticLocation = { edgeId: edge.id };
 
-      if (edge.id.trim().length === 0 || !isValidUtf16Text(edge.id)) {
+      if (isQtBlank(edge.id) || !isValidUtf16Text(edge.id)) {
         add(
           QT_ADAPTER_DIAGNOSTIC_CODES.EDGE_ID_INVALID,
           "Qt linear runtime edge ID must be nonempty valid UTF-16 text",

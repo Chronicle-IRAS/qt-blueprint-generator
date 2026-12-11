@@ -81,6 +81,19 @@ export interface Channel {
   readonly [key: string]: unknown;
 }
 
+export interface ChannelEndpointContract {
+  readonly targetId: string;
+  readonly kind: Port["kind"];
+  readonly typeId: string;
+}
+
+export interface ChannelBoundary {
+  readonly id: string;
+  readonly channel: Channel;
+  readonly sourceContract: ChannelEndpointContract;
+  readonly targetContract: ChannelEndpointContract;
+}
+
 export interface CoreGraphIR {
   readonly coreIrVersion: string;
   readonly coreIrSha256: string;
@@ -101,7 +114,7 @@ export interface UnitCoreIR {
   readonly sourceUnitCount: number;
   readonly nodes: readonly Node[];
   readonly edges: readonly Edge[];
-  readonly channelBoundaries: readonly Channel[];
+  readonly channelBoundaries: readonly ChannelBoundary[];
   readonly pluginLocks: readonly PluginLock[];
   readonly driverBindingRefs: readonly DriverBindingRef[];
 }
@@ -124,6 +137,12 @@ interface BlueprintDocumentView {
   readonly pluginLocks: readonly PluginLock[];
   readonly driverBindings: readonly DriverBinding[];
 }
+
+const supportedDocumentKeys = new Set([
+  "schemaVersion", "projectId", "projectName", "units", "nodes", "edges",
+  "channels", "pluginLocks", "driverBindings", "extensions",
+  "layout", "zoom", "selection", "selected",
+]);
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -198,6 +217,27 @@ function normalizeChannel(channel: Channel): Channel {
   };
 }
 
+function projectChannelBoundaries(core: CoreGraphIR, unitId: string): ChannelBoundary[] {
+  const channels = core.channels.filter(channel => channel.source.unitId === unitId || channel.target.unitId === unitId);
+  if (channels.length === 0) return [];
+
+  const unitsById = new Map(core.units.map(unit => [unit.id, unit]));
+  const nodesById = new Map(core.nodes.map(node => [node.id, node]));
+  function endpointContract(endpoint: ChannelEndpoint): ChannelEndpointContract {
+    // Registry validation guarantees that these endpoint references resolve uniquely.
+    const { targetId } = unitsById.get(endpoint.unitId)!;
+    const { kind, typeId } = nodesById.get(endpoint.nodeId)!.ports.find(port => port.id === endpoint.portId)!;
+    return { targetId, kind, typeId };
+  }
+
+  return channels.map(channel => ({
+    id: channel.id,
+    channel,
+    sourceContract: endpointContract(channel.source),
+    targetContract: endpointContract(channel.target),
+  }));
+}
+
 function deepFreeze<T>(value: T): T {
   const stack: unknown[] = [value];
   while (stack.length > 0) {
@@ -254,6 +294,15 @@ export class TrustedCoreCompiler {
     if (diagnostics.length > 0) return failure(diagnostics);
 
     const document = parsed as BlueprintDocumentView;
+    const extraKeys = Object.keys(document).filter(key => !supportedDocumentKeys.has(key)).sort(compare);
+    if (extraKeys.length > 0) {
+      return failure(extraKeys.map(key => diagnostic(
+        "CORE_DOCUMENT_FIELD_UNSUPPORTED",
+        `Unsupported Blueprint document field '${key}'`,
+        "/" + key.replaceAll("~", "~0").replaceAll("/", "~1"),
+      )));
+    }
+
     const { projectId, units, nodes, edges, channels, pluginLocks, driverBindings } = document;
     if (!hasOnlyFiniteNumbers({ units, nodes, edges, channels, pluginLocks, driverBindings })) {
       return failure([diagnostic("CORE_NUMBER_OUT_OF_RANGE", "Blueprint semantic fields contain a number outside the finite JSON number range")]);
@@ -299,18 +348,22 @@ export class TrustedCoreCompiler {
     const nodes = core.nodes.filter(node => node.unitId === unitId);
     const projectedNodeIds = new Set(nodes.map(node => node.id));
     const edges = core.edges.filter(edge => projectedNodeIds.has(edge.source.nodeId) && projectedNodeIds.has(edge.target.nodeId));
-    const channelBoundaries = core.channels.filter(channel => channel.source.unitId === unitId || channel.target.unitId === unitId);
+    const channelBoundaries = projectChannelBoundaries(core, unitId);
 
-    // Relevant lock closure: the Unit provider, every node/port TYPE provider,
-    // and every adjacent channel's bridge and wire type provider.
+    // Relevant locks cover the Unit, local node and port types, and adjacent
+    // channel bridges, wire types and endpoint contracts.
     const providers = new Set<string>([unit.pluginId]);
     for (const node of nodes) {
       providers.add(node.typeId.split("/")[0]);
       for (const port of node.ports) providers.add(port.typeId.split("/")[0]);
     }
-    for (const channel of channelBoundaries) {
+    for (const { channel, sourceContract, targetContract } of channelBoundaries) {
       providers.add(channel.bridge.pluginId);
       providers.add(channel.wireSchema.typeId.split("/")[0]);
+      for (const endpoint of [sourceContract, targetContract]) {
+        providers.add(endpoint.targetId.split("/")[0]);
+        providers.add(endpoint.typeId.split("/")[0]);
+      }
     }
     // Set iteration also visits newly added dependencies, including transitive ones.
     for (const provider of providers) {

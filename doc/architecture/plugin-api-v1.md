@@ -158,7 +158,7 @@ TrustedCoreCompiler 属于可信平台而非插件扩展；CoreGraphIR 保存稳
 coreIrVersion 暂拟 `1.0-draft`；coreIrSha256 对该版本的规范化语义计算，仅排除 CoreGraphIR 顶层自身 coreIrSha256，不沿用现行 IrCompiler 协议。
 UnitCoreIR 只含本 Unit 节点、内部边、相关锁和驱动引用，以及相邻 Channel 边界。P2 的进程内投影另带来源元数据 `sourceUnitCount`，供 Qt 判断整个源文档是否为单 Unit。计算 `unitIrSha256` 时排除顶层的 `sourceUnitCount`、来源 `coreIrSha256` 和摘要字段自身。两种摘要都覆盖相关 `pluginLocks[].sha256` 和 `driverBindingRefs[].sha256`。
 
-P2 实现提供同步的 `TrustedCoreCompiler.normalize(sourceText, registry)`、`TrustedCoreCompiler.project(core, unitId)` 和 `QtTargetAdapter.lower(unit)`。每步返回带有 `ok` 标志的结果，成功时从 `value` 取下一步的输入，失败时从 `diagnostics` 取诊断。调用者提供已建立信任的 Registry。反序列化的 IR 需要从原始蓝图重新编译才能取得可信投影。上面的插件接口草案与此进程内 API 分别演进。
+P2 实现提供同步的 `TrustedCoreCompiler.normalize(sourceText, registry)`、`TrustedCoreCompiler.project(core, unitId)` 和 `QtTargetAdapter.lower(unit)`。每步返回带有 `ok` 标志的结果，成功时从 `value` 取下一步的输入，失败时从 `diagnostics` 取诊断。调用者提供已建立信任的 Registry。反序列化的 IR 需要从原始蓝图重新编译才能取得可信投影。P2 的 `channelBoundaries` 同时携带原始 Channel 记录及两侧解析后的 `targetId`、端口 `kind` 和 `typeId`。上面的插件接口草案与此进程内 API 分别演进。
 平台保留全局图与投影权威，插件不能修改 Unit 边界；lower 只接受该投影，TargetIR 的 sourceUnitIrSha256 必须回指输入，未支持语义明确拒绝。
 TargetIR body 由目标契约校验，包含语义、类型映射和确定性工程计划，不含画布布局。
 插件返回计划后，由可信服务校验相对路径、资源限制、所有权、上下文与受保护文件，再执行事务。

@@ -334,6 +334,26 @@ describe("QtTargetAdapter.lower", () => {
     }
   });
 
+  it.each([
+    { codePoint: "U+0085", name: "\u0085", accepted: false },
+    { codePoint: "U+FEFF", name: "\uFEFF", accepted: true },
+  ])("matches Qt whitespace handling for data port name $codePoint", ({ name, accepted }) => {
+    const document = qtDocument();
+    document.nodes.find(n => n.id === "logic")!.ports.find(p => p.id === "QString-out")!.name = name;
+    document.nodes.find(n => n.id === "page")!.ports.find(p => p.id === "QString-in")!.name = name;
+    const result = QtTargetAdapter.lower(unit(document));
+
+    if (!accepted) {
+      expectCode(result, C.PORT_NAME_INVALID);
+      return;
+    }
+
+    if (!result.ok) return fail(result.diagnostics);
+    expect(result.value.body.executionSteps[1].inputBindings).toContainEqual(
+      expect.objectContaining({ edgeId: "data-QString", name }),
+    );
+  });
+
   it("never treats QVariant as a wildcard for an unregistered or non-Qt type", () => {
     const extra = { portName: "object", typeId: qtType("object") };
     expectCode(QtTargetAdapter.lower(unit(qtDocument({ extraType: extra }), registry({ extraType: extra }))), C.DATA_TYPE_UNSUPPORTED);

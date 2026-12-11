@@ -5,8 +5,8 @@ import type { CoreGraphIR, UnitCoreIR } from "./trusted-core-compiler.js";
 import type { Diagnostic } from "./semantic-validator.js";
 import { PluginRegistry } from "./plugin-registry.js";
 import {
-  CONTROL, CORE_IR_VERSION, CORE_PLUGIN, IPC_PLUGIN, QT_PLUGIN, QT_TARGET,
-  allPins, type BlueprintDocument,
+  BRIDGE_VERSION, CONTROL, CORE_IR_VERSION, CORE_PLUGIN, IPC_PLUGIN, QT_PLUGIN, QT_TARGET, WIRE,
+  allPins, bridgeDescriptor, type BlueprintDocument,
   locks, multiUnitDocument, qtDescriptors, qtDocument, qtPorts, qtType, registry,
   shuffled, text, withUnrelatedUnit,
 } from "./p2-fixtures.js";
@@ -90,9 +90,27 @@ describe("TrustedCoreCompiler.normalize", () => {
     const document = qtDocument();
     document.projectName = "A completely different title";
     document.extensions = { "org.example.editor": { zoom: 7, selected: ["page"], dirty: true } };
-    (document as unknown as Record<string, unknown>).layout = { page: { x: 10, y: 20 } };
+    Object.assign(document, {
+      layout: { page: { x: 10, y: 20 } },
+      zoom: 7,
+      selection: ["page"],
+      selected: "page",
+    });
     const second = core(document);
     expect(second.coreIrSha256).toBe(first.coreIrSha256);
+    expect(project(second).unitIrSha256).toBe(project(first).unitIrSha256);
+  });
+
+  it("rejects unrecognized document fields before producing a Core digest", () => {
+    const document = { ...qtDocument(), executionPolicy: { retries: 3 }, "custom~/mode": "strict" };
+    const result = TrustedCoreCompiler.normalize(text(document), registry());
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.diagnostics.map(({ code, path }) => ({ code, path }))).toEqual([
+        { code: "CORE_DOCUMENT_FIELD_UNSUPPORTED", path: "/custom~0~1mode" },
+        { code: "CORE_DOCUMENT_FIELD_UNSUPPORTED", path: "/executionPolicy" },
+      ]);
+    }
   });
 
   it("produces the same digest regardless of ID-keyed collection order", () => {
@@ -236,6 +254,44 @@ describe("TrustedCoreCompiler.project", () => {
     const driver = value.driverBindings.find(d => d.id === "main-driver")!;
     expect(source.driverBindingRefs[0].sha256).toBe(sha256(canonical(driver)));
     expect(sha(source.driverBindingRefs[0].sha256)).toBe(true);
+  });
+
+  it("binds the remote channel endpoint contract while excluding remote node implementation", () => {
+    const descriptors = qtDescriptors();
+    const qt = descriptors[0];
+    const alternatePage = structuredClone(qt.nodeDefinitions.find(n => n.typeId === `${QT_PLUGIN}/ui-page`)!);
+    alternatePage.typeId = `${QT_PLUGIN}/alternate-page`;
+    alternatePage.ports.find(p => p.id === "QString-in")!.typeId = qtType("QByteArray");
+    (qt.manifest.nodeTypes as string[]).push(alternatePage.typeId);
+    qt.nodeDefinitions.push(alternatePage);
+    qt.targets[0].supportedNodeDefinitions.push({
+      typeId: alternatePage.typeId, nodeDefinitionVersion: alternatePage.nodeDefinitionVersion,
+    });
+    const bridge = bridgeDescriptor(IPC_PLUGIN, BRIDGE_VERSION, WIRE);
+    bridge.bridges[0].mappings.push({ ...bridge.bridges[0].mappings[0], targetTypeId: qtType("QByteArray") });
+    const reg = new PluginRegistry();
+    expect(reg.register([...descriptors, bridge], allPins()).diagnostics).toEqual([]);
+
+    const document = multiUnitDocument();
+    const baseline = project(core(document, reg));
+    expect(baseline.channelBoundaries[0].targetContract).toEqual({
+      targetId: QT_TARGET, kind: "data", typeId: qtType("QString"),
+    });
+    const peer = document.nodes.find(n => n.id === "peer-page")!;
+    peer.properties = { name: "Consumer", description: "Remote implementation changed" };
+    const edited = project(core(document, reg));
+    expect(edited.coreIrSha256).not.toBe(baseline.coreIrSha256);
+    expect(edited.unitIrSha256).toBe(baseline.unitIrSha256);
+
+    peer.typeId = alternatePage.typeId;
+    peer.ports.find(p => p.id === "QString-in")!.typeId = qtType("QByteArray");
+    const changed = project(core(document, reg));
+    expect(changed.channelBoundaries[0].channel).toEqual(baseline.channelBoundaries[0].channel);
+    expect(changed.channelBoundaries[0].targetContract).toEqual({
+      targetId: QT_TARGET, kind: "data", typeId: qtType("QByteArray"),
+    });
+    expect(changed.unitIrSha256).not.toBe(edited.unitIrSha256);
+    expect(changed.nodes).toEqual(baseline.nodes);
   });
 
   it("records upstream provenance while hashing only local semantic content", () => {

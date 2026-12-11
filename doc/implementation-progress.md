@@ -7,6 +7,7 @@
 - P2 在 `feature/p2-qt-target-adapter` 开发，基线为合入 PR #63 后的 `main`（`d811e88`）。通用编译器负责可信规范化和 Unit 投影，Qt 适配器负责 Runtime v2 的线性流程、端口类型和直接前驱绑定检查。验收以 TargetIR 为终点。
 - Windows Qt 6.9.3 / MinGW 兼容性验证通过。重建后运行 `project_scaffolder`、`runtime_assembly` 和 `runtime_end_to_end`，3/3 通过（128.73 秒）。
 - P2 最终验证使用 Node 24.22.3。完整 Vitest 531/531 通过（14 文件，86.15 秒），TypeScript typecheck 通过。新增的 37 个测试覆盖摘要、Unit 隔离、Qt 类型与 factory 名映射、显式数据绑定和拒绝路径。原生测试覆盖 Legacy v1 字节基线和 Runtime v2 清单与启动。分支交付人工审核。
+- P2 独立审查后补齐未知顶层字段诊断、Channel 端点契约摘要和 Qt Unicode 空白校验。修复后完整 Vitest 535/535 通过（14 文件，78.61 秒），TypeScript typecheck 通过。Windows 兼容性 CTest 复跑 3/3 通过（132.88 秒）。
 
 - 2026-10-26（P1.2D，Qt 受限编辑与保存）：基于 PR #61 已合并的 `b45a8c9`，在独立分支接入 v2 工程名、KnownNode 既有声明标量属性和静态端口显示名称编辑。一次性 Node 协议扩展 load/preview/save，复用 TS B2 编辑与 B1 Store；Qt 保留原文/哈希及完整编辑批次，只有保存并复验成功才更新基线。Unknown 内部、身份、锁及关系只读，生成/Build/Export 仍关闭。明确未派发失败保留草稿并允许修复环境后显式重试；请求已发出后结果未知则阻止盲目重试，等待进程退出与显式重读。独立目录、路径及并发/崩溃限制沿用 B1，不宣称跨进程绝对原子性。
 - P1.2D 最终验证：主代理亲跑完整 Vitest 494/494（12 文件、0 跳过、79.90 秒）、typecheck 通过；完整 CMake build 71 steps 通过，最终 CTest 33/33、0 失败、229.34 秒，其中 v2 GUI 90/90、0 跳过。首次 CTest 32/33、英文两主题 banner 失败保留为真实失败记录；修复布局后原断言不放宽。独立审查另确认成功回复一致性、退出后旧续接、启动前失败分类三项，以新增真实断言 RED 16 fail/5 pass 复现，再最小修复，专项 GREEN 30/30。同一审查者按冻结修复 diff 增量复核 Ready，无剩余阻塞；未自动合并，不进入下一阶段。
