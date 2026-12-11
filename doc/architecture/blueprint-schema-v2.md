@@ -33,6 +33,18 @@ CoreGraphIR 规范化稳定节点/端口、显式边、Unit、Channel、pluginLo
 UnitCoreIR 的 `unitIrSha256` 绑定指定 Unit 的规范投影：本 Unit 节点/内部边、相关锁/驱动引用和相邻 Channel 边界，不包含其他 Unit 的节点实现。
 投影由可信平台建立，目标适配器只 lower 该投影到版本化 TargetIR，不能修改全局图/Unit 边界；类型接口及摘要约定见[Plugin API](plugin-api-v1.md)。
 
+## P2 的 Qt 转换边界
+
+通用编译先通过 Registry 校验声明并规范化全图，再按 Unit 投影本地节点、内部边、传递依赖锁与相邻 Channel 边界。全图摘要标识来源，Unit 摘要单独标识投影语义。另一个 Unit 的内部实现改动可以改变全图摘要而保留本 Unit 的摘要，相邻 Channel 的端点契约变化则会更新两侧投影的摘要。画布坐标、缩放和选择属于编辑器状态。
+
+编译器接收结构 Schema 定义的顶层字段及布局展示字段。工程名、布局展示字段及供保留式读写使用的 `extensions` 不参与编译语义。其他未知顶层字段会产生编译诊断。
+
+两级 IR 使用 UTF-8 规范 JSON 计算 SHA-256。对象键按 UTF-16 码元顺序排列，Unit、节点、边、Channel、锁及驱动引用按各自的标识排序。Channel 内每侧的驱动绑定 ID 也排序，端口和驱动文件等数组保留声明顺序。驱动引用摘要覆盖完整绑定记录。语义字段中的数值须可表示为有限的 JavaScript Number。
+
+Qt 适配器只处理目标为 `org.blueprint.qt/widgets` 的单 Unit 线性图。控制边给出从 Start 到 End 的完整顺序，UiPage 只能紧邻 End。每个数据输入必须有一条显式边，来自控制流直接前驱的同名、同声明类型输出。即使数据类型在 Registry 中登记了兼容关系，Qt 转换仍要求精确匹配。支持的声明类型为 `org.blueprint.qt/<Type>@1`，其中 `<Type>` 为 bool、int、double、QString、QByteArray、QStringList、QVariantList、QVariantMap 或 QVariant。
+
+多 Unit、Channel、驱动绑定、事件、非线性控制流和未识别的节点或语义字段均返回 Qt 诊断。Core 继续按通用契约校验这些输入。TargetIR 通过 `sourceUnitIrSha256` 标出采用的投影。此阶段的 IR 供编译验证，接口仍处于 Draft。
+
 ## 顶层和版本字段
 
 | 字段 | 提案类型 | 约束 |

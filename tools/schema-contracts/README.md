@@ -2,6 +2,26 @@
 
 This private, standalone TypeScript package validates Blueprint v2 offline. [The machine JSON Schema](../../schemas/blueprint-v2.schema.json) remains the sole structural authority. The current Qt application still reads Schema 1; this tool is not integrated into the GUI, CMake, generation or Runtime paths. Setup and existing test/typecheck commands are in [schemas/README](../../schemas/README.md).
 
+## Qt Target Adapter
+
+Within this package, pass the source text and an independently configured registry to the compiler. The same caller can project any validated Unit and inspect diagnostics at the step that produced them.
+
+```typescript
+import type { PluginRegistry } from "./plugin-registry.js";
+import { TrustedCoreCompiler } from "./trusted-core-compiler.js";
+import { QtTargetAdapter } from "./qt-target-adapter.js";
+
+function planQtWidgets(sourceText: string, registry: PluginRegistry, unitId: string) {
+  const core = TrustedCoreCompiler.normalize(sourceText, registry);
+  if (!core.ok) return core;
+  const unit = TrustedCoreCompiler.project(core.value, unitId);
+  if (!unit.ok) return unit;
+  return QtTargetAdapter.lower(unit.value);
+}
+```
+
+A successful result identifies its input through `sourceUnitIrSha256`. Its body lists the control chain in execution order and records each module's factory, typed ports and explicit input bindings. A `QString` output named `message` can feed the next module's `QString` input named `message`. Renaming the input to `message-in` makes the binding unrepresentable. A direct Start-to-End graph yields an empty execution plan. The IR format is a draft.
+
 ## Read-only API
 
 [semantic-validator.ts](semantic-validator.ts) exports:
