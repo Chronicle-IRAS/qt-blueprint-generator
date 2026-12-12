@@ -87,6 +87,19 @@ std::optional<ReviewSession> submitSession(const QString &workspace, QString *er
     return ReviewStore::loadLatest(workspace, QStringLiteral("logic"), error);
 }
 
+std::optional<ReviewSession> openCompetingReview(const QString &workspace, QString *error)
+{
+    const QString generationId = QStringLiteral("competing_gen");
+    GenerationResult result;
+    result.nodeId = QStringLiteral("logic");
+    result.summary = QStringLiteral("competing candidate");
+    result.files.append(GeneratedFile{workerPath(), QString(), QStringLiteral("// competing candidate")});
+    if (!GenerationService::persistCandidate(workspace, generationId, result,
+                                             QStringLiteral("test-model"), QStringLiteral("competing prompt"), error))
+        return std::nullopt;
+    return ReviewStore::openInitial(workspace, generationId, result, QStringLiteral("reviewer@example.com"), error);
+}
+
 std::optional<QJsonObject> feedbackJsonFromPrompt(const QString &prompt)
 {
     const int marker = prompt.indexOf(QStringLiteral("Regeneration feedback"));
@@ -253,15 +266,14 @@ private slots:
 
     void wrongState()
     {
-        // Stale session: an external saveComment bumps the stored revision.
+        // Starting a review for a different candidate supersedes the submitted session.
         {
             QTemporaryDir dir;
             QString error;
             auto submitted = submitSession(dir.path(), &error);
             QVERIFY2(submitted.has_value(), qPrintable(error));
-            auto fresh = ReviewStore::loadLatest(dir.path(), "logic", &error);
+            auto fresh = openCompetingReview(dir.path(), &error);
             QVERIFY2(fresh.has_value(), qPrintable(error));
-            QVERIFY(ReviewStore::saveComment(dir.path(), *fresh, currentAnchor(*fresh), QStringLiteral("external edit"), QString(), &error));
             int factoryCalls = 0;
             GenerationController controller([&](const AiProviderSettings &, QObject *parent) {
                 ++factoryCalls; return new ManualClient(parent);
@@ -334,10 +346,9 @@ private slots:
         QVERIFY(controller.regenerate(document(), dir.path(), {}, ProjectScaffolder::Mode::ModulesOnly, *submitted));
         QCOMPARE(controller.state(), GenerationController::State::Generating);
 
-        // External edit bumps the stored revision; the pending appendVersion CAS must fail.
-        auto fresh = ReviewStore::loadLatest(dir.path(), "logic", &error);
+        // A competing review advances the stored revision while the provider is running.
+        auto fresh = openCompetingReview(dir.path(), &error);
         QVERIFY2(fresh.has_value(), qPrintable(error));
-        QVERIFY(ReviewStore::saveComment(dir.path(), *fresh, currentAnchor(*fresh), QStringLiteral("external edit"), QString(), &error));
 
         client->reply();
         QTRY_COMPARE(controller.state(), GenerationController::State::Failed);
@@ -356,12 +367,15 @@ private slots:
             if (state == "active") ++active;
             else if (state == "cancelled") ++cancelled;
         }
-        QCOMPARE(active, 1);
+        QCOMPARE(active, 2);
         QCOMPARE(cancelled, 1);
+        QCOMPARE(batches.value(QStringLiteral("competing_gen")).toObject().value(QStringLiteral("state")).toString(),
+                 QStringLiteral("active"));
 
         auto after = ReviewStore::loadLatest(dir.path(), "logic", &error);
         QVERIFY2(after.has_value(), qPrintable(error));
-        QCOMPARE(after->revision, submitted->revision + 1);
+        QCOMPARE(after->id, fresh->id);
+        QCOMPARE(after->revision, fresh->revision);
     }
 
     void maliciousOrInvalidOutputs()
@@ -462,22 +476,6 @@ private slots:
             QCOMPARE(controller.state(), GenerationController::State::Cancelled);
             QCOMPARE(fileHashes(dir.path() + "/generated-project"), before);
         }
-        // Stale appendVersion.
-        {
-            auto current = ReviewStore::loadLatest(dir.path(), "logic", &error);
-            QVERIFY2(current.has_value(), qPrintable(error));
-            ManualClient *client = nullptr;
-            GenerationController controller([&](const AiProviderSettings &, QObject *parent) {
-                return client = new ManualClient(parent);
-            });
-            QVERIFY(controller.regenerate(document(), dir.path(), {}, ProjectScaffolder::Mode::ModulesOnly, *current));
-            auto fresh = ReviewStore::loadLatest(dir.path(), "logic", &error);
-            QVERIFY2(fresh.has_value(), qPrintable(error));
-            QVERIFY(ReviewStore::saveComment(dir.path(), *fresh, currentAnchor(*fresh), QStringLiteral("external edit"), QString(), &error));
-            client->reply();
-            QTRY_COMPARE(controller.state(), GenerationController::State::Failed);
-            QCOMPARE(fileHashes(dir.path() + "/generated-project"), before);
-        }
         // Invalid output.
         {
             auto current = ReviewStore::loadLatest(dir.path(), "logic", &error);
@@ -488,6 +486,19 @@ private slots:
                 return fake;
             });
             QVERIFY(controller.regenerate(document(), dir.path(), {}, ProjectScaffolder::Mode::ModulesOnly, *current));
+            QTRY_COMPARE(controller.state(), GenerationController::State::Failed);
+            QCOMPARE(fileHashes(dir.path() + "/generated-project"), before);
+        }
+        // Stale appendVersion.
+        {
+            ManualClient *client = nullptr;
+            GenerationController controller([&](const AiProviderSettings &, QObject *parent) {
+                return client = new ManualClient(parent);
+            });
+            QVERIFY(controller.regenerate(document(), dir.path(), {}, ProjectScaffolder::Mode::ModulesOnly, *submitted));
+            const auto fresh = openCompetingReview(dir.path(), &error);
+            QVERIFY2(fresh.has_value(), qPrintable(error));
+            client->reply();
             QTRY_COMPARE(controller.state(), GenerationController::State::Failed);
             QCOMPARE(fileHashes(dir.path() + "/generated-project"), before);
         }
