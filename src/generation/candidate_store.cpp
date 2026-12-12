@@ -1,9 +1,11 @@
 #include "generation/generation_service.h"
+#include "generation/review_store.h"
 #include "generation/workspace_io.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLockFile>
 #include <QSet>
 
 namespace {
@@ -126,6 +128,26 @@ bool GenerationService::acceptCandidate(const QString &workspace, const Candidat
     if (current->currentSha256 != preview.currentSha256 || current->candidateSha256 != preview.candidateSha256
         || current->baselineSha256 != preview.baselineSha256 || current->lastGeneratedSha256 != preview.lastGeneratedSha256)
         return fail(error, "Preview is stale; inspect the current file again before acceptance");
+    // P2C: a superseded or archived generation must never be accepted, even with overwrite.
+    // Recheck under the per-node review lock so a concurrent lineage change cannot slip past.
+    QLockFile reviewLock(QDir(workspace).filePath("reviews/" + preview.nodeId + ".lock"));
+    const bool hasReviewState = QFileInfo::exists(QDir(workspace).filePath("reviews/" + preview.nodeId + ".json"));
+    {
+        QString reviewError;
+        if (!ReviewStore::canApply(workspace, preview.nodeId, preview.generationId, &reviewError))
+            return fail(error, reviewError.isEmpty()
+                ? QStringLiteral("This generation was superseded or archived; review the latest candidate instead.")
+                : reviewError);
+    }
+    if (hasReviewState) {
+        reviewLock.setStaleLockTime(5000);
+        if (!reviewLock.tryLock(1500)) return fail(error, "Review metadata is busy; retry acceptance.");
+        QString recheckError;
+        if (!ReviewStore::canApply(workspace, preview.nodeId, preview.generationId, &recheckError))
+            return fail(error, recheckError.isEmpty()
+                ? QStringLiteral("This generation was superseded or archived; review the latest candidate instead.")
+                : recheckError);
+    }
     if (current->conflict && !confirmOverwrite) return fail(error, "Current file has manual or newer changes; explicit confirmation is required");
     const QByteArray bytes = editedContent ? *editedContent : current->candidateContent;
     if (bytes.size() > GenerationLimits{}.maxFileBytes) return fail(error, "Edited content exceeds maximum file size");

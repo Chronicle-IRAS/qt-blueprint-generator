@@ -1,0 +1,616 @@
+#include "blueprint/blueprint_document.h"
+#include "blueprint/blueprint_validator.h"
+#include "generation/generation_service.h"
+#include "generation/project_scaffolder.h"
+#include "generation/review_store.h"
+#include "generation/workspace_io.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include <optional>
+
+namespace {
+
+BlueprintDocument blueprint()
+{
+    BlueprintDocument d;
+    d.projectId = "project";
+    d.projectName = "class";
+    d.target = "qt6-widgets-cpp17-cmake";
+    for (auto pair : {qMakePair("start", NodeType::Start), qMakePair("page", NodeType::UiPage),
+                      qMakePair("logic", NodeType::LogicModule), qMakePair("decision", NodeType::Decision),
+                      qMakePair("end", NodeType::End), qMakePair("end2", NodeType::End)}) {
+        BlueprintNode n;
+        n.id = pair.first;
+        n.type = pair.second;
+        n.name = "name\";#include <evil>";
+        n.description = "A complete node contract";
+        n.inputs = {{"some port", "}; invalid arbitrary type\n#error injected", "description"}};
+        d.nodes.append(n);
+    }
+    d.edges = {{"a", "start", "page", {}}, {"b", "page", "logic", {}}, {"c", "logic", "decision", {}},
+               {"d", "decision", "end", "true"}, {"e", "decision", "end2", "false"}};
+    return d;
+}
+
+QByteArray readFile(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    return file.readAll();
+}
+
+bool writeFile(const QString &path, const QByteArray &bytes)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+}
+
+const QString nodeId = QStringLiteral("logic");
+const QString candidatePath = QStringLiteral("src/modules/logic/implementation/worker.cpp");
+const QByteArray originalContent = "// line1\n// line2\n// line3\n";
+
+GenerationResult result(const QString &content, const QString &path = candidatePath)
+{
+    return {nodeId, QStringLiteral("Generated module"), {{path, {}, content}}};
+}
+
+bool scaffold(const QString &workspace)
+{
+    QString error;
+    const bool ok = ProjectScaffolder::create(blueprint(), workspace, &error);
+    if (!ok) qWarning("scaffold failed: %s", qPrintable(error));
+    return ok;
+}
+
+bool persist(const QString &workspace, const QString &generationId, const GenerationResult &value)
+{
+    QString error;
+    const bool ok = GenerationService::persistCandidate(workspace, generationId, value,
+                                                        QStringLiteral("offline-model"),
+                                                        QStringLiteral("prompt"), &error);
+    if (!ok) qWarning("persist failed: %s", qPrintable(error));
+    return ok;
+}
+
+QString metadataPath(const QString &workspace)
+{
+    return QDir(workspace).filePath("reviews/" + nodeId + ".json");
+}
+
+QString candidateFile(const QString &workspace, const QString &generationId)
+{
+    return QDir(workspace).filePath("candidates/" + generationId + '/' + nodeId + '/' + candidatePath);
+}
+
+QString formalFile(const QString &workspace)
+{
+    return QDir(workspace).filePath("generated-project/" + candidatePath);
+}
+
+ReviewAnchor anchorFor(const ReviewSession &session, int firstLine = 1, int lastLine = 1)
+{
+    ReviewAnchor anchor;
+    anchor.generationId = session.versions.last().generationId;
+    anchor.relativePath = candidatePath;
+    for (const ReviewFile &file : session.versions.last().files)
+        if (file.relativePath == candidatePath) anchor.candidateSha256 = file.candidateSha256;
+    anchor.firstLine = firstLine;
+    anchor.lastLine = lastLine;
+    return anchor;
+}
+
+ReviewFile findFile(const ReviewSession &session, const QString &path)
+{
+    for (const ReviewFile &file : session.versions.last().files)
+        if (file.relativePath == path) return file;
+    return {};
+}
+
+bool rewriteCandidateSha(const QString &workspace, const QString &generationId, const QString &path,
+                         const QString &sha)
+{
+    const QString file = metadataPath(workspace);
+    QJsonDocument document = QJsonDocument::fromJson(readFile(file));
+    if (!document.isObject()) return false;
+    QJsonObject root = document.object();
+    QJsonArray lineages = root.value("lineages").toArray();
+    for (int li = 0; li < lineages.size(); ++li) {
+        QJsonObject lineage = lineages.at(li).toObject();
+        QJsonArray versions = lineage.value("versions").toArray();
+        for (int vi = 0; vi < versions.size(); ++vi) {
+            QJsonObject version = versions.at(vi).toObject();
+            if (version.value("generationId").toString() != generationId) continue;
+            QJsonArray files = version.value("files").toArray();
+            for (int fi = 0; fi < files.size(); ++fi) {
+                QJsonObject record = files.at(fi).toObject();
+                if (record.value("relativePath").toString() != path) continue;
+                record["candidateSha256"] = sha;
+                files[fi] = record;
+                version["files"] = files;
+                versions[vi] = version;
+                lineage["versions"] = versions;
+                lineages[li] = lineage;
+                root["lineages"] = lineages;
+                return writeFile(file, QJsonDocument(root).toJson(QJsonDocument::Indented));
+            }
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+class ReviewStoreTest : public QObject
+{
+    Q_OBJECT
+private slots:
+    void absentLoadLatestReturnsNulloptWithEmptyError()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        QString error = QStringLiteral("sentinel");
+        const auto session = ReviewStore::loadLatest(dir.path(), nodeId, &error);
+        QVERIFY(!session.has_value());
+        QVERIFY(error.isEmpty());
+    }
+
+    void openInitialPersistsAndReloads()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult value = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", value));
+        QString error;
+        const auto session = ReviewStore::openInitial(dir.path(), "generation_1", value,
+                                                      QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QCOMPARE(session->revision, qint64(1));
+        QCOMPARE(session->versions.size(), 1);
+        QCOMPARE(session->versions.first().generationId, QStringLiteral("generation_1"));
+        QCOMPARE(session->versions.first().files.first().candidateSha256,
+                 WorkspaceIo::sha256(originalContent));
+        QVERIFY(QFileInfo::exists(metadataPath(dir.path())));
+
+        const auto reloaded = ReviewStore::loadLatest(dir.path(), nodeId, &error);
+        QVERIFY2(reloaded.has_value(), qPrintable(error));
+        QCOMPARE(reloaded->revision, session->revision);
+        QCOMPARE(reloaded->id, session->id);
+        QCOMPARE(reloaded->versions.size(), 1);
+        QCOMPARE(reloaded->versions.first().files.first().relativePath, candidatePath);
+        QCOMPARE(reloaded->versions.first().files.first().candidateSha256,
+                 WorkspaceIo::sha256(originalContent));
+    }
+
+    void openInitialDerivesFromManifestNotResult()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult persisted = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", persisted));
+        // A forged result with matching paths but different bytes must not change anything:
+        // paths and digests are derived exclusively from the manifest and on-disk bytes.
+        const GenerationResult forged = result(QStringLiteral("// forged\n"));
+        QString error;
+        const auto session = ReviewStore::openInitial(dir.path(), "generation_1", forged,
+                                                      QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QCOMPARE(session->versions.first().files.first().candidateSha256,
+                 WorkspaceIo::sha256(originalContent));
+        const auto bytes = ReviewStore::readCandidate(dir.path(), nodeId, "generation_1",
+                                                      session->versions.first().files.first(), &error);
+        QVERIFY2(bytes.has_value(), qPrintable(error));
+        QCOMPARE(*bytes, originalContent);
+    }
+
+    void openInitialRejectsMismatchedCandidateBytes()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult value = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", value));
+        QVERIFY(writeFile(candidateFile(dir.path(), "generation_1"), "tampered"));
+        QString error;
+        const auto session = ReviewStore::openInitial(dir.path(), "generation_1", value,
+                                                      QStringLiteral("identity"), &error);
+        QVERIFY(!session.has_value());
+        QVERIFY(!error.isEmpty());
+    }
+
+    void staleSessionIsRejected()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        QString error;
+        const auto opened = [&]() -> std::optional<ReviewSession> {
+            const GenerationResult value = result(QString::fromUtf8(originalContent));
+            if (!persist(dir.path(), "generation_1", value)) return std::nullopt;
+            return ReviewStore::openInitial(dir.path(), "generation_1", value,
+                                            QStringLiteral("identity"), &error);
+        }();
+        QVERIFY2(opened.has_value(), qPrintable(error));
+        ReviewSession stale = *opened;
+        ReviewSession fresh = *opened;
+        QVERIFY2(ReviewStore::saveComment(dir.path(), fresh, anchorFor(fresh), QStringLiteral("one"),
+                                          QStringLiteral("comment_1"), &error), qPrintable(error));
+        QVERIFY(!ReviewStore::saveComment(dir.path(), stale, anchorFor(stale), QStringLiteral("stale"),
+                                          QStringLiteral("comment_2"), &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void appendVersionChainsParentAndSupersedes()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", first,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+        const GenerationResult second = result(QStringLiteral("// regenerated\n"));
+        QVERIFY(persist(dir.path(), "generation_2", second));
+        QVERIFY2(ReviewStore::appendVersion(dir.path(), *session, "generation_2", second, &error),
+                 qPrintable(error));
+        QCOMPARE(session->versions.size(), 2);
+        QCOMPARE(session->versions.last().parentGenerationId, QStringLiteral("generation_1"));
+        QVERIFY(!ReviewStore::canApply(dir.path(), nodeId, "generation_1", &error));
+        QVERIFY(ReviewStore::canApply(dir.path(), nodeId, "generation_2", &error));
+    }
+
+    void appendVersionRequiresCommittedSubmission()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", first,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        const GenerationResult second = result(QStringLiteral("// regenerated\n"));
+        QVERIFY(persist(dir.path(), "generation_2", second));
+        QVERIFY(!ReviewStore::appendVersion(dir.path(), *session, "generation_2", second, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void appendVersionRejectsResolvedPredecessor()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", first,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+        const GenerationResult second = result(QStringLiteral("// regenerated\n"));
+        QVERIFY(persist(dir.path(), "generation_2", second));
+        QVERIFY(GenerationService::rejectCandidate(dir.path(), "generation_1", nodeId, candidatePath, &error));
+        QVERIFY(!ReviewStore::appendVersion(dir.path(), *session, "generation_2", second, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void appendVersionRejectsDroppedPredecessorPath()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", first,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+        const GenerationResult second = result(QStringLiteral("// other\n"),
+                                               QStringLiteral("src/modules/logic/implementation/other.cpp"));
+        QVERIFY(persist(dir.path(), "generation_2", second));
+        QVERIFY(!ReviewStore::appendVersion(dir.path(), *session, "generation_2", second, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void appendVersionRejectsSilentRebase()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", first,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+        // An external edit lands in the formal file after the draft was submitted.
+        QVERIFY(writeFile(formalFile(dir.path()), "external edit"));
+        const GenerationResult second = result(QStringLiteral("// regenerated\n"));
+        QVERIFY(persist(dir.path(), "generation_2", second));
+        QVERIFY(!ReviewStore::appendVersion(dir.path(), *session, "generation_2", second, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void submitRejectsChangedBaseline()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", first,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QVERIFY(writeFile(formalFile(dir.path()), "external edit"));
+        QVERIFY(!ReviewStore::submit(dir.path(), *session, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void submitRejectsEmptyDraft()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult empty = result(QString());
+        QVERIFY(persist(dir.path(), "generation_1", empty));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", empty,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QVERIFY(!ReviewStore::submit(dir.path(), *session, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void commentLineRangeValidation()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const QByteArray crlf = QStringLiteral("// first\r\n// 日本語\r\n// third").toUtf8();
+        const GenerationResult value = result(QString::fromUtf8(crlf));
+        QVERIFY(persist(dir.path(), "generation_1", value));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", value,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QVERIFY2(ReviewStore::saveComment(dir.path(), *session,
+                                          anchorFor(*session, 1, 3),
+                                          QStringLiteral("日本語のコメント"),
+                                          QStringLiteral("comment_ok"), &error), qPrintable(error));
+        QVERIFY(!ReviewStore::saveComment(dir.path(), *session, anchorFor(*session, 1, 4),
+                                          QStringLiteral("out of range"), QStringLiteral("comment_bad1"), &error));
+        QVERIFY(!ReviewStore::saveComment(dir.path(), *session, anchorFor(*session, 0, 1),
+                                          QStringLiteral("zero line"), QStringLiteral("comment_bad2"), &error));
+        QVERIFY(!ReviewStore::saveComment(dir.path(), *session, anchorFor(*session, 3, 2),
+                                          QStringLiteral("reversed"), QStringLiteral("comment_bad3"), &error));
+    }
+
+    void commentRejectsInvalidUtf8Candidate()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult value = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", value));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", value,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        const QByteArray invalid("\xFF\xFE\x80", 3);
+        QVERIFY(rewriteCandidateSha(dir.path(), "generation_1", candidatePath, WorkspaceIo::sha256(invalid)));
+        QVERIFY(writeFile(candidateFile(dir.path(), "generation_1"), invalid));
+        auto reloaded = ReviewStore::loadLatest(dir.path(), nodeId, &error);
+        QVERIFY2(reloaded.has_value(), qPrintable(error));
+        ReviewAnchor anchor = anchorFor(*reloaded, 1, 1);
+        QCOMPARE(anchor.candidateSha256, WorkspaceIo::sha256(invalid));
+        QVERIFY(!ReviewStore::saveComment(dir.path(), *reloaded, anchor, QStringLiteral("text"),
+                                          QStringLiteral("comment_utf8"), &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void commentStaleAfterDigestOrBaselineChange()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult value = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", value));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", value,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        const ReviewAnchor anchor = anchorFor(*session);
+        QVERIFY(ReviewStore::isCurrentAnchor(dir.path(), *session, anchor));
+        QVERIFY(writeFile(candidateFile(dir.path(), "generation_1"), "tampered"));
+        QVERIFY(!ReviewStore::isCurrentAnchor(dir.path(), *session, anchor));
+        QVERIFY(writeFile(candidateFile(dir.path(), "generation_1"), originalContent));
+        QVERIFY(ReviewStore::isCurrentAnchor(dir.path(), *session, anchor));
+        QVERIFY(writeFile(formalFile(dir.path()), "external edit"));
+        QVERIFY(!ReviewStore::isCurrentAnchor(dir.path(), *session, anchor));
+    }
+
+    void submitFreezesCommentsAndRetries()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult value = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", value));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", value,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QVERIFY2(ReviewStore::saveComment(dir.path(), *session, anchorFor(*session),
+                                          QStringLiteral("draft"), QStringLiteral("comment_1"), &error),
+                 qPrintable(error));
+        const auto draftRevision = session->revision;
+        QVERIFY2(ReviewStore::saveComment(dir.path(), *session, anchorFor(*session),
+                                          QStringLiteral("updated draft"), QStringLiteral("comment_1"), &error),
+                 qPrintable(error));
+        QCOMPARE(session->comments.size(), 1);
+        QCOMPARE(session->comments.first().id, QStringLiteral("comment_1"));
+        QCOMPARE(session->comments.first().text, QStringLiteral("updated draft"));
+        QCOMPARE(session->revision, draftRevision + 1);
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+        QVERIFY(session->versions.last().submissionId.startsWith(QStringLiteral("submission_")));
+        QVERIFY(!ReviewStore::saveComment(dir.path(), *session, anchorFor(*session),
+                                          QStringLiteral("after"), QStringLiteral("comment_2"), &error));
+        QVERIFY(!ReviewStore::saveComment(dir.path(), *session, anchorFor(*session),
+                                          QStringLiteral("after"), QStringLiteral("comment_1"), &error));
+        QVERIFY(!ReviewStore::deleteComment(dir.path(), *session, QStringLiteral("comment_1"), &error));
+        // A committed submission can be retried after a provider failure.
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+        QVERIFY2(ReviewStore::verifySubmission(dir.path(), *session, &error), qPrintable(error));
+    }
+
+    void verifySubmissionRejectsTamperedSnapshot()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult value = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", value));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", value,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QVERIFY2(ReviewStore::saveComment(dir.path(), *session, anchorFor(*session),
+                                          QStringLiteral("body"), QStringLiteral("comment_1"), &error),
+                 qPrintable(error));
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+        ReviewSession tampered = *session;
+        tampered.versions.last().summary = QStringLiteral("forged summary");
+        QVERIFY(!ReviewStore::verifySubmission(dir.path(), tampered, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void deleteCommentRules()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult value = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", value));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", value,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QVERIFY2(ReviewStore::saveComment(dir.path(), *session, anchorFor(*session),
+                                          QStringLiteral("one"), QStringLiteral("comment_1"), &error),
+                 qPrintable(error));
+        QVERIFY(!ReviewStore::deleteComment(dir.path(), *session, QStringLiteral("missing"), &error));
+        QVERIFY2(ReviewStore::deleteComment(dir.path(), *session, QStringLiteral("comment_1"), &error),
+                 qPrintable(error));
+        QVERIFY2(ReviewStore::saveComment(dir.path(), *session, anchorFor(*session),
+                                          QStringLiteral("two"), QStringLiteral("comment_2"), &error),
+                 qPrintable(error));
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+        QVERIFY(!ReviewStore::deleteComment(dir.path(), *session, QStringLiteral("comment_2"), &error));
+    }
+
+    void readCandidateHistoricalAfterAcceptAndReject()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const QString helperPath = QStringLiteral("src/modules/logic/implementation/helper.cpp");
+        const GenerationResult value{nodeId, QStringLiteral("Generated module"),
+                                     {{candidatePath, {}, QStringLiteral("// one\n")},
+                                      {helperPath, {}, QStringLiteral("// two\n")}}};
+        QVERIFY(persist(dir.path(), "generation_1", value));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", value,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        auto preview = GenerationService::previewCandidate(dir.path(), "generation_1", nodeId,
+                                                           candidatePath, &error);
+        QVERIFY2(preview.has_value(), qPrintable(error));
+        QVERIFY2(GenerationService::acceptCandidate(dir.path(), *preview, true, std::nullopt, &error),
+                 qPrintable(error));
+        QVERIFY2(GenerationService::rejectCandidate(dir.path(), "generation_1", nodeId, helperPath, &error),
+                 qPrintable(error));
+
+        const auto first = ReviewStore::readCandidate(dir.path(), nodeId, "generation_1",
+                                                      findFile(*session, candidatePath), &error);
+        QVERIFY2(first.has_value(), qPrintable(error));
+        QCOMPARE(*first, QByteArray("// one\n"));
+        const auto second = ReviewStore::readCandidate(dir.path(), nodeId, "generation_1",
+                                                       findFile(*session, helperPath), &error);
+        QVERIFY2(second.has_value(), qPrintable(error));
+        QCOMPARE(*second, QByteArray("// two\n"));
+        // Tampering the historical candidate bytes must fail the digest check.
+        QVERIFY(writeFile(QDir(dir.path()).filePath("candidates/generation_1/" + nodeId + '/' + helperPath),
+                          "tampered"));
+        QVERIFY(!ReviewStore::readCandidate(dir.path(), nodeId, "generation_1",
+                                            findFile(*session, helperPath), &error).has_value());
+    }
+
+    void canApplyCompatibilityAndSupersession()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        // No review state: legacy behavior is preserved.
+        QVERIFY(ReviewStore::canApply(dir.path(), nodeId, "generation_1", &error));
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", first,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QVERIFY(ReviewStore::canApply(dir.path(), nodeId, "generation_1", &error));
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+        const GenerationResult second = result(QStringLiteral("// regenerated\n"));
+        QVERIFY(persist(dir.path(), "generation_2", second));
+        QVERIFY2(ReviewStore::appendVersion(dir.path(), *session, "generation_2", second, &error),
+                 qPrintable(error));
+        QVERIFY(!ReviewStore::canApply(dir.path(), nodeId, "generation_1", &error));
+        QVERIFY(ReviewStore::canApply(dir.path(), nodeId, "generation_2", &error));
+    }
+
+    void corruptMetadataFailsClosed()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult value = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", value));
+        QVERIFY(ReviewStore::openInitial(dir.path(), "generation_1", value,
+                                         QStringLiteral("identity"), nullptr).has_value());
+        QVERIFY(writeFile(metadataPath(dir.path()), "{ definitely not json"));
+        QString error;
+        QVERIFY(!ReviewStore::loadLatest(dir.path(), nodeId, &error).has_value());
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!ReviewStore::canApply(dir.path(), nodeId, "generation_1", &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void acceptCandidateRejectsSupersededEvenWithOverwrite()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const GenerationResult first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", first,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+        const GenerationResult second = result(QStringLiteral("// regenerated\n"));
+        QVERIFY(persist(dir.path(), "generation_2", second));
+        QVERIFY2(ReviewStore::appendVersion(dir.path(), *session, "generation_2", second, &error),
+                 qPrintable(error));
+
+        auto superseded = GenerationService::previewCandidate(dir.path(), "generation_1", nodeId,
+                                                              candidatePath, &error);
+        QVERIFY2(superseded.has_value(), qPrintable(error));
+        QVERIFY(!GenerationService::acceptCandidate(dir.path(), *superseded, true, std::nullopt, &error));
+        QVERIFY(!error.isEmpty());
+
+        auto current = GenerationService::previewCandidate(dir.path(), "generation_2", nodeId,
+                                                           candidatePath, &error);
+        QVERIFY2(current.has_value(), qPrintable(error));
+        QVERIFY2(GenerationService::acceptCandidate(dir.path(), *current, true, std::nullopt, &error),
+                 qPrintable(error));
+    }
+};
+
+QTEST_GUILESS_MAIN(ReviewStoreTest)
+
+#include "tst_review_store.moc"
