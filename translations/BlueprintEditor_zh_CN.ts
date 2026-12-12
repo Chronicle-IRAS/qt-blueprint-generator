@@ -30,6 +30,68 @@
     <message><source>The blueprint or workspace changed. Acceptance is disabled.</source><translation>蓝图或工作目录已变更，不能再接受这些候选文件。</translation></message>
     <message><source>Close candidate review</source><translation>关闭候选审核</translation></message>
     <message><source>Reject all remaining candidates and close? Accepted files will be retained.</source><translation>拒绝所有剩余候选并关闭吗？已经接受的文件会保留。</translation></message>
+    <message><source>Cannot read candidate file: %1</source><translation>无法读取候选文件：%1</translation></message>
+    <message><source>Enter a review comment before saving.</source><translation>保存前请输入审阅批注。</translation></message>
+    <message><source>Select a valid 1-based candidate line range before adding a comment.</source><translation>添加批注前请选择有效的候选代码行号范围（从 1 开始）。</translation></message>
+    <message><source>Review comment saved.</source><translation>审阅批注已保存。</translation></message>
+    <message><source>Cannot save review comment: %1</source><translation>无法保存审阅批注：%1</translation></message>
+    <message><source>Review comment deleted.</source><translation>审阅批注已删除。</translation></message>
+    <message><source>Cannot delete review comment: %1</source><translation>无法删除审阅批注：%1</translation></message>
+    <message><source>Cannot submit review feedback: %1</source><translation>无法提交审阅反馈：%1</translation></message>
+    <message><source>Cannot retry regeneration: %1</source><translation>无法重试重新生成：%1</translation></message>
+    <message><source>Regenerating candidate from submitted review feedback...</source><translation>正在根据已提交的审阅反馈重新生成候选代码...</translation></message>
+    <message><source>Regenerated version %1 is ready for review.</source><translation>重新生成的版本 %1 已就绪，可供审阅。</translation></message>
+    <message><source>Regeneration failed: %1</source><translation>重新生成失败：%1</translation></message>
+    <message><source>Regeneration was cancelled. Retry regeneration or review the previous version.</source><translation>重新生成已取消。您可以重试重新生成，或查看上一版本。</translation></message>
+    <message><source>Cannot apply candidate: %1</source><translation>无法应用候选文件：%1</translation></message>
+    <message><source>Cannot reload review session: %1</source><translation>无法重新加载审阅会话：%1</translation></message>
+    <message><source>The blueprint or workspace changed. Review actions and acceptance are disabled.</source><translation>蓝图或工作目录已变更，审阅操作与接受功能已禁用。</translation></message>
+    <message><source>Review metadata error: %1</source><translation>审阅元数据错误：%1</translation></message>
+    <message><source>Regenerating a new candidate version from submitted review feedback. Applying older versions is locked until regeneration finishes.</source><translation>正在根据已提交的审阅反馈重新生成新的候选版本。重新生成完成前已锁定旧版本的应用操作。</translation></message>
+    <message><source>Regeneration failed: %1. Use Retry regeneration to submit the same review again.</source><translation>重新生成失败：%1。请点击“重试重新生成”以再次提交同一份审阅反馈。</translation></message>
+    <message><source>Regeneration was cancelled. Use Retry regeneration to continue, or inspect the previous version.</source><translation>重新生成已取消。请点击“重试重新生成”继续，或查看上一版本。</translation></message>
+    <message><source>Viewing historical version %1 (read-only). Switch to the latest version to comment, regenerate, or apply.</source><translation>正在查看历史版本 %1（只读）。切换到最新版本后方可添加批注、重新生成或应用。</translation></message>
+    <message><source>Submitted review feedback is pending regeneration.</source><translation>已提交的审阅反馈正在等待重新生成。</translation></message>
+    <message><source>Submitted review feedback is pending regeneration. Apply is disabled until regeneration completes; use Retry regeneration to continue.</source><translation>已提交的审阅反馈正在等待重新生成。重新生成完成前已禁用应用操作；请点击“重试重新生成”继续。</translation></message>
+    <message><source>Apply is disabled: %1</source><translation>已禁用应用：%1</translation></message>
+    <message><source>Candidate v%1</source><translation>候选 v%1</translation></message>
+    <message><source>Candidate</source><translation>候选文件</translation></message>
+    <message><source>Previous candidate</source><translation>上一候选版本</translation></message>
+    <message><source>Version %1 (%2) — Latest</source><translation>版本 %1（%2）— 最新</translation></message>
+    <message><source>Version %1 (%2) — Historical (Read-only)</source><translation>版本 %1（%2）— 历史（只读）</translation></message>
+    <message><source>Select a candidate file and lines in the diff view to anchor a comment.</source><translation>请在差异视图中选择候选文件和代码行以锚定批注。</translation></message>
+    <message><source>Anchor: %1 (%2)</source><translation>锚点：%1（%2）</translation></message>
+    <message><source>[Outdated · Submitted · v%1]</source><translation>[已过期 · 已提交 · v%1]</translation></message>
+    <message><source>[Outdated · v%1]</source><translation>[已过期 · v%1]</translation></message>
+    <message><source>[Submitted · v%1]</source><translation>[已提交 · v%1]</translation></message>
+    <message><source>[Draft · v%1]</source><translation>[草稿 · v%1]</translation></message>
+    <message><source>Add comment</source><translation>添加批注</translation></message>
+    <message><source>Save comment</source><translation>保存批注</translation></message>
+    <message><source>Version</source><translation>版本</translation></message>
+    <message><source>Diff</source><translation>差异对比</translation></message>
+    <message><source>Current vs Candidate</source><translation>当前文件 vs 候选文件</translation></message>
+    <message><source>Previous vs Selected Candidate</source><translation>上一版本 vs 所选候选</translation></message>
+    <message><source>Diff &amp; Line Review</source><translation>差异与行级审阅</translation></message>
+    <message><source>Draft Editor</source><translation>草稿编辑器</translation></message>
+    <message><source>Line Review &amp; Comments</source><translation>行级审阅与批注</translation></message>
+    <message><source>From line</source><translation>起始行</translation></message>
+    <message><source>To line</source><translation>结束行</translation></message>
+    <message><source>Write feedback for the selected candidate lines...</source><translation>针对所选候选代码行输入审阅反馈...</translation></message>
+    <message><source>Edit comment</source><translation>编辑批注</translation></message>
+    <message><source>Delete comment</source><translation>删除批注</translation></message>
+    <message><source>Cancel edit</source><translation>取消编辑</translation></message>
+    <message><source>Submit review</source><translation>提交审阅</translation></message>
+    <message><source>Retry regeneration</source><translation>重试重新生成</translation></message>
+    <message><source>Cancel regeneration</source><translation>取消重新生成</translation></message>
+    <message><source>Could not start regeneration.</source><translation>无法启动重新生成。</translation></message>
+    <message><source>Updated review session could not be loaded.</source><translation>无法加载更新后的审阅会话。</translation></message>
+</context>
+<context>
+    <name>ReviewDiffWidget</name>
+    <message><source>Large diff aligned with bounded fallback; line numbers remain exact.</source><translation>差异内容较大，已使用有界回退对齐；行号仍保持精确。</translation></message>
+    <message><source>Current file</source><translation>当前文件</translation></message>
+    <message><source>Candidate</source><translation>候选文件</translation></message>
+    <message numerus="yes"><source>%n review comment(s)</source><translation><numerusform>%n 条审阅批注</numerusform></translation></message>
 </context>
 <context>
     <name>ValidationDiagnosticsDialog</name>
@@ -761,6 +823,22 @@ Select a single node to inspect its full properties and port snapshot.</source><
     <message><source>Blueprint v2: Generation unavailable (%1)</source><translation>蓝图 v2：不可生成（%1）</translation></message>
     <message><source>Blueprint v2 ready — select a LogicModule or UiPage node</source><translation>蓝图 v2 已就绪 — 请选择一个逻辑模块或界面页面节点</translation></message>
     <message><source>The Blueprint v2 window is no longer available.</source><translation>蓝图 v2 窗口已不可用。</translation></message>
+    <message><source>Resume review</source><translation>恢复审阅</translation></message>
+    <message><source>Cannot open review session: %1</source><translation>无法打开审阅会话：%1</translation></message>
+    <message><source>The review dialog is no longer available.</source><translation>审阅对话框已不可用。</translation></message>
+    <message><source>Another generation is already in progress.</source><translation>已有另一项生成任务正在进行中。</translation></message>
+    <message><source>The Blueprint v2 context changed. Regeneration is disabled.</source><translation>蓝图 v2 上下文已改变，已禁用重新生成。</translation></message>
+    <message><source>The blueprint or workspace changed. Regeneration is disabled.</source><translation>蓝图或工作目录已变更，已禁用重新生成。</translation></message>
+    <message><source>Could not start regeneration.</source><translation>无法启动重新生成。</translation></message>
+    <message><source>Save outcome unknown. Inspect the file and explicitly reload before resuming review.</source><translation>保存结果未知。请检查磁盘文件，并显式重新加载后再恢复审阅。</translation></message>
+    <message><source>Save Blueprint v2 semantic changes before resuming review.</source><translation>请先保存蓝图 v2 的语义修改，再恢复审阅。</translation></message>
+    <message><source>Blueprint v2 cannot resume review until compilation succeeds.</source><translation>蓝图 v2 在编译成功前无法恢复审阅。</translation></message>
+    <message><source>Blueprint v2 cannot resume review: %1</source><translation>蓝图 v2 无法恢复审阅：%1</translation></message>
+    <message><source>No saved review found for the selected node in this workspace.</source><translation>在此工作区中未找到所选节点已保存的审阅记录。</translation></message>
+    <message><source>Cannot open saved review: %1</source><translation>无法打开已保存的审阅记录：%1</translation></message>
+    <message><source>Saved review does not match the current Blueprint v2 source.</source><translation>已保存的审阅记录与当前蓝图 v2 源文件不匹配。</translation></message>
+    <message><source>Select an existing workspace directory before resuming a review.</source><translation>恢复审阅前请先选择一个已存在的工作区目录。</translation></message>
+    <message><source>Saved review does not match the current blueprint.</source><translation>已保存的审阅记录与当前蓝图不匹配。</translation></message>
 </context>
 <context>
     <name>BlueprintV2EditDialog</name>

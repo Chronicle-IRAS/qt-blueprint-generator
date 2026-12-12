@@ -1,0 +1,1321 @@
+#include "ai/ai_client.h"
+#include "app/candidate_review_dialog.h"
+#include "app/generation_controller.h"
+#include "app/main_window.h"
+#include "app/review_diff_model.h"
+#include "app/review_diff_widget.h"
+#include "blueprint/blueprint_document.h"
+#include "editor/blueprint_scene.h"
+#include "editor/node_item.h"
+#include "generation/generation_service.h"
+#include "generation/project_scaffolder.h"
+#include "generation/review_store.h"
+
+#include <QAbstractButton>
+#include <QAction>
+#include <QApplication>
+#include <QComboBox>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEvent>
+#include <QFile>
+#include <QFileInfo>
+#include <QGraphicsItem>
+#include <QGraphicsView>
+#include <QItemSelection>
+#include <QItemSelectionModel>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPointer>
+#include <QPushButton>
+#include <QSettings>
+#include <QSignalSpy>
+#include <QSpinBox>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QTranslator>
+#include <QtTest>
+
+#include <functional>
+
+namespace {
+
+QByteArray readBytes(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    return file.readAll();
+}
+
+bool writeBytes(const QString &path, const QByteArray &bytes)
+{
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
+        return false;
+    }
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+}
+
+bool waitForCondition(const std::function<bool()> &predicate, int timeoutMs = 20000)
+{
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (!predicate() && elapsed.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    }
+    return predicate();
+}
+
+void answerNextMessageBox(QMessageBox::StandardButton button)
+{
+    QTimer::singleShot(0, [button] {
+        if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            if (auto *btn = box->button(button)) {
+                btn->click();
+            }
+        }
+    });
+}
+
+BlueprintDocument makeSchema1Blueprint()
+{
+    BlueprintDocument doc;
+    doc.projectId = QStringLiteral("p2c-review-project");
+    doc.projectName = QStringLiteral("P2C Review");
+    doc.target = QStringLiteral("qt6-widgets-cpp17-cmake");
+    doc.nodes = {
+        {QStringLiteral("start"), NodeType::Start, QStringLiteral("Start"), QStringLiteral("Entry point")},
+        {QStringLiteral("logic"), NodeType::LogicModule, QStringLiteral("Logic"), QStringLiteral("Compute validated output")},
+        {QStringLiteral("end"), NodeType::End, QStringLiteral("End"), QStringLiteral("Finish")},
+    };
+    doc.edges = {
+        {QStringLiteral("e1"), QStringLiteral("start"), QStringLiteral("logic"), {}},
+        {QStringLiteral("e2"), QStringLiteral("logic"), QStringLiteral("end"), {}},
+    };
+    return doc;
+}
+
+const QString kWorkerPath = QStringLiteral("src/modules/logic/implementation/worker.cpp");
+const QString kTestPath = QStringLiteral("tests/logic/worker.cpp");
+
+GenerationResult makeV1Candidate()
+{
+    return {
+        QStringLiteral("logic"),
+        QStringLiteral("Initial candidate v1"),
+        {
+            {kWorkerPath, {}, QStringLiteral(
+                "// v1 worker\n"
+                "int compute(int x) {\n"
+                "    int raw = x + 1;\n"
+                "    return raw;\n"
+                "}\n")},
+            {kTestPath, {}, QStringLiteral(
+                "// v1 test\n"
+                "int main() {\n"
+                "    return 0;\n"
+                "}\n")},
+        },
+    };
+}
+
+GenerationResult makeV2Candidate()
+{
+    return {
+        QStringLiteral("logic"),
+        QStringLiteral("Regenerated candidate v2"),
+        {
+            {kWorkerPath, {}, QStringLiteral(
+                "// v2 worker\n"
+                "int compute(int x) {\n"
+                "    if (x < 0) return 0;\n"
+                "    int checked = x * 2;\n"
+                "    return checked;\n"
+                "}\n")},
+            {kTestPath, {}, QStringLiteral(
+                "// v2 test\n"
+                "int main() {\n"
+                "    return compute(2) == 4 ? 0 : 1;\n"
+                "}\n")},
+        },
+    };
+}
+
+QString manifestFileState(const QString &workspace, const QString &generationId, const QString &relativePath)
+{
+    const QJsonObject root = QJsonDocument::fromJson(
+        readBytes(workspace + QStringLiteral("/generation-manifest.json"))).object();
+    return root.value(QStringLiteral("batches")).toObject()
+        .value(generationId).toObject()
+        .value(QStringLiteral("files")).toObject()
+        .value(relativePath).toObject()
+        .value(QStringLiteral("state")).toString();
+}
+
+QString collectDiffColumnText(QTableWidget *table, int column)
+{
+    QStringList lines;
+    for (int r = 0; r < table->rowCount(); ++r) {
+        auto *item = table->item(r, column);
+        if (item && !item->text().isEmpty()) {
+            lines.append(item->text());
+        }
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+class DeferredFakeClient final : public IAiClient
+{
+public:
+    using IAiClient::IAiClient;
+    AiRequest lastRequest;
+    int generateCallCount = 0;
+
+    void generate(const AiRequest &request) override
+    {
+        lastRequest = request;
+        ++generateCallCount;
+    }
+
+    void emitJsonResponse(const QJsonObject &obj)
+    {
+        emit responseReady(lastRequest.requestId,
+                           QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    }
+};
+
+void populateSchema1Window(MainWindow &window, const QString &workspace)
+{
+    window.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace);
+    for (const auto &entry : {
+             qMakePair(QStringLiteral("start"), NodeType::Start),
+             qMakePair(QStringLiteral("logic"), NodeType::LogicModule),
+             qMakePair(QStringLiteral("end"), NodeType::End),
+         }) {
+        BlueprintNode node;
+        node.id = entry.first;
+        node.type = entry.second;
+        node.name = entry.first;
+        node.description = QStringLiteral("Complete module contract");
+        QVERIFY(window.scene()->addNode(node, {}));
+    }
+    QVERIFY(window.scene()->connectNodes(QStringLiteral("start"), QStringLiteral("logic")));
+    QVERIFY(window.scene()->connectNodes(QStringLiteral("logic"), QStringLiteral("end")));
+    window.scene()->nodeItem(QStringLiteral("logic"))->setSelected(true);
+    window.show();
+}
+
+QJsonObject schema1CandidateResponse(const QString &summary, const QString &workerContent)
+{
+    return QJsonObject{
+        {QStringLiteral("nodeId"), QStringLiteral("logic")},
+        {QStringLiteral("summary"), summary},
+        {QStringLiteral("files"), QJsonArray{
+            QJsonObject{
+                {QStringLiteral("path"), kWorkerPath},
+                {QStringLiteral("content"), workerContent},
+            },
+        }},
+    };
+}
+
+QString v2FixturePath(const QString &relative)
+{
+    return QDir(QStringLiteral(V2_GENERATION_FIXTURE_DIR)).filePath(relative);
+}
+
+void v2SelectSourceIndex(MainWindow &window, int sourceIndex)
+{
+    auto *view = window.findChild<QGraphicsView *>(QStringLiteral("v2GraphicsView"));
+    QVERIFY(view != nullptr);
+    view->scene()->clearSelection();
+    for (QGraphicsItem *item : view->scene()->items()) {
+        if (item->data(0).isValid() && item->data(0).toInt() == sourceIndex) {
+            item->setSelected(true);
+        }
+    }
+    QCoreApplication::processEvents();
+}
+
+} // namespace
+
+class P2cReviewUiTest final : public QObject
+{
+    Q_OBJECT
+
+private:
+    QTemporaryDir m_settingsDir;
+
+private slots:
+    void initTestCase()
+    {
+        QVERIFY(m_settingsDir.isValid());
+        QCoreApplication::setOrganizationName(QStringLiteral("BlueprintP2cReviewUiTests"));
+        QCoreApplication::setApplicationName(QStringLiteral("P2cReviewUi"));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir.path());
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    }
+
+    void init()
+    {
+        QSettings().clear();
+    }
+
+    // 1. Bounded diff algorithm + insert/delete alignment + filler blank line numbers + Unicode + fallback
+    void diffBoundedInsertDeleteAndLineNumbers()
+    {
+        const QString left = QStringLiteral(
+            "line1\n"
+            "deletedA\n"
+            "line3\n"
+            "old4\n"
+            "line5\n");
+        const QString right = QStringLiteral(
+            "line1\n"
+            "line3\n"
+            "new4\n"
+            "line5\n"
+            "addedA\n"
+            "addedB\n");
+
+        const ReviewDiffResult diff = computeReviewDiff(left, right);
+        QVERIFY(!diff.boundedFallback);
+        QCOMPARE(diff.rows.size(), 7);
+
+        // Verify exact alignment & filler rows
+        QCOMPARE(diff.rows[0].kind, ReviewDiffRowKind::Context);
+        QCOMPARE(diff.rows[0].leftLine, std::optional<int>(1));
+        QCOMPARE(diff.rows[0].rightLine, std::optional<int>(1));
+
+        QCOMPARE(diff.rows[1].kind, ReviewDiffRowKind::Removed);
+        QCOMPARE(diff.rows[1].leftLine, std::optional<int>(2));
+        QVERIFY(!diff.rows[1].rightLine.has_value());
+        QVERIFY(diff.rows[1].rightText.isEmpty());
+
+        QCOMPARE(diff.rows[2].kind, ReviewDiffRowKind::Context);
+        QCOMPARE(diff.rows[2].leftLine, std::optional<int>(3));
+        QCOMPARE(diff.rows[2].rightLine, std::optional<int>(2));
+
+        QCOMPARE(diff.rows[3].kind, ReviewDiffRowKind::Modified);
+        QCOMPARE(diff.rows[3].leftLine, std::optional<int>(4));
+        QCOMPARE(diff.rows[3].rightLine, std::optional<int>(3));
+        QCOMPARE(diff.rows[3].rightText, QStringLiteral("new4"));
+
+        QCOMPARE(diff.rows[4].kind, ReviewDiffRowKind::Context);
+        QCOMPARE(diff.rows[4].leftLine, std::optional<int>(5));
+        QCOMPARE(diff.rows[4].rightLine, std::optional<int>(4));
+
+        QCOMPARE(diff.rows[5].kind, ReviewDiffRowKind::Added);
+        QVERIFY(!diff.rows[5].leftLine.has_value());
+        QCOMPARE(diff.rows[5].rightLine, std::optional<int>(5));
+        QCOMPARE(diff.rows[5].rightText, QStringLiteral("addedA"));
+
+        QCOMPARE(diff.rows[6].kind, ReviewDiffRowKind::Added);
+        QVERIFY(!diff.rows[6].leftLine.has_value());
+        QCOMPARE(diff.rows[6].rightLine, std::optional<int>(6));
+        QCOMPARE(diff.rows[6].rightText, QStringLiteral("addedB"));
+
+        // Verify ReviewDiffWidget renders blank line numbers on filler rows and exact 1-based candidate lines
+        ReviewDiffWidget widget;
+        widget.setDiff(left, right);
+        auto *table = widget.findChild<QTableWidget *>(QStringLiteral("reviewDiffTable"));
+        auto *notice = widget.findChild<QLabel *>(QStringLiteral("reviewDiffNotice"));
+        QVERIFY(table && notice);
+        QVERIFY(!notice->isVisible());
+        QCOMPARE(table->rowCount(), 7);
+        QCOMPARE(widget.candidateLineCount(), 6);
+        QCOMPARE(table->item(1, 0)->text(), QStringLiteral("2"));
+        QCOMPARE(table->item(1, 2)->text(), QString()); // right filler is blank
+        QCOMPARE(table->item(5, 0)->text(), QString()); // left filler is blank
+        QCOMPARE(table->item(5, 2)->text(), QStringLiteral("5"));
+        QCOMPARE(table->item(6, 2)->text(), QStringLiteral("6"));
+
+        // Verify Unicode U+00A0 (NBSP) and U+2028 (Line Separator) preservation
+        const QString nbspLine = QStringLiteral("const char *a = \"x") + QChar(0x00A0) + QStringLiteral("y\";");
+        const QString lsLine = QStringLiteral("const char *b = \"p") + QChar(0x2028) + QStringLiteral("q\";");
+        const QString leftUni = QStringLiteral("const char *a = \"x y\";\n") + lsLine + QLatin1Char('\n');
+        const QString rightUni = nbspLine + QLatin1Char('\n') + lsLine + QLatin1Char('\n');
+
+        const QStringList splitUni = splitReviewLines(rightUni);
+        QCOMPARE(splitUni.size(), 2);
+        QCOMPARE(splitUni[0], nbspLine);
+        QCOMPARE(splitUni[1], lsLine);
+
+        const ReviewDiffResult uniDiff = computeReviewDiff(leftUni, rightUni);
+        QCOMPARE(uniDiff.rows.size(), 2);
+        QCOMPARE(uniDiff.rows[0].kind, ReviewDiffRowKind::Modified);
+        QCOMPARE(uniDiff.rows[0].rightText, nbspLine);
+        QCOMPARE(uniDiff.rows[1].kind, ReviewDiffRowKind::Context);
+        QCOMPARE(uniDiff.rows[1].rightText, lsLine);
+
+        widget.setDiff(leftUni, rightUni);
+        QCOMPARE(widget.candidateLineCount(), 2);
+        QCOMPARE(table->item(0, 3)->text(), nbspLine);
+        QCOMPARE(table->item(1, 3)->text(), lsLine);
+
+        // Verify bounded fallback triggers cleanly on large diff while preserving exact 1-based line numbers
+        QStringList bigLeftLines, bigRightLines;
+        bigLeftLines << QStringLiteral("header");
+        bigRightLines << QStringLiteral("header");
+        for (int i = 0; i < 600; ++i) {
+            bigLeftLines << QStringLiteral("left_%1").arg(i);
+        }
+        for (int i = 0; i < 620; ++i) {
+            bigRightLines << QStringLiteral("right_%1").arg(i);
+        }
+        bigLeftLines << QStringLiteral("footer");
+        bigRightLines << QStringLiteral("footer");
+
+        const QString bigLeft = bigLeftLines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+        const QString bigRight = bigRightLines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+
+        const ReviewDiffResult bounded = computeReviewDiff(bigLeft, bigRight, /*maxEditDistance=*/16);
+        QVERIFY(bounded.boundedFallback);
+        int expectedLeft = 1;
+        int expectedRight = 1;
+        for (const ReviewDiffRow &row : bounded.rows) {
+            if (row.leftLine.has_value()) {
+                QCOMPARE(*row.leftLine, expectedLeft);
+                QCOMPARE(row.leftText, bigLeftLines[expectedLeft - 1]);
+                ++expectedLeft;
+            }
+            if (row.rightLine.has_value()) {
+                QCOMPARE(*row.rightLine, expectedRight);
+                QCOMPARE(row.rightText, bigRightLines[expectedRight - 1]);
+                ++expectedRight;
+            }
+        }
+        QCOMPARE(expectedLeft - 1, bigLeftLines.size());
+        QCOMPARE(expectedRight - 1, bigRightLines.size());
+
+        widget.show();
+        widget.setDiff(bigLeft, bigRight);
+        QVERIFY(widget.diffResult().boundedFallback);
+        QVERIFY(notice->isVisible());
+        QCOMPARE(widget.candidateLineCount(), bigRightLines.size());
+    }
+
+    // 2. Single-line, multi-line spanning fillers, filler-only selection, programmatic selection, counts preservation
+    void diffSingleAndMultiLineSelection()
+    {
+        const QString left = QStringLiteral("a\nremoved1\nremoved2\nb\nc\n");
+        const QString right = QStringLiteral("a\nb\ninserted1\nc\n");
+
+        ReviewDiffWidget widget;
+        widget.resize(800, 400);
+        widget.show();
+        widget.setDiff(left, right);
+
+        auto *table = widget.findChild<QTableWidget *>(QStringLiteral("reviewDiffTable"));
+        QVERIFY(table != nullptr);
+        // Expected rows:
+        // 0: Context L1/R1 (a)
+        // 1: Removed L2/null (removed1)
+        // 2: Removed L3/null (removed2)
+        // 3: Context L4/R2 (b)
+        // 4: Added   null/R3 (inserted1)
+        // 5: Context L5/R4 (c)
+        QCOMPARE(widget.rowCount(), 6);
+        QCOMPARE(widget.candidateLineCount(), 4);
+
+        QSignalSpy spy(&widget, &ReviewDiffWidget::selectedCandidateLinesChanged);
+        auto *selModel = table->selectionModel();
+        auto *model = table->model();
+
+        // Single candidate row (row 3 -> rightLine 2)
+        selModel->select(QItemSelection(model->index(3, 0), model->index(3, 3)),
+                         QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        QCOMPARE(widget.selectedCandidateLines(), std::make_pair(2, 2));
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.last().at(0).toInt(), 2);
+        QCOMPARE(spy.last().at(1).toInt(), 2);
+
+        // Multi-row selection spanning filler rows (rows 0..4 -> rightLines 1..3)
+        selModel->select(QItemSelection(model->index(0, 0), model->index(4, 3)),
+                         QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        QCOMPARE(widget.selectedCandidateLines(), std::make_pair(1, 3));
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(spy.last().at(0).toInt(), 1);
+        QCOMPARE(spy.last().at(1).toInt(), 3);
+
+        // Filler-only selection (rows 1..2 -> no candidate lines -> {0, 0})
+        selModel->select(QItemSelection(model->index(1, 0), model->index(2, 3)),
+                         QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        QCOMPARE(widget.selectedCandidateLines(), std::make_pair(0, 0));
+        QCOMPARE(spy.count(), 3);
+        QCOMPARE(spy.last().at(0).toInt(), 0);
+        QCOMPARE(spy.last().at(1).toInt(), 0);
+
+        // Programmatic selectCandidateLines(2, 4)
+        widget.selectCandidateLines(2, 4);
+        QCOMPARE(widget.selectedCandidateLines(), std::make_pair(2, 4));
+
+        // setLineCommentCounts must preserve selection and update gutter markers
+        widget.setLineCommentCounts({{2, 1}, {3, 2}});
+        QCOMPARE(widget.selectedCandidateLines(), std::make_pair(2, 4));
+        QCOMPARE(table->item(3, 2)->text(), QStringLiteral("2 [1]"));
+        QCOMPARE(table->item(4, 2)->text(), QStringLiteral("3 [2]"));
+    }
+
+    // 3. Full review dialog workflow: add/edit/delete comments, submit, lock, regenerate to v2,
+    //    diff modes, outdated comments, historical read-only, and conflict-protected accept
+    void reviewDialogCommentsSubmitRegenerateDiffAndHistoricalReadOnly()
+    {
+        QTemporaryDir wsDir;
+        QVERIFY(wsDir.isValid());
+        const BlueprintDocument doc = makeSchema1Blueprint();
+        QString err;
+        QVERIFY2(ProjectScaffolder::create(doc, wsDir.path(), &err), qPrintable(err));
+
+        // Write an existing workspace file BEFORE persisting v1 so Current vs Candidate has real content
+        // AND v2 acceptance exercises conflict overwrite confirmation.
+        const QByteArray existingWorkspaceWorker = "// existing workspace\nint orig() { return 0; }\n";
+        QVERIFY(writeBytes(wsDir.filePath(QStringLiteral("generated-project/") + kWorkerPath),
+                           existingWorkspaceWorker));
+
+        const GenerationResult v1 = makeV1Candidate();
+        QVERIFY2(GenerationService::persistCandidate(wsDir.path(), QStringLiteral("gen_v1"), v1,
+                                                     QStringLiteral("fake"), QStringLiteral("prompt-v1"), &err),
+                 qPrintable(err));
+
+        auto initialSession = ReviewStore::openInitial(
+            wsDir.path(), QStringLiteral("gen_v1"), v1, QStringLiteral("schema1-test-id"), &err);
+        QVERIFY2(initialSession.has_value(), qPrintable(err));
+
+        int regenCalls = 0;
+        ReviewSession capturedSubmitted;
+        CandidateReviewDialog::ReviewIntegration integration;
+        integration.session = *initialSession;
+        integration.regenerate = [&](const ReviewSession &submitted, QString *) {
+            ++regenCalls;
+            capturedSubmitted = submitted;
+            return true;
+        };
+        integration.cancelRegenerate = [] {};
+
+        CandidateReviewDialog dialog(doc, wsDir.path(), std::move(integration));
+        dialog.show();
+
+        auto *filesList = dialog.findChild<QListWidget *>(QStringLiteral("candidateFiles"));
+        auto *versionCombo = dialog.findChild<QComboBox *>(QStringLiteral("reviewVersionCombo"));
+        auto *diffModeCombo = dialog.findChild<QComboBox *>(QStringLiteral("diffModeCombo"));
+        auto *banner = dialog.findChild<QLabel *>(QStringLiteral("reviewBanner"));
+        auto *diffView = dialog.findChild<ReviewDiffWidget *>(QStringLiteral("reviewDiffView"));
+        auto *diffTable = diffView->findChild<QTableWidget *>(QStringLiteral("reviewDiffTable"));
+        auto *startSpin = dialog.findChild<QSpinBox *>(QStringLiteral("commentStartLineSpin"));
+        auto *endSpin = dialog.findChild<QSpinBox *>(QStringLiteral("commentEndLineSpin"));
+        auto *commentsList = dialog.findChild<QListWidget *>(QStringLiteral("reviewCommentsList"));
+        auto *commentEdit = dialog.findChild<QPlainTextEdit *>(QStringLiteral("commentTextEdit"));
+        auto *addBtn = dialog.findChild<QPushButton *>(QStringLiteral("addCommentButton"));
+        auto *editBtn = dialog.findChild<QPushButton *>(QStringLiteral("editCommentButton"));
+        auto *deleteBtn = dialog.findChild<QPushButton *>(QStringLiteral("deleteCommentButton"));
+        auto *submitBtn = dialog.findChild<QPushButton *>(QStringLiteral("submitReviewButton"));
+        auto *cancelRegenBtn = dialog.findChild<QPushButton *>(QStringLiteral("cancelRegenerationButton"));
+        auto *acceptBtn = dialog.findChild<QPushButton *>(QStringLiteral("acceptCandidateButton"));
+        auto *editAcceptBtn = dialog.findChild<QPushButton *>(QStringLiteral("editAcceptCandidateButton"));
+        auto *rejectBtn = dialog.findChild<QPushButton *>(QStringLiteral("rejectCandidateButton"));
+        auto *cancelRemBtn = dialog.findChild<QPushButton *>(QStringLiteral("cancelRemainingButton"));
+        auto *conflictLabel = dialog.findChild<QLabel *>(QStringLiteral("conflictIndicator"));
+
+        QVERIFY(filesList && versionCombo && diffModeCombo && banner && diffView && diffTable);
+        QVERIFY(startSpin && endSpin && commentsList && commentEdit);
+        QVERIFY(addBtn && editBtn && deleteBtn && submitBtn && cancelRegenBtn);
+        QVERIFY(acceptBtn && editAcceptBtn && rejectBtn && cancelRemBtn && conflictLabel);
+
+        QCOMPARE(versionCombo->count(), 1);
+        QCOMPARE(filesList->count(), 2);
+        QVERIFY(!submitBtn->isEnabled());
+
+        // Add single-line comment on worker.cpp line 2
+        filesList->setCurrentRow(0);
+        diffView->selectCandidateLines(2, 2);
+        QCOMPARE(startSpin->value(), 2);
+        QCOMPARE(endSpin->value(), 2);
+        commentEdit->setPlainText(QStringLiteral("Guard negative inputs"));
+        addBtn->click();
+        QCOMPARE(commentsList->count(), 1);
+
+        // Add multi-line comment on worker.cpp lines 3..4
+        diffView->selectCandidateLines(3, 4);
+        commentEdit->setPlainText(QStringLiteral("Use multiplication instead of +1"));
+        addBtn->click();
+        QCOMPARE(commentsList->count(), 2);
+
+        // Edit first draft comment via editCommentButton -> verify atomic in-place update in ReviewStore
+        commentsList->setCurrentRow(0);
+        const QString originalFirstCommentId = commentsList->item(0)->data(Qt::UserRole).toString();
+        QVERIFY(!originalFirstCommentId.isEmpty());
+        QVERIFY(editBtn->isEnabled());
+        editBtn->click();
+        QCOMPARE(commentEdit->toPlainText(), QStringLiteral("Guard negative inputs"));
+        commentEdit->setPlainText(QStringLiteral("Guard negative inputs strictly"));
+        addBtn->click();
+
+        auto reloadedAfterEdit = ReviewStore::loadLatest(wsDir.path(), QStringLiteral("logic"), &err);
+        QVERIFY2(reloadedAfterEdit.has_value(), qPrintable(err));
+        QCOMPARE(reloadedAfterEdit->comments.size(), 2);
+        bool foundEdited = false;
+        bool foundOld = false;
+        for (const auto &c : reloadedAfterEdit->comments) {
+            if (c.text == QStringLiteral("Guard negative inputs strictly")) {
+                foundEdited = true;
+                QCOMPARE(c.id, originalFirstCommentId);
+                QCOMPARE(c.anchor.firstLine, 2);
+                QCOMPARE(c.anchor.lastLine, 2);
+            }
+            if (c.text == QStringLiteral("Guard negative inputs")) {
+                foundOld = true;
+            }
+        }
+        QVERIFY(foundEdited);
+        QVERIFY(!foundOld);
+
+        // Delete the second comment ("Use multiplication...") and verify deletion
+        int multiRow = -1;
+        for (int i = 0; i < commentsList->count(); ++i) {
+            if (commentsList->item(i)->text().contains(QStringLiteral("Use multiplication"))) {
+                multiRow = i;
+                break;
+            }
+        }
+        QVERIFY(multiRow >= 0);
+        commentsList->setCurrentRow(multiRow);
+        QVERIFY(deleteBtn->isEnabled());
+        deleteBtn->click();
+
+        auto reloadedAfterDelete = ReviewStore::loadLatest(wsDir.path(), QStringLiteral("logic"), &err);
+        QVERIFY(reloadedAfterDelete.has_value());
+        QCOMPARE(reloadedAfterDelete->comments.size(), 1);
+
+        // Select second file and add multi-line comment on lines 2..3
+        filesList->setCurrentRow(1);
+        diffView->selectCandidateLines(2, 3);
+        commentEdit->setPlainText(QStringLiteral("Assert compute result in main"));
+        addBtn->click();
+        QCOMPARE(commentsList->count(), 2);
+        QVERIFY(submitBtn->isEnabled());
+
+        // Submit review -> commits once, invokes regenerate handler once, locks all mutation buttons
+        submitBtn->click();
+        QCOMPARE(regenCalls, 1);
+        QVERIFY(dialog.isRegenerating());
+        QVERIFY(!capturedSubmitted.versions.last().submissionId.isEmpty());
+
+        auto afterSubmit = ReviewStore::loadLatest(wsDir.path(), QStringLiteral("logic"), &err);
+        QVERIFY(afterSubmit.has_value());
+        QCOMPARE(afterSubmit->versions.last().submissionId, capturedSubmitted.versions.last().submissionId);
+        for (const auto &c : afterSubmit->comments) {
+            QCOMPARE(c.submissionId, capturedSubmitted.versions.last().submissionId);
+        }
+
+        QVERIFY(!acceptBtn->isEnabled());
+        QVERIFY(!editAcceptBtn->isEnabled());
+        QVERIFY(!rejectBtn->isEnabled());
+        QVERIFY(!cancelRemBtn->isEnabled());
+        QVERIFY(!submitBtn->isEnabled());
+        QVERIFY(!addBtn->isEnabled());
+        QVERIFY(!editBtn->isEnabled());
+        QVERIFY(!deleteBtn->isEnabled());
+        QVERIFY(cancelRegenBtn->isVisible());
+        QVERIFY(cancelRegenBtn->isEnabled());
+
+        // Simulate regeneration producing v2
+        const GenerationResult v2 = makeV2Candidate();
+        QVERIFY2(GenerationService::persistCandidate(wsDir.path(), QStringLiteral("gen_v2"), v2,
+                                                     QStringLiteral("fake"), QStringLiteral("prompt-v2"), &err),
+                 qPrintable(err));
+        ReviewSession sessionForAppend = *afterSubmit;
+        QVERIFY2(ReviewStore::appendVersion(wsDir.path(), sessionForAppend,
+                                            QStringLiteral("gen_v2"), v2, &err),
+                 qPrintable(err));
+
+        CandidateBatch v2Batch{QStringLiteral("gen_v2"), wsDir.path(), v2, ProjectScaffolder::Mode::ModulesOnly};
+        dialog.handleRegenerationSucceeded(v2Batch);
+
+        QVERIFY(!dialog.isRegenerating());
+        QCOMPARE(versionCombo->count(), 2);
+        QCOMPARE(versionCombo->currentIndex(), 1);
+
+        // Select worker.cpp on v2 and compare Diff modes
+        filesList->setCurrentRow(0);
+        diffModeCombo->setCurrentIndex(0); // Current vs Candidate
+        const QString leftInCurrentMode = collectDiffColumnText(diffTable, 1);
+        QVERIFY(leftInCurrentMode.contains(QStringLiteral("// existing workspace")));
+        QVERIFY(!leftInCurrentMode.contains(QStringLiteral("// v1 worker")));
+
+        diffModeCombo->setCurrentIndex(1); // Previous vs Selected Candidate
+        const QString leftInPreviousMode = collectDiffColumnText(diffTable, 1);
+        QVERIFY(leftInPreviousMode.contains(QStringLiteral("// v1 worker")));
+        QVERIFY(!leftInPreviousMode.contains(QStringLiteral("// existing workspace")));
+
+        // Verify v1 submitted comments are labeled Outdated with exact original 1-based line numbers
+        // and are NOT rebound onto v2 lines
+        QCOMPARE(commentsList->count(), 2);
+        bool sawWorkerOutdated = false;
+        bool sawTestOutdated = false;
+        for (int i = 0; i < commentsList->count(); ++i) {
+            const QString text = commentsList->item(i)->text();
+            QVERIFY(text.contains(QStringLiteral("Outdated")));
+            QVERIFY(text.contains(QStringLiteral("v1")));
+            if (text.contains(QStringLiteral("Guard negative inputs strictly"))) {
+                QVERIFY(text.contains(QStringLiteral("L2")));
+                sawWorkerOutdated = true;
+            }
+            if (text.contains(QStringLiteral("Assert compute result in main"))) {
+                QVERIFY(text.contains(QStringLiteral("L2\u2013L3")));
+                sawTestOutdated = true;
+            }
+        }
+        QVERIFY(sawWorkerOutdated && sawTestOutdated);
+        // v2 worker.cpp right line 2 should NOT display v1's comment count "[1]"
+        for (int r = 0; r < diffTable->rowCount(); ++r) {
+            QVERIFY(!diffTable->item(r, 2)->text().contains(QStringLiteral("[1]")));
+        }
+
+        // Switch to Historical v1 -> verify read-only banner, disabled actions, v1 content & comment badge
+        versionCombo->setCurrentIndex(0);
+        QVERIFY(banner->isVisible());
+        QVERIFY(banner->text().contains(QStringLiteral("read-only"), Qt::CaseInsensitive));
+        QVERIFY(!acceptBtn->isEnabled());
+        QVERIFY(!editAcceptBtn->isEnabled());
+        QVERIFY(!rejectBtn->isEnabled());
+        QVERIFY(!addBtn->isEnabled());
+        QVERIFY(!submitBtn->isEnabled());
+        QVERIFY(collectDiffColumnText(diffTable, 3).contains(QStringLiteral("// v1 worker")));
+        bool foundV1Line2Badge = false;
+        for (int r = 0; r < diffTable->rowCount(); ++r) {
+            if (diffTable->item(r, 2)->text() == QStringLiteral("2 [1]")) {
+                foundV1Line2Badge = true;
+            }
+        }
+        QVERIFY(foundV1Line2Badge);
+
+        // Switch back to Latest v2 -> verify conflict-protected accept on file 0 and clean accept on file 1
+        versionCombo->setCurrentIndex(1);
+        filesList->setCurrentRow(0);
+        QVERIFY(conflictLabel->isVisible());
+        QVERIFY(acceptBtn->isEnabled());
+
+        // Decline overwrite -> file untouched and still pending
+        answerNextMessageBox(QMessageBox::No);
+        acceptBtn->click();
+        QCOMPARE(readBytes(wsDir.filePath(QStringLiteral("generated-project/") + kWorkerPath)),
+                 existingWorkspaceWorker);
+        QCOMPARE(manifestFileState(wsDir.path(), QStringLiteral("gen_v2"), kWorkerPath),
+                 QStringLiteral("pending"));
+
+        // Confirm overwrite -> v2 written
+        answerNextMessageBox(QMessageBox::Yes);
+        acceptBtn->click();
+        QCOMPARE(readBytes(wsDir.filePath(QStringLiteral("generated-project/") + kWorkerPath)),
+                 v2.files[0].content.toUtf8());
+        QCOMPARE(manifestFileState(wsDir.path(), QStringLiteral("gen_v2"), kWorkerPath),
+                 QStringLiteral("accepted"));
+
+        // Clean accept on file 1 (no conflict)
+        filesList->setCurrentRow(1);
+        QVERIFY(!conflictLabel->isVisible());
+        QVERIFY(acceptBtn->isEnabled());
+        acceptBtn->click();
+        QCOMPARE(readBytes(wsDir.filePath(QStringLiteral("generated-project/") + kTestPath)),
+                 v2.files[1].content.toUtf8());
+        QCOMPARE(manifestFileState(wsDir.path(), QStringLiteral("gen_v2"), kTestPath),
+                 QStringLiteral("accepted"));
+    }
+
+    // 4. Failure, cancellation, retry without re-submitting, close/resume draft persistence, cancelRemaining
+    void reviewDialogFailureCancellationRetryAndCloseResume()
+    {
+        const BlueprintDocument doc = makeSchema1Blueprint();
+        QString err;
+
+        // Part A: failure -> Apply blocked -> retry does not re-submit -> cancel -> cancelRemaining
+        {
+            QTemporaryDir wsDir;
+            QVERIFY(wsDir.isValid());
+            QVERIFY2(ProjectScaffolder::create(doc, wsDir.path(), &err), qPrintable(err));
+            const GenerationResult v1 = makeV1Candidate();
+            QVERIFY2(GenerationService::persistCandidate(wsDir.path(), QStringLiteral("gen_fail"), v1,
+                                                         QStringLiteral("fake"), QStringLiteral("prompt"), &err),
+                     qPrintable(err));
+            auto session = ReviewStore::openInitial(wsDir.path(), QStringLiteral("gen_fail"), v1,
+                                                    QStringLiteral("id-fail"), &err);
+            QVERIFY2(session.has_value(), qPrintable(err));
+
+            int regenCalls = 0;
+            int cancelCalls = 0;
+            CandidateReviewDialog::ReviewIntegration integration;
+            integration.session = *session;
+            integration.regenerate = [&](const ReviewSession &, QString *) {
+                ++regenCalls;
+                return true;
+            };
+            integration.cancelRegenerate = [&]() {
+                ++cancelCalls;
+            };
+
+            CandidateReviewDialog dialog(doc, wsDir.path(), std::move(integration));
+            dialog.show();
+
+            auto *commentEdit = dialog.findChild<QPlainTextEdit *>(QStringLiteral("commentTextEdit"));
+            auto *addBtn = dialog.findChild<QPushButton *>(QStringLiteral("addCommentButton"));
+            auto *deleteBtn = dialog.findChild<QPushButton *>(QStringLiteral("deleteCommentButton"));
+            auto *submitBtn = dialog.findChild<QPushButton *>(QStringLiteral("submitReviewButton"));
+            auto *retryBtn = dialog.findChild<QPushButton *>(QStringLiteral("retryRegenerationButton"));
+            auto *cancelRegenBtn = dialog.findChild<QPushButton *>(QStringLiteral("cancelRegenerationButton"));
+            auto *acceptBtn = dialog.findChild<QPushButton *>(QStringLiteral("acceptCandidateButton"));
+            auto *editAcceptBtn = dialog.findChild<QPushButton *>(QStringLiteral("editAcceptCandidateButton"));
+            auto *cancelRemBtn = dialog.findChild<QPushButton *>(QStringLiteral("cancelRemainingButton"));
+            auto *candidateEdit = dialog.findChild<QPlainTextEdit *>(QStringLiteral("candidateEditor"));
+            auto *statusLabel = dialog.findChild<QLabel *>(QStringLiteral("reviewStatus"));
+            auto *banner = dialog.findChild<QLabel *>(QStringLiteral("reviewBanner"));
+
+            commentEdit->setPlainText(QStringLiteral("Fix edge case"));
+            addBtn->click();
+            submitBtn->click();
+            QCOMPARE(regenCalls, 1);
+
+            const auto submittedState = ReviewStore::loadLatest(wsDir.path(), QStringLiteral("logic"), &err);
+            QVERIFY(submittedState.has_value());
+            const QString submissionId = submittedState->versions.last().submissionId;
+            const qint64 submittedRevision = submittedState->revision;
+            QVERIFY(!submissionId.isEmpty());
+
+            // Simulate provider failure
+            dialog.handleRegenerationFailed(QStringLiteral("provider timeout"));
+            QVERIFY(!dialog.isRegenerating());
+            QVERIFY(statusLabel->text().contains(QStringLiteral("provider timeout")));
+            QVERIFY(banner->isVisible());
+            QVERIFY(banner->text().contains(QStringLiteral("provider timeout")));
+            // Apply & draft edit remain blocked while submission is pending regeneration
+            QVERIFY(!acceptBtn->isEnabled());
+            QVERIFY(!editAcceptBtn->isEnabled());
+            QVERIFY(candidateEdit->isReadOnly());
+            QVERIFY(!submitBtn->isEnabled());
+            QVERIFY(!deleteBtn->isEnabled());
+            QVERIFY(retryBtn->isVisible());
+            QVERIFY(retryBtn->isEnabled());
+            // Explicit escape hatch remains available
+            QVERIFY(cancelRemBtn->isEnabled());
+
+            // Retry regeneration -> must NOT call ReviewStore::submit a second time
+            retryBtn->click();
+            QCOMPARE(regenCalls, 2);
+            QVERIFY(dialog.isRegenerating());
+            const auto afterRetry = ReviewStore::loadLatest(wsDir.path(), QStringLiteral("logic"), &err);
+            QVERIFY(afterRetry.has_value());
+            QCOMPARE(afterRetry->versions.last().submissionId, submissionId);
+            QCOMPARE(afterRetry->revision, submittedRevision);
+
+            // Cancel regeneration
+            QVERIFY(cancelRegenBtn->isEnabled());
+            cancelRegenBtn->click();
+            QCOMPARE(cancelCalls, 1);
+            dialog.handleRegenerationCancelled();
+            QVERIFY(!dialog.isRegenerating());
+            QVERIFY(statusLabel->text().contains(QStringLiteral("cancelled"), Qt::CaseInsensitive));
+            QVERIFY(banner->text().contains(QStringLiteral("cancelled"), Qt::CaseInsensitive));
+            QVERIFY(retryBtn->isEnabled());
+            QVERIFY(!acceptBtn->isEnabled());
+
+            // Explicit cancelRemainingButton cancels pending candidates in manifest
+            QVERIFY(cancelRemBtn->isEnabled());
+            cancelRemBtn->click();
+            QCOMPARE(manifestFileState(wsDir.path(), QStringLiteral("gen_fail"), kWorkerPath),
+                     QStringLiteral("rejected"));
+            QCOMPARE(manifestFileState(wsDir.path(), QStringLiteral("gen_fail"), kTestPath),
+                     QStringLiteral("rejected"));
+        }
+
+        // Part B: Close dialog (reject) saves unsaved draft & keeps pending candidates resumable
+        {
+            QTemporaryDir wsDir;
+            QVERIFY(wsDir.isValid());
+            QVERIFY2(ProjectScaffolder::create(doc, wsDir.path(), &err), qPrintable(err));
+            const GenerationResult v1 = makeV1Candidate();
+            QVERIFY2(GenerationService::persistCandidate(wsDir.path(), QStringLiteral("gen_draft"), v1,
+                                                         QStringLiteral("fake"), QStringLiteral("prompt"), &err),
+                     qPrintable(err));
+            auto session = ReviewStore::openInitial(wsDir.path(), QStringLiteral("gen_draft"), v1,
+                                                    QStringLiteral("id-draft"), &err);
+            QVERIFY(session.has_value());
+
+            {
+                CandidateReviewDialog::ReviewIntegration integration;
+                integration.session = *session;
+                CandidateReviewDialog dialog(doc, wsDir.path(), std::move(integration));
+                dialog.show();
+
+                auto *commentEdit = dialog.findChild<QPlainTextEdit *>(QStringLiteral("commentTextEdit"));
+                auto *addBtn = dialog.findChild<QPushButton *>(QStringLiteral("addCommentButton"));
+                auto *diffView = dialog.findChild<ReviewDiffWidget *>(QStringLiteral("reviewDiffView"));
+
+                // One explicitly saved draft comment
+                diffView->selectCandidateLines(1, 1);
+                commentEdit->setPlainText(QStringLiteral("Saved draft comment"));
+                addBtn->click();
+
+                // One unsaved draft comment still sitting in composer when dialog closes
+                diffView->selectCandidateLines(2, 3);
+                commentEdit->setPlainText(QStringLiteral("Unsaved composer draft flushed on close"));
+                dialog.reject();
+            }
+
+            const auto persisted = ReviewStore::loadLatest(wsDir.path(), QStringLiteral("logic"), &err);
+            QVERIFY2(persisted.has_value(), qPrintable(err));
+            QCOMPARE(persisted->comments.size(), 2);
+            QCOMPARE(persisted->comments[0].text, QStringLiteral("Saved draft comment"));
+            QCOMPARE(persisted->comments[1].text, QStringLiteral("Unsaved composer draft flushed on close"));
+            QVERIFY(persisted->comments[0].submissionId.isEmpty());
+            QVERIFY(persisted->comments[1].submissionId.isEmpty());
+            // Candidates remain pending & resumable
+            QCOMPARE(manifestFileState(wsDir.path(), QStringLiteral("gen_draft"), kWorkerPath),
+                     QStringLiteral("pending"));
+            QCOMPARE(manifestFileState(wsDir.path(), QStringLiteral("gen_draft"), kTestPath),
+                     QStringLiteral("pending"));
+
+            // Also verify unsaved edit flush on reject replaces existing comment cleanly without duplicate ID error
+            {
+                CandidateReviewDialog::ReviewIntegration integration;
+                integration.session = *persisted;
+                CandidateReviewDialog dialog(doc, wsDir.path(), std::move(integration));
+                dialog.show();
+
+                auto *commentsList = dialog.findChild<QListWidget *>(QStringLiteral("reviewCommentsList"));
+                auto *editBtn = dialog.findChild<QPushButton *>(QStringLiteral("editCommentButton"));
+                auto *commentEdit = dialog.findChild<QPlainTextEdit *>(QStringLiteral("commentTextEdit"));
+
+                commentsList->setCurrentRow(0);
+                editBtn->click();
+                commentEdit->setPlainText(QStringLiteral("Edited and flushed on close"));
+                dialog.reject();
+            }
+
+            const auto afterEditFlush = ReviewStore::loadLatest(wsDir.path(), QStringLiteral("logic"), &err);
+            QVERIFY(afterEditFlush.has_value());
+            QCOMPARE(afterEditFlush->comments.size(), 2);
+            bool sawFlushedEdit = false;
+            for (const auto &c : afterEditFlush->comments) {
+                if (c.text == QStringLiteral("Edited and flushed on close")) {
+                    sawFlushedEdit = true;
+                }
+                QVERIFY(c.text != QStringLiteral("Saved draft comment"));
+            }
+            QVERIFY(sawFlushedEdit);
+        }
+    }
+
+    // 5. Language switch retranslates all review UI elements without losing draft text or selection
+    void reviewDialogLanguageSwitchRetranslatesReviewUi()
+    {
+        QTemporaryDir wsDir;
+        QVERIFY(wsDir.isValid());
+        const BlueprintDocument doc = makeSchema1Blueprint();
+        QString err;
+        QVERIFY2(ProjectScaffolder::create(doc, wsDir.path(), &err), qPrintable(err));
+
+        const GenerationResult v1 = makeV1Candidate();
+        const GenerationResult v2 = makeV2Candidate();
+        QVERIFY(GenerationService::persistCandidate(wsDir.path(), QStringLiteral("gen_i18n_1"), v1,
+                                                    QStringLiteral("fake"), QStringLiteral("p1"), &err));
+        auto session = ReviewStore::openInitial(wsDir.path(), QStringLiteral("gen_i18n_1"), v1,
+                                                QStringLiteral("i18n-id"), &err);
+        QVERIFY(session.has_value());
+
+        const ReviewAnchor v1Anchor{QStringLiteral("gen_i18n_1"), kWorkerPath,
+                                    session->versions[0].files[0].candidateSha256, 2, 2};
+        QVERIFY(ReviewStore::saveComment(wsDir.path(), *session, v1Anchor,
+                                         QStringLiteral("v1 feedback"), {}, &err));
+        QVERIFY(ReviewStore::submit(wsDir.path(), *session, &err));
+        QVERIFY(GenerationService::persistCandidate(wsDir.path(), QStringLiteral("gen_i18n_2"), v2,
+                                                    QStringLiteral("fake"), QStringLiteral("p2"), &err));
+        QVERIFY(ReviewStore::appendVersion(wsDir.path(), *session, QStringLiteral("gen_i18n_2"), v2, &err));
+        const ReviewAnchor v2Anchor{QStringLiteral("gen_i18n_2"), kWorkerPath,
+                                    session->versions[1].files[0].candidateSha256, 3, 4};
+        QVERIFY(ReviewStore::saveComment(wsDir.path(), *session, v2Anchor,
+                                         QStringLiteral("v2 draft"), {}, &err));
+
+        CandidateReviewDialog::ReviewIntegration integration;
+        integration.session = *session;
+        integration.regenerate = [](const ReviewSession &, QString *) { return true; };
+
+        CandidateReviewDialog dialog(doc, wsDir.path(), std::move(integration));
+        dialog.show();
+
+        auto *versionCombo = dialog.findChild<QComboBox *>(QStringLiteral("reviewVersionCombo"));
+        auto *diffModeCombo = dialog.findChild<QComboBox *>(QStringLiteral("diffModeCombo"));
+        auto *viewTabs = dialog.findChild<QTabWidget *>(QStringLiteral("reviewViewTabs"));
+        auto *diffView = dialog.findChild<ReviewDiffWidget *>(QStringLiteral("reviewDiffView"));
+        auto *commentsList = dialog.findChild<QListWidget *>(QStringLiteral("reviewCommentsList"));
+        auto *commentEdit = dialog.findChild<QPlainTextEdit *>(QStringLiteral("commentTextEdit"));
+        auto *addBtn = dialog.findChild<QPushButton *>(QStringLiteral("addCommentButton"));
+        auto *editBtn = dialog.findChild<QPushButton *>(QStringLiteral("editCommentButton"));
+        auto *deleteBtn = dialog.findChild<QPushButton *>(QStringLiteral("deleteCommentButton"));
+        auto *submitBtn = dialog.findChild<QPushButton *>(QStringLiteral("submitReviewButton"));
+        auto *banner = dialog.findChild<QLabel *>(QStringLiteral("reviewBanner"));
+
+        diffView->selectCandidateLines(2, 3);
+        commentEdit->setPlainText(QStringLiteral("Unsaved draft preserved across i18n"));
+
+        QTranslator zhTranslator;
+        QVERIFY2(zhTranslator.load(QStringLiteral(":/i18n/BlueprintEditor_zh_CN.qm")),
+                 "Failed to load :/i18n/BlueprintEditor_zh_CN.qm");
+        QVERIFY(QApplication::installTranslator(&zhTranslator));
+        const auto removeTranslator = qScopeGuard([&] {
+            QApplication::removeTranslator(&zhTranslator);
+        });
+
+        QEvent langChange(QEvent::LanguageChange);
+        QApplication::sendEvent(&dialog, &langChange);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(diffModeCombo->itemText(0), QStringLiteral("当前文件 vs 候选文件"));
+        QCOMPARE(diffModeCombo->itemText(1), QStringLiteral("上一版本 vs 所选候选"));
+        QCOMPARE(viewTabs->tabText(0), QStringLiteral("差异与行级审阅"));
+        QCOMPARE(viewTabs->tabText(1), QStringLiteral("草稿编辑器"));
+        QCOMPARE(addBtn->text(), QStringLiteral("添加批注"));
+        QCOMPARE(editBtn->text(), QStringLiteral("编辑批注"));
+        QCOMPARE(deleteBtn->text(), QStringLiteral("删除批注"));
+        QCOMPARE(submitBtn->text(), QStringLiteral("提交审阅"));
+
+        // Verify comment badges retranslated to Chinese
+        QCOMPARE(commentsList->count(), 2);
+        QVERIFY(commentsList->item(0)->text().contains(QStringLiteral("已过期")));
+        QVERIFY(commentsList->item(0)->text().contains(QStringLiteral("已提交")));
+        QVERIFY(commentsList->item(1)->text().contains(QStringLiteral("草稿")));
+
+        // Verify unsaved draft text and line selection survived retranslation
+        QCOMPARE(commentEdit->toPlainText(), QStringLiteral("Unsaved draft preserved across i18n"));
+        QCOMPARE(diffView->selectedCandidateLines(), std::make_pair(2, 3));
+
+        // Switch to historical v1 and verify Chinese banner text
+        versionCombo->setCurrentIndex(0);
+        QVERIFY(banner->isVisible());
+        QVERIFY(banner->text().contains(QStringLiteral("只读")));
+    }
+
+    // 6. MainWindow Schema 1 smoke: generate -> review -> comment -> submit -> regenerate in-place ->
+    //    close -> fresh MainWindow restart -> resumeReviewAction -> accept & mismatch guard
+    void mainWindowSchema1ReviewRegenerateAndResumeSmoke()
+    {
+        QTemporaryDir projectDir;
+        QTemporaryDir workspaceDir;
+        QVERIFY(projectDir.isValid() && workspaceDir.isValid());
+
+        const QString v1Code = QStringLiteral("// schema1 v1\nint run() { return 1; }\n");
+        const QString v2Code = QStringLiteral("// schema1 v2\nint run() { return 2; }\n");
+
+        // Session 1: Generate v1 -> comment -> submit -> regenerate in-place to v2 -> close dialog
+        {
+            DeferredFakeClient *activeClient = nullptr;
+            MainWindow window([&](const AiProviderSettings &, QObject *parent) {
+                activeClient = new DeferredFakeClient(parent);
+                return activeClient;
+            });
+            QVERIFY(window.setLanguage(QStringLiteral("en")));
+            populateSchema1Window(window, workspaceDir.path());
+            QVERIFY(window.saveProjectAs(projectDir.path()));
+
+            auto *generateAction = window.findChild<QAction *>(QStringLiteral("generateSelectedNodeAction"));
+            QVERIFY(generateAction && generateAction->isEnabled());
+            generateAction->trigger();
+            QVERIFY(activeClient != nullptr);
+
+            activeClient->emitJsonResponse(schema1CandidateResponse(QStringLiteral("Schema1 v1"), v1Code));
+
+            QPointer<CandidateReviewDialog> dialog = window.findChild<CandidateReviewDialog *>();
+            QVERIFY(dialog != nullptr);
+
+            auto *versionCombo = dialog->findChild<QComboBox *>(QStringLiteral("reviewVersionCombo"));
+            auto *commentEdit = dialog->findChild<QPlainTextEdit *>(QStringLiteral("commentTextEdit"));
+            auto *addBtn = dialog->findChild<QPushButton *>(QStringLiteral("addCommentButton"));
+            auto *submitBtn = dialog->findChild<QPushButton *>(QStringLiteral("submitReviewButton"));
+            QVERIFY(versionCombo && commentEdit && addBtn && submitBtn);
+            QCOMPARE(versionCombo->count(), 1);
+
+            commentEdit->setPlainText(QStringLiteral("Return 2 instead of 1"));
+            addBtn->click();
+            QVERIFY(submitBtn->isEnabled());
+
+            DeferredFakeClient *prevClient = activeClient;
+            submitBtn->click();
+            QVERIFY(dialog->isRegenerating());
+            QVERIFY(activeClient != nullptr && activeClient != prevClient);
+            QVERIFY(activeClient->lastRequest.prompt.contains(QStringLiteral("Return 2 instead of 1")));
+
+            // Complete regeneration -> SAME dialog pointer updates in place to v2
+            activeClient->emitJsonResponse(schema1CandidateResponse(QStringLiteral("Schema1 v2"), v2Code));
+            QCOMPARE(window.findChild<CandidateReviewDialog *>(), dialog.data());
+            QVERIFY(!dialog->isRegenerating());
+            QCOMPARE(versionCombo->count(), 2);
+            QCOMPARE(versionCombo->currentIndex(), 1);
+
+            // Close dialog without accepting -> pending v2 remains resumable
+            dialog->reject();
+            QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
+            QVERIFY(!QFileInfo::exists(workspaceDir.filePath(QStringLiteral("generated-project/") + kWorkerPath)));
+        }
+
+        // Session 2: Fresh MainWindow (restart simulation) -> resumeReviewAction -> accept v2
+        {
+            MainWindow window2;
+            QVERIFY(window2.setLanguage(QStringLiteral("en")));
+            QVERIFY(window2.openProject(projectDir.path()));
+            window2.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspaceDir.path());
+            window2.scene()->nodeItem(QStringLiteral("logic"))->setSelected(true);
+            window2.show();
+
+            auto *resumeAction = window2.findChild<QAction *>(QStringLiteral("resumeReviewAction"));
+            QVERIFY(resumeAction && resumeAction->isEnabled());
+            resumeAction->trigger();
+
+            QPointer<CandidateReviewDialog> resumed = window2.findChild<CandidateReviewDialog *>();
+            QVERIFY(resumed != nullptr);
+            auto *versionCombo = resumed->findChild<QComboBox *>(QStringLiteral("reviewVersionCombo"));
+            auto *commentsList = resumed->findChild<QListWidget *>(QStringLiteral("reviewCommentsList"));
+            auto *acceptBtn = resumed->findChild<QPushButton *>(QStringLiteral("acceptCandidateButton"));
+            QCOMPARE(versionCombo->count(), 2);
+            QCOMPARE(versionCombo->currentIndex(), 1);
+            QCOMPARE(commentsList->count(), 1);
+            QVERIFY(commentsList->item(0)->text().contains(QStringLiteral("Outdated")));
+            QVERIFY(commentsList->item(0)->text().contains(QStringLiteral("Return 2 instead of 1")));
+
+            QVERIFY(acceptBtn->isEnabled());
+            acceptBtn->click();
+            QCOMPARE(readBytes(workspaceDir.filePath(QStringLiteral("generated-project/") + kWorkerPath)),
+                     v2Code.toUtf8());
+
+            resumed->reject();
+            QTRY_VERIFY(!window2.findChild<CandidateReviewDialog *>());
+        }
+
+        // Session 3: Mismatched blueprint blocks resumeReviewAction without writing to workspace
+        {
+            MainWindow window3;
+            QVERIFY(window3.setLanguage(QStringLiteral("en")));
+            QVERIFY(window3.openProject(projectDir.path()));
+            window3.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspaceDir.path());
+            // Mutate blueprint semantics by adding an extra node
+            BlueprintNode extra;
+            extra.id = QStringLiteral("extra");
+            extra.type = NodeType::LogicModule;
+            extra.name = QStringLiteral("Extra");
+            extra.description = QStringLiteral("Changed blueprint");
+            QVERIFY(window3.scene()->addNode(extra, QPointF(300, 300)));
+            window3.scene()->clearSelection();
+            window3.scene()->nodeItem(QStringLiteral("logic"))->setSelected(true);
+            window3.show();
+
+            const QByteArray manifestBefore = readBytes(workspaceDir.filePath(QStringLiteral("generation-manifest.json")));
+            auto *resumeAction = window3.findChild<QAction *>(QStringLiteral("resumeReviewAction"));
+            QVERIFY(resumeAction && resumeAction->isEnabled());
+            resumeAction->trigger();
+
+            QVERIFY(!window3.findChild<CandidateReviewDialog *>());
+            QCOMPARE(readBytes(workspaceDir.filePath(QStringLiteral("generation-manifest.json"))), manifestBefore);
+        }
+    }
+
+    // 7. MainWindow Blueprint v2 smoke: open/compile -> generate -> comment -> submit ->
+    //    cancel & retry -> regenerate in place -> restart -> resume -> external disk edit guard -> clean accept
+    void mainWindowBlueprintV2ReviewRegenerateAndResumeSmoke()
+    {
+        const QString nodeExe = QStringLiteral(V2_NODE_EXECUTABLE);
+        const QString readerEntry = QStringLiteral(V2_READER_ENTRY);
+        const QString fixtureBlueprint = v2FixturePath(QStringLiteral("blueprint.json"));
+        const QString fixtureTrust = v2FixturePath(QStringLiteral("trust.json"));
+        const QString fixtureCompute = v2FixturePath(QStringLiteral("candidates/compute.cpp"));
+
+        if (nodeExe.isEmpty() || !QFileInfo::exists(nodeExe)) {
+            QSKIP("Node executable unavailable for Blueprint v2 test");
+        }
+        if (!QFileInfo::exists(readerEntry)) {
+            QSKIP("Blueprint v2 reader entry point unavailable");
+        }
+        if (!QFileInfo::exists(fixtureBlueprint) || !QFileInfo::exists(fixtureTrust)
+            || !QFileInfo::exists(fixtureCompute)) {
+            QSKIP("Blueprint v2 generation fixture files unavailable");
+        }
+
+        QTemporaryDir projectDir;
+        QTemporaryDir workspaceDir;
+        QVERIFY(projectDir.isValid() && workspaceDir.isValid());
+
+        const QByteArray originalBlueprint = readBytes(fixtureBlueprint);
+        QVERIFY(!originalBlueprint.isEmpty());
+        QVERIFY(writeBytes(projectDir.filePath(QStringLiteral("blueprint.json")), originalBlueprint));
+
+        const QString computeRelPath = QStringLiteral("src/modules/compute/implementation/compute.cpp");
+        const QString baseComputeCode = QString::fromUtf8(readBytes(fixtureCompute));
+        QVERIFY(!baseComputeCode.isEmpty());
+        const QString v1ComputeCode = QStringLiteral("// v2-review candidate v1\n") + baseComputeCode;
+        const QString v2ComputeCode = QStringLiteral("// v2-review candidate v2\n") + baseComputeCode;
+
+        auto makeV2Response = [&](const QString &summary, const QString &code) {
+            return QJsonObject{
+                {QStringLiteral("nodeId"), QStringLiteral("compute")},
+                {QStringLiteral("summary"), summary},
+                {QStringLiteral("files"), QJsonArray{
+                    QJsonObject{
+                        {QStringLiteral("path"), computeRelPath},
+                        {QStringLiteral("content"), code},
+                    },
+                }},
+            };
+        };
+
+        auto openAndCompileV2 = [&](MainWindow &w) -> bool {
+            w.setLanguage(QStringLiteral("en"));
+            w.setV2ReaderConfiguration(nodeExe, readerEntry, 20000);
+            w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspaceDir.path());
+            w.show();
+            QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+            QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
+            w.openV2Project(projectDir.path(), fixtureTrust);
+            if (!waitForCondition([&] { return loaded.size() >= 1; }, 30000)) {
+                return false;
+            }
+            if (!loaded.constFirst().at(0).toBool()) {
+                return false;
+            }
+            if (!waitForCondition([&] { return compiled.size() >= 1; }, 30000)) {
+                return false;
+            }
+            return compiled.constFirst().at(0).toBool() && w.isV2GenerationAvailable();
+        };
+
+        // Session 1: Generate v1 -> comment -> submit -> cancel regen -> retry regen -> complete v2 in place -> close
+        {
+            DeferredFakeClient *activeClient = nullptr;
+            MainWindow window([&](const AiProviderSettings &, QObject *parent) {
+                activeClient = new DeferredFakeClient(parent);
+                return activeClient;
+            });
+            QVERIFY2(openAndCompileV2(window), qPrintable(window.v2CompileError()));
+
+            v2SelectSourceIndex(window, 1); // compute node
+            auto *generateAction = window.findChild<QAction *>(QStringLiteral("generateSelectedNodeAction"));
+            QVERIFY(generateAction && generateAction->isEnabled());
+            generateAction->trigger();
+            QVERIFY(activeClient != nullptr);
+
+            activeClient->emitJsonResponse(makeV2Response(QStringLiteral("v2 compute v1"), v1ComputeCode));
+            QVERIFY(waitForCondition([&] { return window.findChild<CandidateReviewDialog *>() != nullptr; }, 10000));
+
+            QPointer<CandidateReviewDialog> dlgPtr = window.findChild<CandidateReviewDialog *>();
+            QVERIFY(dlgPtr != nullptr);
+
+            auto *versionCombo = dlgPtr->findChild<QComboBox *>(QStringLiteral("reviewVersionCombo"));
+            auto *commentEdit = dlgPtr->findChild<QPlainTextEdit *>(QStringLiteral("commentTextEdit"));
+            auto *addBtn = dlgPtr->findChild<QPushButton *>(QStringLiteral("addCommentButton"));
+            auto *submitBtn = dlgPtr->findChild<QPushButton *>(QStringLiteral("submitReviewButton"));
+            auto *cancelRegenBtn = dlgPtr->findChild<QPushButton *>(QStringLiteral("cancelRegenerationButton"));
+            auto *retryBtn = dlgPtr->findChild<QPushButton *>(QStringLiteral("retryRegenerationButton"));
+            QVERIFY(versionCombo && commentEdit && addBtn && submitBtn && cancelRegenBtn && retryBtn);
+
+            commentEdit->setPlainText(QStringLiteral("Add v2 marker header comment"));
+            addBtn->click();
+            QVERIFY(submitBtn->isEnabled());
+
+            DeferredFakeClient *v1Client = activeClient;
+            submitBtn->click();
+            QVERIFY(dlgPtr->isRegenerating());
+            QVERIFY(activeClient != nullptr && activeClient != v1Client);
+            QVERIFY(activeClient->lastRequest.prompt.contains(QStringLiteral("Add v2 marker header comment")));
+
+            // Cancel in-flight regeneration -> retry -> succeed in place
+            QVERIFY(cancelRegenBtn->isEnabled());
+            cancelRegenBtn->click();
+            QVERIFY(!dlgPtr->isRegenerating());
+            QVERIFY(retryBtn->isVisible() && retryBtn->isEnabled());
+
+            DeferredFakeClient *cancelledClient = activeClient;
+            retryBtn->click();
+            QVERIFY(dlgPtr->isRegenerating());
+            QVERIFY(activeClient != nullptr && activeClient != cancelledClient);
+
+            activeClient->emitJsonResponse(makeV2Response(QStringLiteral("v2 compute v2"), v2ComputeCode));
+            QCOMPARE(window.findChild<CandidateReviewDialog *>(), dlgPtr.data());
+            QVERIFY(!dlgPtr->isRegenerating());
+            QCOMPARE(versionCombo->count(), 2);
+            QCOMPARE(versionCombo->currentIndex(), 1);
+
+            // Protected paths intact and formal compute.cpp not written yet
+            QCOMPARE(readBytes(projectDir.filePath(QStringLiteral("blueprint.json"))), originalBlueprint);
+            QVERIFY(QFileInfo::exists(workspaceDir.filePath(QStringLiteral("generated-project/src/contracts/source-blueprint.json"))));
+            QVERIFY(!QFileInfo::exists(workspaceDir.filePath(QStringLiteral("generated-project/") + computeRelPath)));
+
+            // Close without accepting -> v2 stays pending & resumable
+            dlgPtr->reject();
+            QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
+        }
+
+        // Session 2: Fresh MainWindow -> resume -> external disk edit to blueprint.json blocks accept
+        {
+            MainWindow window2;
+            QVERIFY2(openAndCompileV2(window2), qPrintable(window2.v2CompileError()));
+            v2SelectSourceIndex(window2, 1);
+
+            auto *resumeAction = window2.findChild<QAction *>(QStringLiteral("resumeReviewAction"));
+            QVERIFY(resumeAction && resumeAction->isEnabled());
+            resumeAction->trigger();
+
+            QPointer<CandidateReviewDialog> resumed = window2.findChild<CandidateReviewDialog *>();
+            QVERIFY(resumed != nullptr);
+            auto *versionCombo = resumed->findChild<QComboBox *>(QStringLiteral("reviewVersionCombo"));
+            auto *commentsList = resumed->findChild<QListWidget *>(QStringLiteral("reviewCommentsList"));
+            auto *acceptBtn = resumed->findChild<QPushButton *>(QStringLiteral("acceptCandidateButton"));
+            QCOMPARE(versionCombo->count(), 2);
+            QCOMPARE(commentsList->count(), 1);
+            QVERIFY(commentsList->item(0)->text().contains(QStringLiteral("Outdated")));
+
+            // Mutate blueprint.json on disk -> context guard invalidates and blocks accept
+            QVERIFY(writeBytes(projectDir.filePath(QStringLiteral("blueprint.json")), originalBlueprint + "\n"));
+            acceptBtn->click();
+            QVERIFY(!QFileInfo::exists(workspaceDir.filePath(QStringLiteral("generated-project/") + computeRelPath)));
+            QVERIFY(!acceptBtn->isEnabled());
+
+            resumed->reject();
+            QTRY_VERIFY(!window2.findChild<CandidateReviewDialog *>());
+        }
+
+        // Restore original blueprint.json -> Session 3: Clean resume & accept v2 successfully
+        QVERIFY(writeBytes(projectDir.filePath(QStringLiteral("blueprint.json")), originalBlueprint));
+        {
+            MainWindow window3;
+            QVERIFY2(openAndCompileV2(window3), qPrintable(window3.v2CompileError()));
+            v2SelectSourceIndex(window3, 1);
+
+            auto *resumeAction = window3.findChild<QAction *>(QStringLiteral("resumeReviewAction"));
+            QVERIFY(resumeAction && resumeAction->isEnabled());
+            resumeAction->trigger();
+
+            QPointer<CandidateReviewDialog> resumed = window3.findChild<CandidateReviewDialog *>();
+            QVERIFY(resumed != nullptr);
+            auto *acceptBtn = resumed->findChild<QPushButton *>(QStringLiteral("acceptCandidateButton"));
+            QVERIFY(acceptBtn && acceptBtn->isEnabled());
+            acceptBtn->click();
+
+            QCOMPARE(readBytes(workspaceDir.filePath(QStringLiteral("generated-project/") + computeRelPath)),
+                     v2ComputeCode.toUtf8());
+
+            resumed->reject();
+            QTRY_VERIFY(!window3.findChild<CandidateReviewDialog *>());
+        }
+    }
+};
+
+QTEST_MAIN(P2cReviewUiTest)
+#include "tst_p2c_review_ui.moc"
