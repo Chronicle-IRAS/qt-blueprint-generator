@@ -45,6 +45,14 @@ Qt 适配器只处理目标为 `org.blueprint.qt/widgets` 的单 Unit 线性图�
 
 多 Unit、Channel、驱动绑定、事件、非线性控制流和未识别的节点或语义字段均返回 Qt 诊断。Core 继续按通用契约校验这些输入。TargetIR 通过 `sourceUnitIrSha256` 标出采用的投影。此阶段的 IR 供编译验证，接口仍处于 Draft。
 
+## P2B 的桌面生成链路
+
+Qt 通过现有的一次性 Node 进程发送 `compile` 请求。请求携带已保存蓝图的 UTF-8 文本、SHA-256 和独立指定的 Registry 声明。Node 验证文档摘要、Schema、Registry 与插件锁，依次构建 CoreGraphIR、UnitCoreIR 和 Qt TargetIR。回复带回文档摘要、Core 与 Unit 摘要，以及标记来源 Unit 摘要的 TargetIR。
+
+桌面端按请求身份和工程状态接收编译回复，校验 TargetIR 的版本、目标、来源摘要和 Runtime 合同，再把可表示的节点、端口和控制边转换为现有 Runtime v2 的内存输入。该输入直接交给现有骨架生成器。生成、审阅、构建和导出使用独立于蓝图目录的工作路径。构建和导出开始前，编辑器确认工作区中的 Runtime v2 清单和保护源快照与当前编译结果一致。
+
+AI 返回的是候选文件。用户在候选审阅界面逐项 Accept 或 Reject，现有冲突检查负责保护正式文件。切换工程、改变语义、取消请求或发现磁盘摘要已变更时，过期结果失效。生成链路对原始蓝图、opaque 扩展和独立布局文件只读。
+
 ## 顶层和版本字段
 
 | 字段 | 提案类型 | 约束 |

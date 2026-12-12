@@ -19,6 +19,7 @@ public:
     void load(const QString &directory, const QJsonObject &registry);
     void preview(const QString &sourceText, const QJsonArray &edits, const QJsonObject &registry);
     void save(const QString &directory, const QString &sourceText, const QString &sha256, const QJsonArray &edits, const QJsonObject &registry);
+    void compile(const QString &sourceText, const QString &expectedSha256, const QJsonObject &registry);
     bool isSaving() const { return m_operation == "save" && !m_requestId.isEmpty(); }
     void cancel();
 signals:

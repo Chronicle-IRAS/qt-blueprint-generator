@@ -5,6 +5,7 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSplitter>
@@ -38,6 +39,8 @@ struct CandidateReviewDialog::Impl {
     BlueprintDocument snapshot;
     QString workspace, generation, node;
     ProjectScaffolder::Mode mode = ProjectScaffolder::Mode::ModulesOnly;
+    CandidateReviewDialog::ContextGuard contextGuard;
+    QString invalidReason;
     QVector<File> files;
     int row = -1;
     bool valid = true;
@@ -46,10 +49,32 @@ struct CandidateReviewDialog::Impl {
     QLabel *currentLabel, *candidateLabel, *status, *conflict;
     QPushButton *accept, *editAccept, *reject, *cancel, *refresh;
 
+    bool verifyContext() {
+        if (!valid)
+            return false;
+        if (!contextGuard)
+            return true;
+        QString reason;
+        const QPointer<CandidateReviewDialog> guard(q);
+        const bool ok = contextGuard(&reason);
+        if (!guard)
+            return false;
+        if (!ok) {
+            valid = false;
+            invalidReason = reason;
+            update();
+            return false;
+        }
+        return true;
+    }
+
     void renderStatus() {
         QString message;
-        if (!valid) message = CandidateReviewDialog::tr("The blueprint or workspace changed. Acceptance is disabled.");
-        else if (row >= 0) {
+        if (!valid) {
+            message = invalidReason.isEmpty()
+                ? CandidateReviewDialog::tr("The blueprint or workspace changed. Acceptance is disabled.")
+                : invalidReason;
+        } else if (row >= 0) {
             const auto &f = files[row];
             switch (f.status) {
             case Status::None: break;
@@ -82,7 +107,8 @@ struct CandidateReviewDialog::Impl {
     void update() {
         const bool pending = row >= 0 && !files[row].finished;
         const bool ready = pending && valid && files[row].preview.has_value();
-        accept->setEnabled(ready); editAccept->setEnabled(ready); reject->setEnabled(pending);
+        accept->setEnabled(ready); editAccept->setEnabled(ready);
+        reject->setEnabled(pending && (!contextGuard || valid));
         refresh->setEnabled(pending && valid); candidate->setReadOnly(!ready);
         conflict->setVisible(pending && files[row].preview && files[row].preview->conflict);
         renderStatus();
@@ -121,9 +147,10 @@ struct CandidateReviewDialog::Impl {
         candidate->setPlainText(f.draft); diff(); update();
     }
     void refreshFile() {
-        if (!valid || row < 0 || files[row].finished) return;
+        if (!verifyContext() || row < 0 || files[row].finished) return;
+        const QPointer<CandidateReviewDialog> guard(q);
         if (QMessageBox::question(q, CandidateReviewDialog::tr("Refresh preview"), CandidateReviewDialog::tr("Load the current files again? Review the updated comparison before accepting."),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes || !valid) return;
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes || !guard || !verifyContext()) return;
         QString error;
         auto preview = GenerationService::previewCandidate(workspace, generation, node, files[row].path, &error);
         if (!preview) { setStatus(Status::RefreshError, error); return; }
@@ -132,7 +159,7 @@ struct CandidateReviewDialog::Impl {
         setStatus(Status::Refreshed); diff(); update();
     }
     void acceptFile(bool edited) {
-        if (!valid || row < 0 || files[row].finished || !files[row].preview) return;
+        if (!verifyContext() || row < 0 || files[row].finished || !files[row].preview) return;
         QString error;
         const auto scaffold = mode == ProjectScaffolder::Mode::LinearRuntime
             ? &ProjectScaffolder::createRuntime : &ProjectScaffolder::create;
@@ -143,12 +170,13 @@ struct CandidateReviewDialog::Impl {
         const auto preview = *files[row].preview;
         bool confirmed = false;
         if (preview.conflict) {
+            const QPointer<CandidateReviewDialog> guard(q);
             confirmed = QMessageBox::question(q, CandidateReviewDialog::tr("Confirm overwrite"),
                 CandidateReviewDialog::tr("This file contains manual or newer changes. Overwrite it with the reviewed candidate?"),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
-            if (!confirmed) return;
+            if (!guard || !confirmed) return;
         }
-        if (!valid) return;
+        if (!verifyContext()) return;
         if (!scaffold(snapshot, workspace, &error)) {
             setStatus(Status::ConsistencyError, error); return;
         }
@@ -161,6 +189,7 @@ struct CandidateReviewDialog::Impl {
     }
     void rejectFile() {
         if (row < 0 || files[row].finished) return;
+        if (contextGuard && !verifyContext()) return;
         QString error;
         if (!GenerationService::rejectCandidate(workspace, generation, node, files[row].path, &error)) {
             setStatus(Status::RejectError, error); return;
@@ -170,6 +199,7 @@ struct CandidateReviewDialog::Impl {
     bool pending() const { for (const auto &f : files) if (!f.finished) return true; return false; }
     bool cancelAll() {
         if (!pending()) return true;
+        if (contextGuard && !verifyContext()) return false;
         QString error;
         if (!GenerationService::cancelCandidate(workspace, generation, node, &error)) {
             setStatus(Status::CancelError, error); return false;
@@ -180,10 +210,12 @@ struct CandidateReviewDialog::Impl {
 };
 
 CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, const QString &workspace,
-    const QString &generationId, const GenerationResult &result, QWidget *parent, ProjectScaffolder::Mode mode)
+    const QString &generationId, const GenerationResult &result, QWidget *parent, ProjectScaffolder::Mode mode,
+    ContextGuard contextGuard)
     : QDialog(parent), d(std::make_unique<Impl>())
 {
     d->q = this; d->snapshot = snapshot; d->workspace = workspace; d->generation = generationId; d->node = result.nodeId; d->mode = mode;
+    d->contextGuard = std::move(contextGuard);
     resize(1000, 650);
     auto *layout = new QVBoxLayout(this);
     auto *summary = new QLabel(result.summary, this); summary->setTextFormat(Qt::PlainText); summary->setWordWrap(true); layout->addWidget(summary);
@@ -215,7 +247,10 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     connect(d->editAccept, &QPushButton::clicked, this, [this] { d->acceptFile(true); });
     connect(d->reject, &QPushButton::clicked, this, [this] { d->rejectFile(); });
     connect(d->refresh, &QPushButton::clicked, this, [this] { d->refreshFile(); });
-    connect(d->cancel, &QPushButton::clicked, this, [this] { if (d->cancelAll()) QDialog::reject(); });
+    connect(d->cancel, &QPushButton::clicked, this, [this] {
+        if (d->contextGuard && !d->valid) { QDialog::reject(); return; }
+        if (d->cancelAll()) QDialog::reject();
+    });
     d->translate(); if (!d->files.isEmpty()) d->list->setCurrentRow(0); d->update();
 }
 CandidateReviewDialog::~CandidateReviewDialog() = default;
@@ -223,9 +258,17 @@ void CandidateReviewDialog::invalidateContext() {
     d->valid = false; d->update();
 }
 void CandidateReviewDialog::reject() {
-    if (d->pending() && QMessageBox::question(this, tr("Close candidate review"),
-        tr("Reject all remaining candidates and close? Accepted files will be retained."),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+    if (d->contextGuard && (!d->valid || !d->verifyContext())) {
+        QDialog::reject();
+        return;
+    }
+    if (d->pending()) {
+        const QPointer<CandidateReviewDialog> guard(this);
+        if (QMessageBox::question(this, tr("Close candidate review"),
+            tr("Reject all remaining candidates and close? Accepted files will be retained."),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes || !guard)
+            return;
+    }
     if (d->cancelAll()) QDialog::reject();
 }
 void CandidateReviewDialog::changeEvent(QEvent *event) {

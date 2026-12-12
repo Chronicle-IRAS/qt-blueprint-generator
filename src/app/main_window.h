@@ -17,8 +17,10 @@
 #include <QJsonObject>
 #include <functional>
 #include <memory>
+#include <optional>
 class BlueprintV2EditDialog;
 class BlueprintV2LayoutStore;
+class QFileSystemWatcher;
 
 class BlueprintScene;
 class BlueprintV2Reader;
@@ -70,6 +72,9 @@ public:
     bool isV2SemanticModified() const { return m_v2Mode && !m_v2Edits.isEmpty(); }
     bool isV2LayoutModified() const { return m_v2Mode && m_v2LayoutDirty; }
     bool isV2LayoutWritable() const { return m_v2Mode && m_v2LayoutWritable; }
+    bool isV2GenerationAvailable() const;
+    QString v2CompileError() const { return m_v2CompileError; }
+    void recompileV2Project();
     BlueprintV2View *v2View() const { return m_v2View; }
     void setV2ReaderConfiguration(const QString &nodeExecutable, const QString &entryPoint, int timeoutMs = 15000);
     bool saveProject();
@@ -88,6 +93,7 @@ signals:
     void v2PreviewFinished(bool success);
     void v2SaveFinished(bool success);
     void v2LayoutSaveFinished(bool success);
+    void v2CompileFinished(bool success);
 
 protected:
     void changeEvent(QEvent *event) override;
@@ -98,6 +104,9 @@ private:
     void chooseOpenV2Project();
     void updateModePermissions();
     void cancelV2Load();
+    void cancelV2Compile();
+    void startV2Compile();
+    void finishV2Compile(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
     void finishV2Operation(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
     void acceptV2Load(const QJsonObject &reply, const QString &directory, const QJsonObject &registry);
     void editV2Values();
@@ -106,7 +115,58 @@ private:
     void updateV2LayoutUi();
     bool confirmV2Transition(std::function<void()> resume);
     void leaveV2Mode();
+    bool canUseV2BuildExport() const;
+    QString selectedV2NodeId() const;
+    void invalidateV2GenerationContext(const QString &reason = {}, bool clearCompiledPlan = true, bool showFeedback = true);
+    void cancelGeneration();
+    void updateV2BlueprintWatcher();
+    void clearV2BlueprintWatcher();
+    void onV2BlueprintDiskChanged();
     enum class V2LayoutNotice { None, OpenFailed, Saved, SaveFailed };
+    enum class V2CompileState { None, UnsavedDraft, Uncertain, Compiling, Compiled, Failed };
+    struct PendingV2Compile {
+        quint64 compileSerial = 0;
+        quint64 projectEpoch = 0;
+        quint64 documentEpoch = 0;
+        quint64 semanticEpoch = 0;
+        QString directory;
+        QString canonicalDirectory;
+        QString sourceText;
+        QString expectedSha256;
+        QJsonObject registry;
+    };
+    struct V2CompileContext {
+        quint64 projectEpoch = 0;
+        quint64 documentEpoch = 0;
+        quint64 semanticEpoch = 0;
+        QString directory;
+        QString canonicalDirectory;
+        QString sourceText;
+        QString sourceSha256;
+        QJsonObject registry;
+        QJsonObject targetIR;
+        BlueprintDocument document;
+        QString documentSha256;
+        QString coreIrSha256;
+        QString unitIrSha256;
+    };
+    struct V2GenerationSession {
+        quint64 projectEpoch = 0;
+        quint64 documentEpoch = 0;
+        quint64 semanticEpoch = 0;
+        QString directory;
+        QString canonicalDirectory;
+        QString sourceText;
+        QString sourceSha256;
+        QJsonObject registry;
+        QJsonObject targetIR;
+        QString documentSha256;
+        QString coreIrSha256;
+        QString unitIrSha256;
+        QString workspace;
+        QString nodeId;
+    };
+    bool verifyV2SessionContext(const V2GenerationSession &session, QString *error, bool invalidateOnFailure);
     QJsonObject m_v2Registry, m_pendingV2Registry, m_v2Baseline, m_v2Accepted;
     QJsonArray m_v2Edits, m_v2CandidateEdits;
     QString m_v2Operation;
@@ -118,6 +178,9 @@ private:
     quint64 m_v2ResumeInteractionEpoch = 0;
     QString m_v2ResumeDirectory;
     quint64 m_v2InteractionEpoch = 0;
+    quint64 m_v2DocumentEpoch = 0;
+    quint64 m_v2SemanticEpoch = 0;
+    quint64 m_v2CompileSerial = 0;
     std::unique_ptr<BlueprintV2LayoutStore> m_v2LayoutStore;
     bool m_v2LayoutWritable = false;
     bool m_v2LayoutDirty = false;
@@ -125,13 +188,24 @@ private:
     V2LayoutNotice m_v2LayoutNotice = V2LayoutNotice::None;
     QString m_v2LayoutErrorDetail;
     BlueprintV2Reader *m_v2Reader = nullptr;
+    BlueprintV2Reader *m_v2Compiler = nullptr;
+    QFileSystemWatcher *m_v2BlueprintWatcher = nullptr;
     BlueprintV2View *m_v2View = nullptr;
     QStackedWidget *m_canvasStack = nullptr;
     QAction *m_openV2Action = nullptr, *m_exitV2Action = nullptr, *m_saveV2LayoutAction = nullptr;
     bool m_v2Mode = false;
     bool m_legacyPropertiesVisible = true, m_legacyBuildVisible = true;
-    QString m_v2Directory, m_pendingV2Directory;
+    QString m_v2Directory, m_v2CanonicalDirectory, m_pendingV2Directory;
+    QString m_v2BaselineSourceText, m_v2BaselineSha256;
     quint64 m_v2LoadSerial = 0;
+    V2CompileState m_v2CompileState = V2CompileState::None;
+    QString m_v2CompileError;
+    QString m_v2CompileErrorCode;
+    QString m_v2LastGenerationError;
+    std::optional<PendingV2Compile> m_v2PendingCompile;
+    std::optional<V2CompileContext> m_v2CompileContext;
+    std::optional<V2GenerationSession> m_v2ActiveGeneration;
+    std::optional<V2GenerationSession> m_v2ReviewContext;
     bool applyLanguage(const QString &languageCode, bool persist);
     void applyTheme(EditorTheme::Theme theme, bool persist);
     void retranslateUi();

@@ -1,8 +1,12 @@
 # 实现进度
 
-更新时间：2026-12-11（Asia/Shanghai）
+更新时间：2026-12-12（Asia/Shanghai）
 
 ## 当前状态
+
+- P2B 使用 `feature/p2b-qt-generation`，基线为 PR #64 合入后的 `184a19a`。Qt 编辑器复用 Node Reader 的一次性通信执行 v2 编译，并把验证后的 TargetIR 交给原有 Runtime v2 生成器。Candidate Review 仍逐项人工确认。
+- 最终 Windows 验收通过 Qt 原生控件驱动 Load、Generate、Review、Accept、Build、Export。生产 AI 客户端连接经进程内 CA 验证的本机 HTTPS 测试端点。工作区应用和导出目录独立重新构建的应用均显示 `P2B Greeting` 窗口并正常退出（0），导出工程的 `scaffold_smoke` 通过。原始蓝图 SHA-256 保持一致，生成清单为 Runtime v2 六字段。
+- TypeScript typecheck 通过，完整 Vitest 542/542 通过（15 文件）。Windows 全量 CMake 构建通过，CTest 34/35 通过，新增 P2B GUI 用例和编译桥接用例全部通过。唯一失败的画布视口恢复用例 `v2LayoutDragUpdatesEdgesMidDragAndPersistsViewport` 在未修改的 P1.2E 基线中也能复现。
 
 - P2 在 `feature/p2-qt-target-adapter` 开发，基线为合入 PR #63 后的 `main`（`d811e88`）。通用编译器负责可信规范化和 Unit 投影，Qt 适配器负责 Runtime v2 的线性流程、端口类型和直接前驱绑定检查。验收以 TargetIR 为终点。
 - Windows Qt 6.9.3 / MinGW 兼容性验证通过。重建后运行 `project_scaffolder`、`runtime_assembly` 和 `runtime_end_to_end`，3/3 通过（128.73 秒）。

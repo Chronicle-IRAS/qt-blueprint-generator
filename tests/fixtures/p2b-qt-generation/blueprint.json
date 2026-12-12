@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 2,
+  "projectId": "p2b-qt-generation",
+  "projectName": "P2B Qt Runtime",
+  "pluginLocks": [
+    {
+      "pluginId": "org.blueprint.qt",
+      "package": "blueprint-qt-target",
+      "version": "0.1.0",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "pluginApiVersion": "1.0-draft"
+    },
+    {
+      "pluginId": "org.blueprint.core",
+      "package": "blueprint-core",
+      "version": "0.1.0",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "pluginApiVersion": "1.0-draft"
+    }
+  ],
+  "units": [
+    {
+      "id": "main",
+      "targetId": "org.blueprint.qt/widgets",
+      "pluginId": "org.blueprint.qt",
+      "settings": {}
+    }
+  ],
+  "nodes": [
+    {
+      "id": "start",
+      "unitId": "main",
+      "typeId": "org.blueprint.qt/start",
+      "nodeDefinitionVersion": "1.0.0-draft.1",
+      "properties": {"name": "Start"},
+      "ports": [
+        {"id": "flow-out", "name": "Flow", "direction": "out", "kind": "control", "typeId": "org.blueprint.core/control-flow@1"}
+      ]
+    },
+    {
+      "id": "compute",
+      "unitId": "main",
+      "typeId": "org.blueprint.qt/logic-module",
+      "nodeDefinitionVersion": "1.0.0-draft.1",
+      "properties": {"name": "Compute", "description": "Produce the runtime values"},
+      "ports": [
+        {"id": "flow-in", "name": "Flow", "direction": "in", "kind": "control", "typeId": "org.blueprint.core/control-flow@1"},
+        {"id": "flow-out", "name": "Flow", "direction": "out", "kind": "control", "typeId": "org.blueprint.core/control-flow@1"},
+        {"id": "message-out", "name": "message", "direction": "out", "kind": "data", "typeId": "org.blueprint.qt/QString@1"},
+        {"id": "count-out", "name": "count", "direction": "out", "kind": "data", "typeId": "org.blueprint.qt/int@1"}
+      ]
+    },
+    {
+      "id": "result",
+      "unitId": "main",
+      "typeId": "org.blueprint.qt/ui-page",
+      "nodeDefinitionVersion": "1.0.0-draft.1",
+      "properties": {"name": "Result", "description": "Display the runtime values"},
+      "ports": [
+        {"id": "flow-in", "name": "Flow", "direction": "in", "kind": "control", "typeId": "org.blueprint.core/control-flow@1"},
+        {"id": "flow-out", "name": "Flow", "direction": "out", "kind": "control", "typeId": "org.blueprint.core/control-flow@1"},
+        {"id": "message-in", "name": "message", "direction": "in", "kind": "data", "typeId": "org.blueprint.qt/QString@1"},
+        {"id": "count-in", "name": "count", "direction": "in", "kind": "data", "typeId": "org.blueprint.qt/int@1"}
+      ]
+    },
+    {
+      "id": "end",
+      "unitId": "main",
+      "typeId": "org.blueprint.qt/end",
+      "nodeDefinitionVersion": "1.0.0-draft.1",
+      "properties": {"name": "End"},
+      "ports": [
+        {"id": "flow-in", "name": "Flow", "direction": "in", "kind": "control", "typeId": "org.blueprint.core/control-flow@1"}
+      ]
+    }
+  ],
+  "edges": [
+    {"id": "flow-start", "kind": "control", "source": {"nodeId": "start", "portId": "flow-out"}, "target": {"nodeId": "compute", "portId": "flow-in"}},
+    {"id": "flow-result", "kind": "control", "source": {"nodeId": "compute", "portId": "flow-out"}, "target": {"nodeId": "result", "portId": "flow-in"}},
+    {"id": "flow-end", "kind": "control", "source": {"nodeId": "result", "portId": "flow-out"}, "target": {"nodeId": "end", "portId": "flow-in"}},
+    {"id": "data-message", "kind": "data", "source": {"nodeId": "compute", "portId": "message-out"}, "target": {"nodeId": "result", "portId": "message-in"}},
+    {"id": "data-count", "kind": "data", "source": {"nodeId": "compute", "portId": "count-out"}, "target": {"nodeId": "result", "portId": "count-in"}}
+  ],
+  "channels": [],
+  "driverBindings": [],
+  "extensions": {}
+}

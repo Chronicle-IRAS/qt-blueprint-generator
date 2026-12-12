@@ -67,6 +67,7 @@ public:
     void setLayoutSaveState(bool enabled, bool modified, const QString &status = {});
 
     void setEditState(bool writable, bool busy, const QString &reason = {});
+    void setGenerationCapability(bool available, const QString &hint = {});
     void setOperationStatus(const QString &text);
     void setLayoutStatus(const QString &text);
 
@@ -74,6 +75,7 @@ signals:
     void editRequested();
     void saveLayoutRequested();
     void layoutChanged();
+    void selectionChanged();
 
 protected:
     void changeEvent(QEvent *event) override;
@@ -114,6 +116,8 @@ private:
     bool m_writable = false;
     bool m_busy = false;
     QString m_readOnlyReason;
+    bool m_generationAvailable = false;
+    QString m_generationHint;
 
     bool m_layoutSaveEnabled = false;
     bool m_layoutDirty = false;

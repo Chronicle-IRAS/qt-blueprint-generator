@@ -26,13 +26,16 @@ public:
     Q_ENUM(State)
     // The returned client is owned by the controller, even if the factory omits its parent.
     using ClientFactory = std::function<IAiClient *(const AiProviderSettings &, QObject *)>;
+    // Optional guard rechecked before scaffold/candidate persistence (omitted by legacy callers).
+    using ContextGuard = std::function<bool(QString *error)>;
     explicit GenerationController(QObject *parent = nullptr);
     explicit GenerationController(ClientFactory factory, QObject *parent = nullptr);
     // Take snapshots before any factory or signal callback can modify caller state.
     bool start(BlueprintDocument document, QString nodeId,
                QString absoluteWorkspace, AiProviderSettings provider);
     bool startRuntime(BlueprintDocument document, QString nodeId,
-                      QString absoluteWorkspace, AiProviderSettings provider);
+                      QString absoluteWorkspace, AiProviderSettings provider,
+                      ContextGuard contextGuard = {});
     void cancel();
     // A project identity switch ends the session even if its semantic content is equal.
     void resetContext();
@@ -51,7 +54,8 @@ signals:
     void candidateReady(const CandidateBatch &batch);
 private:
     bool startInMode(BlueprintDocument document, QString nodeId, QString workspace,
-                     AiProviderSettings provider, ProjectScaffolder::Mode mode);
+                     AiProviderSettings provider, ProjectScaffolder::Mode mode,
+                     ContextGuard contextGuard = {});
     void finish(State state, const char *safeError = nullptr, const QString &localDetail = {});
     ClientFactory m_factory;
     State m_state = State::Idle;
