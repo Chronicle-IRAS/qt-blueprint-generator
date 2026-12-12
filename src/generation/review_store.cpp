@@ -706,8 +706,17 @@ bool ReviewStore::saveComment(const QString &workspace, ReviewSession &session, 
     QString id = commentId;
     if (id.isEmpty()) id = QStringLiteral("comment_") + QUuid::createUuid().toString(QUuid::Id128);
     if (!safeId(id)) { fail(error, QStringLiteral("Invalid comment ID")); return false; }
-    for (const CommentData &existing : store.comments)
-        if (existing.id.compare(id, Qt::CaseInsensitive) == 0) { fail(error, QStringLiteral("Comment ID already exists")); return false; }
+    qsizetype draftIndex = -1;
+    for (qsizetype index = 0; index < store.comments.size(); ++index) {
+        const CommentData &existing = store.comments.at(index);
+        if (existing.id.compare(id, Qt::CaseInsensitive) != 0) continue;
+        if (existing.id != id || existing.generationId != tip.generationId || !existing.submissionId.isEmpty()) {
+            fail(error, QStringLiteral("Comment is not an editable draft of the current generation"));
+            return false;
+        }
+        draftIndex = index;
+        break;
+    }
 
     QByteArray candidate;
     if (!candidateBytesFor(workspace, session.nodeId, anchor.generationId, anchor.relativePath,
@@ -727,8 +736,12 @@ bool ReviewStore::saveComment(const QString &workspace, ReviewSession &session, 
     comment.firstLine = anchor.firstLine;
     comment.lastLine = anchor.lastLine;
     comment.text = text;
-    if (store.comments.size() >= kMaxComments) { fail(error, QStringLiteral("Too many review comments")); return false; }
-    store.comments.append(comment);
+    if (draftIndex >= 0) {
+        store.comments[draftIndex] = comment;
+    } else {
+        if (store.comments.size() >= kMaxComments) { fail(error, QStringLiteral("Too many review comments")); return false; }
+        store.comments.append(comment);
+    }
     store.revision += 1;
     if (!writeStore(workspace, store, error)) return false;
     auto refreshed = sessionFromStore(store);

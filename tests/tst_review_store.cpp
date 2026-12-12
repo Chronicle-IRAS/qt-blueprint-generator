@@ -444,10 +444,20 @@ private slots:
         QVERIFY2(ReviewStore::saveComment(dir.path(), *session, anchorFor(*session),
                                           QStringLiteral("draft"), QStringLiteral("comment_1"), &error),
                  qPrintable(error));
+        const auto draftRevision = session->revision;
+        QVERIFY2(ReviewStore::saveComment(dir.path(), *session, anchorFor(*session),
+                                          QStringLiteral("updated draft"), QStringLiteral("comment_1"), &error),
+                 qPrintable(error));
+        QCOMPARE(session->comments.size(), 1);
+        QCOMPARE(session->comments.first().id, QStringLiteral("comment_1"));
+        QCOMPARE(session->comments.first().text, QStringLiteral("updated draft"));
+        QCOMPARE(session->revision, draftRevision + 1);
         QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
         QVERIFY(session->versions.last().submissionId.startsWith(QStringLiteral("submission_")));
         QVERIFY(!ReviewStore::saveComment(dir.path(), *session, anchorFor(*session),
                                           QStringLiteral("after"), QStringLiteral("comment_2"), &error));
+        QVERIFY(!ReviewStore::saveComment(dir.path(), *session, anchorFor(*session),
+                                          QStringLiteral("after"), QStringLiteral("comment_1"), &error));
         QVERIFY(!ReviewStore::deleteComment(dir.path(), *session, QStringLiteral("comment_1"), &error));
         // A committed submission can be retried after a provider failure.
         QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
