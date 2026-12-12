@@ -15,6 +15,7 @@ struct CandidateBatch
     ProjectScaffolder::Mode mode = ProjectScaffolder::Mode::ModulesOnly;
 };
 Q_DECLARE_METATYPE(CandidateBatch)
+struct ReviewSession;
 
 // A single GUI-thread generation session. The editor must call invalidateContext
 // after semantic document or workspace changes (layout/selection changes are not semantic).
@@ -36,6 +37,9 @@ public:
     bool startRuntime(BlueprintDocument document, QString nodeId,
                       QString absoluteWorkspace, AiProviderSettings provider,
                       ContextGuard contextGuard = {});
+    bool regenerate(BlueprintDocument document, QString absoluteWorkspace,
+                    AiProviderSettings provider, ProjectScaffolder::Mode mode,
+                    ReviewSession submitted, ContextGuard contextGuard = {});
     void cancel();
     // A project identity switch ends the session even if its semantic content is equal.
     void resetContext();
@@ -52,6 +56,7 @@ public:
 signals:
     void stateChanged(GenerationController::State state);
     void candidateReady(const CandidateBatch &batch);
+    void candidateRegenerated(const CandidateBatch &batch);
 private:
     bool startInMode(BlueprintDocument document, QString nodeId, QString workspace,
                      AiProviderSettings provider, ProjectScaffolder::Mode mode,
