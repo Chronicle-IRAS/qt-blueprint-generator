@@ -3,6 +3,8 @@
 #include "blueprint/blueprint_validator.h"
 #include "generation/project_scaffolder.h"
 #include "generation/prompt_compiler.h"
+#include "generation/review_feedback_formatter.h"
+#include "generation/review_store.h"
 #include "generation/workspace_io.h"
 #include <QDir>
 #include <QFileInfo>
@@ -12,6 +14,13 @@
 #include <utility>
 
 namespace {
+// Match GenerationService's platform rule: a case-only rename must not pass as the
+// same reviewed path on case-sensitive filesystems.
+#ifdef Q_OS_WIN
+constexpr Qt::CaseSensitivity pathCaseSensitivity = Qt::CaseInsensitive;
+#else
+constexpr Qt::CaseSensitivity pathCaseSensitivity = Qt::CaseSensitive;
+#endif
 QString normalized(const QString &workspace)
 {
     return QDir::cleanPath(QDir::fromNativeSeparators(workspace));
@@ -22,6 +31,38 @@ bool readScaffold(const QString &workspace, const QString &relative, QByteArray 
     if (!WorkspaceIo::read(workspace, "generated-project/" + relative, content, nullptr) || !content)
         return false;
     bytes = *content;
+    return true;
+}
+// The reviewed baseline is authoritative: a regeneration must not silently adopt a file
+// that changed (or appeared) since the review was submitted. Read-only.
+bool baselineMatches(const QString &workspace, const QVector<ReviewFile> &files)
+{
+    for (const ReviewFile &file : files) {
+        std::optional<QByteArray> current;
+        if (!WorkspaceIo::read(workspace, "generated-project/" + file.relativePath, current, nullptr))
+            return false;
+        if (file.baselineSha256.isEmpty()) {
+            if (current) return false;
+        } else if (!current || WorkspaceIo::sha256(*current) != file.baselineSha256) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Every candidate path of the reviewed version must still be returned; new paths are allowed.
+bool coversExistingPaths(const QVector<ReviewFile> &existing, const QVector<GeneratedFile> &generated)
+{
+    for (const ReviewFile &file : existing) {
+        bool present = false;
+        for (const GeneratedFile &candidate : generated) {
+            if (QString::compare(file.relativePath, candidate.relativePath, pathCaseSensitivity) == 0) {
+                present = true;
+                break;
+            }
+        }
+        if (!present) return false;
+    }
     return true;
 }
 }
@@ -186,6 +227,200 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
         finish(State::Success);
         if (guard && m_batch && m_batch->generationId == generationId)
             emit candidateReady(batch);
+    });
+    connect(service, &GenerationService::generationFailed, this,
+            [this, token, providerFailure, clientGuard = QPointer<IAiClient>(client)](const QUuid &id, const QString &) {
+        if (m_token != token || m_state != State::Generating) return;
+        if (!clientGuard) { finish(State::Failed, QT_TR_NOOP("AI client is unavailable.")); return; }
+        const auto kind = providerFailure->first == id ? providerFailure->second : AiErrorKind::InvalidResponse;
+        const char *message = QT_TR_NOOP("AI generation failed. Check provider settings and try again.");
+        switch (kind) {
+        case AiErrorKind::InvalidConfiguration: message = QT_TR_NOOP("AI provider settings are invalid."); break;
+        case AiErrorKind::CredentialUnavailable: message = QT_TR_NOOP("AI provider credentials are unavailable."); break;
+        case AiErrorKind::Network: message = QT_TR_NOOP("AI generation failed due to a network error."); break;
+        case AiErrorKind::Timeout: message = QT_TR_NOOP("AI generation timed out. Try again."); break;
+        case AiErrorKind::Authentication: message = QT_TR_NOOP("AI provider authentication failed."); break;
+        case AiErrorKind::PaymentRequired: message = QT_TR_NOOP("AI provider payment or quota is required."); break;
+        case AiErrorKind::EndpointNotFound: message = QT_TR_NOOP("AI provider endpoint was not found."); break;
+        case AiErrorKind::ModelNotFound: message = QT_TR_NOOP("The configured AI model was not found."); break;
+        case AiErrorKind::RateLimited: message = QT_TR_NOOP("AI provider rate limit reached. Try again later."); break;
+        case AiErrorKind::InvalidResponse: message = QT_TR_NOOP("AI returned an invalid or unsafe generation response."); break;
+        case AiErrorKind::ProviderUnavailable: message = QT_TR_NOOP("AI provider is unavailable. Try again later."); break;
+        case AiErrorKind::Unknown: break;
+        }
+        finish(State::Failed, message);
+    });
+    m_state = State::Generating;
+    m_error = nullptr;
+    const QPointer<GenerationController> guard(this);
+    emit stateChanged(m_state);
+    if (!guard || m_token != token || m_state != State::Generating) return true;
+    service->generate(*prompt, nodeId, QDir(capturedWorkspace).filePath("candidates/" + generationId + '/' + nodeId));
+    return true;
+}
+
+bool GenerationController::regenerate(BlueprintDocument document, QString absoluteWorkspace,
+                                      AiProviderSettings provider, ProjectScaffolder::Mode mode,
+                                      ReviewSession submitted, ContextGuard contextGuard)
+{
+    if (m_state == State::Generating) return false;
+    m_batch.reset();
+    m_diagnostics.clear();
+    m_errorDetail.clear();
+    const auto fail = [this](const char *message, const QString &detail = {}) {
+        finish(State::Failed, message, detail);
+        return false;
+    };
+    if (!provider.validate()) return fail(QT_TR_NOOP("AI provider settings are invalid."));
+    if (!QDir::isAbsolutePath(absoluteWorkspace) || !QFileInfo(absoluteWorkspace).isDir())
+        return fail(QT_TR_NOOP("Select an existing absolute workspace directory."));
+    const QVector<BlueprintDiagnostic> validationDiagnostics =
+        BlueprintValidator::validate(document, {absoluteWorkspace});
+    if (!validationDiagnostics.isEmpty()) {
+        m_diagnostics = validationDiagnostics;
+        return fail(QT_TR_NOOP("Fix blueprint validation errors before regenerating."));
+    }
+    QString storeError;
+    const auto latest = ReviewStore::loadLatest(absoluteWorkspace, submitted.nodeId, &storeError);
+    if (!latest)
+        return fail(QT_TR_NOOP("The review session changed. Reload the latest submitted review before regenerating."));
+    if (latest->id != submitted.id || latest->revision != submitted.revision)
+        return fail(QT_TR_NOOP("The review session changed. Reload the latest submitted review before regenerating."));
+    if (!ReviewStore::verifySubmission(absoluteWorkspace, submitted, &storeError))
+        return fail(QT_TR_NOOP("The review session changed. Reload the latest submitted review before regenerating."));
+    // The freshly loaded record is authoritative for the exact frozen submission.
+    const ReviewSession frozen = *latest;
+    if (frozen.versions.isEmpty())
+        return fail(QT_TR_NOOP("The review session changed. Reload the latest submitted review before regenerating."));
+    if (!baselineMatches(absoluteWorkspace, frozen.versions.last().files))
+        return fail(QT_TR_NOOP("A reviewed file changed on disk since the review was submitted."));
+    if (contextGuard) {
+        QString guardError;
+        const QPointer<GenerationController> guard(this);
+        const bool ok = contextGuard(&guardError);
+        if (!guard) return false;
+        if (!ok) {
+            finish(State::Failed, guardError.isEmpty()
+                ? QT_TR_NOOP("The generation context changed.")
+                : QT_TR_NOOP("The generation context changed: %1"), guardError);
+            return false;
+        }
+    }
+    QString scaffoldError;
+    const auto scaffold = mode == ProjectScaffolder::Mode::LinearRuntime
+        ? &ProjectScaffolder::createRuntime : &ProjectScaffolder::create;
+    if (!scaffold(document, absoluteWorkspace, &scaffoldError))
+        return fail(QT_TR_NOOP("Could not initialize workspace scaffold: %1"), scaffoldError);
+    const QString nodeId = submitted.nodeId;
+    QByteArray ir, types, contract;
+    if (!readScaffold(absoluteWorkspace, "src/contracts/blueprint.json", ir)
+        || !readScaffold(absoluteWorkspace, "src/contracts/types.h", types)
+        || !readScaffold(absoluteWorkspace, "src/modules/" + nodeId + "/contract.h", contract))
+        return fail(QT_TR_NOOP("Could not read the workspace contracts."));
+    QJsonParseError parseError;
+    const QJsonDocument parsed = QJsonDocument::fromJson(ir, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !parsed.isObject())
+        return fail(QT_TR_NOOP("The workspace blueprint contract is invalid."));
+    auto prompt = PromptCompiler::compileModulePrompt(parsed.object(), nodeId);
+    if (!prompt) return fail(QT_TR_NOOP("Could not prepare the node generation prompt."));
+    *prompt += QStringLiteral("\n\nPublic types:\n") + QString::fromUtf8(types)
+        + QStringLiteral("\nNode contract:\n") + QString::fromUtf8(contract)
+        + QStringLiteral("\nCandidate file boundary:\n"
+                         "- Every returned path must start with exactly one allowed root:\n"
+                         "  - src/modules/%1/implementation/\n"
+                         "  - tests/%1/\n"
+                         "- Allowed extensions: .h, .hpp, .cpp, .cc\n"
+                         "- Do not return protected scaffold files or paths outside these roots.\n"
+                         "- Include the actual node contract above and derive from its class, using its exact namespace and signatures.\n"
+                         "- The contract include is \"modules/%1/contract.h\" and the shared types include is \"contracts/types.h\". Do not infer header paths from module metadata.\n"
+                         "- Each test .cpp/.cc is a separate executable and must provide its own main() (or Qt Test main macro).\n").arg(nodeId);
+    if (mode == ProjectScaffolder::Mode::LinearRuntime)
+        *prompt += QStringLiteral("\nRuntime implementation duties:\n"
+            "- Define the exact factory declared in the protected contract, in its exact namespace, in a .cpp/.cc file under the implementation root.\n"
+            "- Return std::unique_ptr of the protected contract class; the concrete class name and implementation filename are your choice.\n"
+            "- Default arguments belong only in the protected declaration; omit them from factory definitions. Factories must return a non-null value.\n"
+            "- LogicModule must implement execute(const Inputs &) and return exactly the declared output keys with valid values and exact declared Qt metatypes. QVariant accepts any valid value.\n"
+            "- UiPage factory must construct the actual QWidget from the supplied Inputs. Please copy values the page retains: the factory's Inputs reference is valid only during the call; do not retain this reference for asynchronous UI work.\n"
+            "- Runtime owns factory results and passes nullptr parents. Do not introduce a second owner or delete the returned objects.\n"
+            "- The protected controller binds direct predecessor outputs by exact port name/type, executes logic in flow order, then shows the terminal page. End means startup assembly completed.\n");
+    QString fbError;
+    const auto fb = ReviewFeedbackFormatter::compose(absoluteWorkspace, frozen, &fbError);
+    if (!fb)
+        return fail(QT_TR_NOOP("The reviewed candidate snapshot changed. Reload the latest review before regenerating."));
+    *prompt += QStringLiteral(
+                   "\n\nRegeneration feedback (strict JSON):\n"
+                   "Keep every existing candidate path listed in \"files\"; you may add new files under the allowed candidate roots, and every returned path is still validated.\n")
+        + *fb + QStringLiteral("\n");
+    if (!m_factory) return fail(QT_TR_NOOP("AI client is unavailable."));
+    auto *session = new QObject(this);
+    IAiClient *client = m_factory(provider, session);
+    if (!client) { session->deleteLater(); return fail(QT_TR_NOOP("AI client is unavailable.")); }
+    client->setParent(session);
+    auto providerFailure = std::make_shared<std::pair<QUuid, AiErrorKind>>();
+    connect(client, &IAiClient::requestFailed, session,
+            [providerFailure](const QUuid &id, const AiClientError &error) {
+        *providerFailure = {id, error.kind};
+    });
+    auto *service = new GenerationService(client, session);
+    m_document = document;
+    m_workspace = normalized(absoluteWorkspace);
+    m_session = session;
+    const QUuid token = m_token = QUuid::createUuid();
+    const QString generationId = QStringLiteral("generation_") + token.toString(QUuid::Id128);
+    const QString capturedWorkspace = m_workspace;
+    connect(service, &GenerationService::generationSucceeded, this,
+            [this, token, document, capturedWorkspace, provider, prompt = *prompt, generationId, mode, scaffold,
+             contextGuard = std::move(contextGuard), frozen]
+            (const QUuid &, const GenerationResult &result) {
+        if (m_token != token || m_state != State::Generating) return;
+        if (contextGuard) {
+            QString guardError;
+            const QPointer<GenerationController> guard(this);
+            const bool ok = contextGuard(&guardError);
+            if (!guard || m_token != token || m_state != State::Generating) return;
+            if (!ok) {
+                if (guardError.isEmpty())
+                    finish(State::Failed, QT_TR_NOOP("The generation context changed."));
+                else
+                    finish(State::Failed, QT_TR_NOOP("The generation context changed: %1"), guardError);
+                return;
+            }
+        }
+        if (!scaffold(document, capturedWorkspace, nullptr)) {
+            finish(State::Failed, QT_TR_NOOP("The workspace scaffold changed during generation."));
+            return;
+        }
+        if (!coversExistingPaths(frozen.versions.last().files, result.files)) {
+            finish(State::Failed, QT_TR_NOOP("The regeneration response omitted an existing candidate file."));
+            return;
+        }
+        // Recheck after the response: a reviewed baseline changed during the async request
+        // must fail rather than let persistCandidate adopt a new baseline silently.
+        if (!baselineMatches(capturedWorkspace, frozen.versions.last().files)) {
+            finish(State::Failed, QT_TR_NOOP("A reviewed file changed on disk since the review was submitted."));
+            return;
+        }
+        if (!GenerationService::persistCandidate(capturedWorkspace, generationId, result, provider.model, prompt)) {
+            finish(State::Failed, QT_TR_NOOP("The generated candidate could not be safely saved."));
+            return;
+        }
+        auto linked = frozen;
+        QString ae;
+        if (!ReviewStore::appendVersion(capturedWorkspace, linked, generationId, result, &ae)) {
+            GenerationService::cancelCandidate(capturedWorkspace, generationId, result.nodeId, nullptr);
+            finish(State::Failed, QT_TR_NOOP("The review session changed. Reload the latest submitted review before regenerating."));
+            return;
+        }
+        // The linked review version is authoritative. Best-effort cancel the superseded parent
+        // so its pending batch cannot be applied later; bytes and history are preserved.
+        GenerationService::cancelCandidate(capturedWorkspace, frozen.versions.last().generationId,
+                                           result.nodeId, nullptr);
+        const CandidateBatch batch{generationId, capturedWorkspace, result, mode};
+        m_batch = batch;
+        const QPointer<GenerationController> guard(this);
+        finish(State::Success);
+        if (guard && m_batch && m_batch->generationId == generationId)
+            emit candidateRegenerated(batch);
     });
     connect(service, &GenerationService::generationFailed, this,
             [this, token, providerFailure, clientGuard = QPointer<IAiClient>(client)](const QUuid &id, const QString &) {
