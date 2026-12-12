@@ -874,6 +874,8 @@ void BlueprintV2View::clearDocument()
     m_sessionPositions.clear();
     m_layoutDirty = false;
     m_layoutSaveEnabled = false;
+    m_generationAvailable = false;
+    m_generationHint.clear();
     m_needsInitialFit = false;
     m_pendingViewportRestore = false;
     clearSceneItems();
@@ -1036,6 +1038,16 @@ void BlueprintV2View::setEditState(bool writable, bool busy, const QString &reas
     updateBannerAndButtons();
 }
 
+void BlueprintV2View::setGenerationCapability(bool available, const QString &hint)
+{
+    if (m_generationAvailable == available && m_generationHint == hint) {
+        return;
+    }
+    m_generationAvailable = available;
+    m_generationHint = hint;
+    updateBannerAndButtons();
+}
+
 void BlueprintV2View::setOperationStatus(const QString &text)
 {
     m_status->setText(text);
@@ -1110,14 +1122,34 @@ void BlueprintV2View::clearSceneItems()
 
 void BlueprintV2View::updateBannerAndButtons()
 {
-    m_banner->setText(m_writable
-                          ? tr("Blueprint v2 — Restricted editing · Generation, build and export unavailable")
-                          : tr("Blueprint v2 — Read-only")
-                                + (m_readOnlyReason.isEmpty() ? QString()
-                                                              : QStringLiteral(" · ") + m_readOnlyReason));
-    m_banner->setToolTip(m_writable
-                             ? tr("Blueprint v2 — Restricted editing · Generation, build and export unavailable")
-                             : tr("Blueprint v2 — Read-only · Generation, saving, build and export unavailable"));
+    QString bannerText;
+    QString bannerTip;
+    if (m_writable) {
+        if (m_generationAvailable) {
+            bannerText = tr("Blueprint v2 — Restricted editing · Qt runtime generation, build and export available");
+            bannerTip = bannerText;
+        } else {
+            bannerText = tr("Blueprint v2 — Restricted editing · Generation, build and export unavailable");
+            bannerTip = bannerText;
+        }
+    } else {
+        if (m_generationAvailable) {
+            bannerText = tr("Blueprint v2 — Read-only · Qt runtime generation available")
+                         + (m_readOnlyReason.isEmpty() ? QString()
+                                                       : QStringLiteral(" · ") + m_readOnlyReason);
+            bannerTip = tr("Blueprint v2 — Read-only · Saving unavailable · Qt runtime generation, build and export available");
+        } else {
+            bannerText = tr("Blueprint v2 — Read-only")
+                         + (m_readOnlyReason.isEmpty() ? QString()
+                                                       : QStringLiteral(" · ") + m_readOnlyReason);
+            bannerTip = tr("Blueprint v2 — Read-only · Generation, saving, build and export unavailable");
+        }
+    }
+    if (!m_generationAvailable && !m_generationHint.isEmpty()) {
+        bannerTip += QLatin1Char('\n') + m_generationHint;
+    }
+    m_banner->setText(bannerText);
+    m_banner->setToolTip(bannerTip);
     m_editButton->setText(tr("Edit v2 values…"));
     m_editButton->setEnabled(m_writable && !m_busy);
 
@@ -1143,6 +1175,7 @@ void BlueprintV2View::showSelection()
             m_properties->setPlainText(
                 tr("Node source index: %1\nRead-only snapshot\n").arg(index)
                 + QString::fromUtf8(QJsonDocument(nodes.at(index).toObject()).toJson(QJsonDocument::Indented)));
+            emit selectionChanged();
             return;
         }
     }
@@ -1156,9 +1189,11 @@ void BlueprintV2View::showSelection()
             tr("%1 nodes selected (source indices: %2).\nSelect a single node to inspect its full properties and port snapshot.")
                 .arg(indices.size())
                 .arg(formatted.join(QStringLiteral(", "))));
+        emit selectionChanged();
         return;
     }
     m_properties->setPlainText(tr("Select a node to inspect its full properties and port snapshot."));
+    emit selectionChanged();
 }
 
 QRectF BlueprintV2View::nodesBoundingRect() const

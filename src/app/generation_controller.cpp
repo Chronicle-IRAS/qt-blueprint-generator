@@ -42,10 +42,11 @@ GenerationController::GenerationController(ClientFactory factory, QObject *paren
 }
 
 bool GenerationController::startRuntime(BlueprintDocument document, QString nodeId,
-                                        QString workspace, AiProviderSettings provider)
+                                        QString workspace, AiProviderSettings provider,
+                                        ContextGuard contextGuard)
 {
     return startInMode(std::move(document), std::move(nodeId), std::move(workspace), std::move(provider),
-                       ProjectScaffolder::Mode::LinearRuntime);
+                       ProjectScaffolder::Mode::LinearRuntime, std::move(contextGuard));
 }
 
 bool GenerationController::start(BlueprintDocument document, QString nodeId,
@@ -56,7 +57,8 @@ bool GenerationController::start(BlueprintDocument document, QString nodeId,
 }
 
 bool GenerationController::startInMode(BlueprintDocument document, QString nodeId,
-                                      QString workspace, AiProviderSettings provider, ProjectScaffolder::Mode mode)
+                                      QString workspace, AiProviderSettings provider, ProjectScaffolder::Mode mode,
+                                      ContextGuard contextGuard)
 {
     if (m_state == State::Generating) return false;
     m_batch.reset();
@@ -78,6 +80,19 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
     if (!validationDiagnostics.isEmpty()) {
         m_diagnostics = validationDiagnostics;
         return fail(QT_TR_NOOP("Fix blueprint validation errors before generating."));
+    }
+    if (contextGuard) {
+        QString guardError;
+        const QPointer<GenerationController> guard(this);
+        const bool ok = contextGuard(&guardError);
+        if (!guard) return false;
+        if (!ok) {
+            if (guardError.isEmpty())
+                finish(State::Failed, QT_TR_NOOP("The generation context changed."));
+            else
+                finish(State::Failed, QT_TR_NOOP("The generation context changed: %1"), guardError);
+            return false;
+        }
     }
     QString scaffoldError;
     const auto scaffold = mode == ProjectScaffolder::Mode::LinearRuntime
@@ -140,9 +155,23 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
     const QString generationId = QStringLiteral("generation_") + token.toString(QUuid::Id128);
     const QString capturedWorkspace = m_workspace;
     connect(service, &GenerationService::generationSucceeded, this,
-            [this, token, document, capturedWorkspace, provider, prompt = *prompt, generationId, mode, scaffold]
+            [this, token, document, capturedWorkspace, provider, prompt = *prompt, generationId, mode, scaffold,
+             contextGuard = std::move(contextGuard)]
             (const QUuid &, const GenerationResult &result) {
         if (m_token != token || m_state != State::Generating) return;
+        if (contextGuard) {
+            QString guardError;
+            const QPointer<GenerationController> guard(this);
+            const bool ok = contextGuard(&guardError);
+            if (!guard || m_token != token || m_state != State::Generating) return;
+            if (!ok) {
+                if (guardError.isEmpty())
+                    finish(State::Failed, QT_TR_NOOP("The generation context changed."));
+                else
+                    finish(State::Failed, QT_TR_NOOP("The generation context changed: %1"), guardError);
+                return;
+            }
+        }
         if (!scaffold(document, capturedWorkspace, nullptr)) {
             finish(State::Failed, QT_TR_NOOP("The workspace scaffold changed during generation."));
             return;

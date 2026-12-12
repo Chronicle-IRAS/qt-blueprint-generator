@@ -37,7 +37,6 @@
 #include <QDialogButtonBox>
 #include <QProcess>
 #include <QCryptographicHash>
-#include <QStandardPaths>
 #include <QJsonObject>
 #include <QFileInfo>
 #include <QGraphicsScene>
@@ -49,6 +48,7 @@
 #include <QStringList>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QListWidget>
 #include <functional>
 #include <cmath>
 
@@ -151,6 +151,119 @@ bool v2Open(MainWindow &w, const QString &directory, const QString &bundlePath =
     w.openV2Project(directory, bundlePath);
     if (!v2WaitFor([&] { return !loaded.isEmpty(); })) return false;
     return loaded.constFirst().at(0).toBool();
+}
+QString v2GenerationFixture(const QString &name) {
+    return QDir(QStringLiteral(V2_GENERATION_FIXTURE_DIR)).filePath(name);
+}
+QString v2GenerationProject(QTemporaryDir &project) {
+    const QByteArray source = read(v2GenerationFixture(QStringLiteral("blueprint.json")));
+    QFile::remove(project.filePath(QStringLiteral("blueprint.json")));
+    write(project.filePath(QStringLiteral("blueprint.json")), source);
+    return project.path();
+}
+void v2SelectSourceIndex(MainWindow &w, int sourceIndex) {
+    QGraphicsView *view = w.findChild<QGraphicsView *>(QStringLiteral("v2GraphicsView"));
+    if (!view) return;
+    view->scene()->clearSelection();
+    for (QGraphicsItem *item : view->scene()->items())
+        if (item->data(0).isValid() && item->data(0).toInt() == sourceIndex)
+            item->setSelected(true);
+    QCoreApplication::processEvents();
+}
+// Emits the fixture's real compute/result candidate code for the compiled contract.
+class V2CandidateClient : public IAiClient {
+public:
+    using IAiClient::IAiClient;
+    void generate(const AiRequest &request) override {
+        const bool compute = request.prompt.contains(QStringLiteral("Module_b04a12f6483ea24a"));
+        const QString nodeId = compute ? QStringLiteral("compute") : QStringLiteral("result");
+        const QString file = compute ? QStringLiteral("compute.cpp") : QStringLiteral("result.cpp");
+        const QString content = QString::fromUtf8(read(v2GenerationFixture(QStringLiteral("candidates/") + file)));
+        const QJsonObject response{
+            {"nodeId", nodeId}, {"summary", QStringLiteral("P2B fixture candidate")},
+            {"files", QJsonArray{QJsonObject{{"path", QStringLiteral("src/modules/%1/implementation/%2").arg(nodeId, file)},
+                                             {"content", content}}}}};
+        const auto requestId = request.requestId;
+        QTimer::singleShot(0, this, [this, requestId, response] {
+            emit responseReady(requestId, QJsonDocument(response).toJson(QJsonDocument::Compact));
+        });
+    }
+};
+class V2DeferredClient : public IAiClient {
+public:
+    using IAiClient::IAiClient;
+    AiRequest request;
+    void generate(const AiRequest &value) override { request = value; }
+    void replyWithFixture() {
+        const QString content = QString::fromUtf8(read(v2GenerationFixture(QStringLiteral("candidates/compute.cpp"))));
+        const QJsonObject response{
+            {"nodeId", QStringLiteral("compute")}, {"summary", QStringLiteral("late fixture candidate")},
+            {"files", QJsonArray{QJsonObject{{"path", QStringLiteral("src/modules/compute/implementation/compute.cpp")},
+                                             {"content", content}}}}};
+        emit responseReady(request.requestId, QJsonDocument(response).toJson(QJsonDocument::Compact));
+    }
+};
+bool v2AcceptAllCandidates(MainWindow &w) {
+    auto *dialog = w.findChild<CandidateReviewDialog *>();
+    if (!dialog) return false;
+    auto *list = dialog->findChild<QListWidget *>(QStringLiteral("candidateFiles"));
+    auto *accept = dialog->findChild<QPushButton *>(QStringLiteral("acceptCandidateButton"));
+    if (!list || !accept) return false;
+    for (int index = 0; index < list->count(); ++index) {
+        list->setCurrentRow(index);
+        if (!accept->isEnabled()) return false;
+        accept->click();
+    }
+    dialog->reject();
+    return true;
+}
+bool v2BuildAndExport(MainWindow &w, QTemporaryDir &root, QString *error) {
+    const QString cmake = QStringLiteral(RUNTIME_CMAKE_COMMAND);
+    const QString makeProgram = QStringLiteral(RUNTIME_MAKE_PROGRAM);
+    const QString generator = QStringLiteral(RUNTIME_CMAKE_GENERATOR);
+    const QString compiler = QStringLiteral(RUNTIME_CXX_COMPILER);
+    const QString qtDir = QStringLiteral(RUNTIME_QT_CMAKE_DIR);
+    if (cmake.isEmpty() || makeProgram.isEmpty() || compiler.isEmpty() || qtDir.isEmpty()) {
+        if (error) *error = QStringLiteral("CMake toolchain or compiler is unavailable");
+        return false;
+    }
+    const QString build = root.filePath(QStringLiteral("build"));
+    const QString exported = root.filePath(QStringLiteral("exported"));
+    if (!QDir().mkpath(exported)) return false;
+    w.findChild<QLineEdit *>(QStringLiteral("buildDirectoryEdit"))->setText(build);
+    w.findChild<QLineEdit *>(QStringLiteral("exportTargetEdit"))->setText(exported);
+    w.setBuildToolConfiguration(cmake, {
+        QStringLiteral("-G"), generator,
+        QStringLiteral("-DCMAKE_MAKE_PROGRAM=") + makeProgram,
+        QStringLiteral("-DCMAKE_CXX_COMPILER=") + compiler,
+        QStringLiteral("-DQt6_DIR=") + qtDir,
+        QStringLiteral("-DBUILD_TESTING=OFF")});
+    auto *buildService = w.findChild<BuildService *>();
+    auto *buildLog = w.findChild<QPlainTextEdit *>(QStringLiteral("buildLog"));
+    QSignalSpy built(buildService, &BuildService::finished);
+    auto *buildAction = w.findChild<QAction *>(QStringLiteral("toolbarBuildAction"));
+    if (!buildAction->isEnabled()) {
+        if (error) *error = buildLog ? buildLog->toPlainText() : QStringLiteral("Build is unavailable");
+        return false;
+    }
+    buildAction->trigger();
+    if (!v2WaitFor([&] { return !built.isEmpty(); }, 240000)) {
+        if (error) *error = buildLog ? buildLog->toPlainText() : QStringLiteral("Build timed out");
+        return false;
+    }
+    const auto buildResult = qvariant_cast<BuildResult>(built.constFirst().at(0));
+    if (!buildResult.success) {
+        if (error) *error = buildLog ? buildLog->toPlainText() : buildResult.error;
+        return false;
+    }
+    auto *exportAction = w.findChild<QAction *>(QStringLiteral("toolbarExportAction"));
+    if (!exportAction->isEnabled()) return false;
+    exportAction->trigger();
+    if (!QDir(exported).exists(QStringLiteral("src/runtime/workflow_controller.cpp"))) {
+        if (error) *error = w.findChild<QPlainTextEdit *>(QStringLiteral("buildLog"))->toPlainText();
+        return false;
+    }
+    return true;
 }
 bool v2DragNode(MainWindow &w, int sourceIndex, const QPoint &delta) {
     BlueprintV2View *view = w.v2View();
@@ -1354,6 +1467,224 @@ private slots:
    QCOMPARE(int(retry.chosen.at(0)), int(QMessageBox::DestructiveRole));
    QCOMPARE(read(layoutPath), externalBytes);
    QCOMPARE(read(blueprintFile), original);
+ }
+ void v2GenerationCompilesReviewsBuildsAndExports() {
+   QTemporaryDir project, workspace, buildRoot;
+   QVERIFY(project.isValid() && workspace.isValid() && buildRoot.isValid());
+   const QString projectDir = v2GenerationProject(project);
+   const QByteArray original = read(project.filePath(QStringLiteral("blueprint.json")));
+   MainWindow w([&](const AiProviderSettings &, QObject *parent) { return new V2CandidateClient(parent); });
+   configure(w);
+   w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
+   QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+   QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
+   w.openV2Project(projectDir, v2GenerationFixture(QStringLiteral("trust.json")));
+   QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+   QVERIFY(loaded.constFirst().at(0).toBool());
+   QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+   QVERIFY2(compiled.constFirst().at(0).toBool(), qPrintable(w.v2CompileError()));
+   QVERIFY(w.isV2GenerationAvailable());
+   QCOMPARE(read(project.filePath(QStringLiteral("blueprint.json"))), original);
+   QCOMPARE(read(project.filePath(QStringLiteral("layout.json"))), QByteArray());
+
+   const auto generateNode = [&](int sourceIndex, const QString &expectedPath, bool accept = true) {
+     v2SelectSourceIndex(w, sourceIndex);
+     auto *action = w.findChild<QAction *>(QStringLiteral("generateSelectedNodeAction"));
+     QVERIFY2(action->isEnabled(), qPrintable(w.findChild<QLabel *>(QStringLiteral("generationStatus"))->text()));
+     action->trigger();
+     QVERIFY(v2WaitFor([&] { return w.findChild<CandidateReviewDialog *>() != nullptr; }, 30000));
+     const QString generated = workspace.filePath(QStringLiteral("generated-project/") + expectedPath);
+     QVERIFY(!QFileInfo::exists(generated));
+     if (accept) {
+       QVERIFY(v2AcceptAllCandidates(w));
+     } else {
+       auto *dialog = w.findChild<CandidateReviewDialog *>();
+       dialog->findChild<QListWidget *>(QStringLiteral("candidateFiles"))->setCurrentRow(0);
+       auto *reject = dialog->findChild<QPushButton *>(QStringLiteral("rejectCandidateButton"));
+       QVERIFY(reject && reject->isEnabled());
+       reject->click();
+       dialog->close();
+     }
+     QVERIFY(v2WaitFor([&] { return w.findChild<CandidateReviewDialog *>() == nullptr; }));
+     QCOMPARE(QFileInfo::exists(generated), accept);
+   };
+   generateNode(1, QStringLiteral("src/modules/compute/implementation/compute.cpp"), false);
+   generateNode(1, QStringLiteral("src/modules/compute/implementation/compute.cpp"));
+   generateNode(2, QStringLiteral("src/modules/result/implementation/result.cpp"));
+   const QByteArray controller = read(workspace.filePath(QStringLiteral("generated-project/src/runtime/workflow_controller.cpp")));
+   QVERIFY(controller.contains("createModule_b04a12f6483ea24a"));
+   QVERIFY(controller.contains("createModule_f6a214f7a5fcda0c"));
+   QCOMPARE(read(project.filePath(QStringLiteral("blueprint.json"))), original);
+
+   const QString snapshot = workspace.filePath(QStringLiteral("generated-project/src/contracts/source-blueprint.json"));
+   const QByteArray snapshotBytes = read(snapshot);
+   QVERIFY(!snapshotBytes.isEmpty());
+   write(snapshot, snapshotBytes + "\n");
+   const QString rejectedBuild = buildRoot.filePath(QStringLiteral("stale-build"));
+   const QString rejectedExport = buildRoot.filePath(QStringLiteral("stale-export"));
+   QVERIFY(QDir().mkpath(rejectedExport));
+   w.findChild<QLineEdit *>(QStringLiteral("buildDirectoryEdit"))->setText(rejectedBuild);
+   w.findChild<QLineEdit *>(QStringLiteral("exportTargetEdit"))->setText(rejectedExport);
+   auto *buildLog = w.findChild<QPlainTextEdit *>(QStringLiteral("buildLog"));
+   w.findChild<QAction *>(QStringLiteral("toolbarBuildAction"))->trigger();
+   QVERIFY(buildLog->toPlainText().contains(QStringLiteral("Build request rejected: Generated workspace")));
+   QVERIFY(!w.findChild<BuildService *>()->isRunning());
+   QVERIFY(!QFileInfo::exists(rejectedBuild));
+   w.findChild<QAction *>(QStringLiteral("toolbarExportAction"))->trigger();
+   QVERIFY(buildLog->toPlainText().contains(QStringLiteral("Export failed: Generated workspace")));
+   QVERIFY(QDir(rejectedExport).isEmpty());
+   QCOMPARE(read(snapshot), snapshotBytes + "\n");
+   write(snapshot, snapshotBytes);
+
+   QString buildError;
+   if (!v2BuildAndExport(w, buildRoot, &buildError)) {
+     if (buildError.contains(QStringLiteral("unavailable"))) QSKIP(qPrintable(buildError));
+     QFAIL(qPrintable(buildError));
+   }
+ }
+ void v2SourceChangeAndForgedCompileReplyInvalidateGeneration() {
+   {
+     QTemporaryDir project;
+     QVERIFY(project.isValid());
+     const QString projectDir = v2GenerationProject(project);
+     MainWindow w; configure(w);
+     QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+     QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
+     w.openV2Project(projectDir, v2GenerationFixture(QStringLiteral("trust.json")));
+     QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+     QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+     QVERIFY(compiled.constFirst().at(0).toBool());
+     QVERIFY(w.isV2GenerationAvailable());
+     write(project.filePath(QStringLiteral("blueprint.json")), read(project.filePath(QStringLiteral("blueprint.json"))) + "\n");
+     QSignalSpy recompiled(&w, &MainWindow::v2CompileFinished);
+     w.recompileV2Project();
+     QTRY_COMPARE_WITH_TIMEOUT(recompiled.size(), 1, 30000);
+     QVERIFY(!recompiled.constFirst().at(0).toBool());
+     QVERIFY(!w.isV2GenerationAvailable());
+     QVERIFY2(w.v2CompileError().contains(QStringLiteral("changed")), qPrintable(w.v2CompileError()));
+     QVERIFY(!w.findChild<CandidateReviewDialog *>());
+   }
+   {
+     QTemporaryDir project, runtime;
+     QVERIFY(project.isValid() && runtime.isValid());
+     const QString projectDir = v2GenerationProject(project);
+     const QByteArray original = read(project.filePath(QStringLiteral("blueprint.json")));
+     const auto protocol = QUrl::fromLocalFile(
+         QFileInfo(QStringLiteral(V2_READER_ENTRY)).dir().filePath(QStringLiteral("blueprint-document-protocol.js")))
+                               .toString();
+     write(runtime.filePath(QStringLiteral("forged.cjs")),
+           ("let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',async()=>{const r=JSON.parse(s);"
+            "if(r.operation!=='compile'){const api=await import('" + protocol + "');"
+            "process.stdout.write(JSON.stringify(await api.handleBlueprintDocumentRequest(r)));return;}"
+            "process.stdout.write(JSON.stringify({protocolVersion:2,requestId:r.requestId,operation:'compile',canGenerate:true,"
+            "result:{status:'compiled',documentSha256:r.expectedSha256,coreIrSha256:'a'.repeat(64),unitIrSha256:'b'.repeat(64),"
+            "projectId:'forged',projectName:'forged',targetIR:{}}}));});").toUtf8());
+     MainWindow w;
+     w.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), runtime.filePath(QStringLiteral("forged.cjs")));
+     QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+     QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
+     w.openV2Project(projectDir, v2GenerationFixture(QStringLiteral("trust.json")));
+     QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+     QVERIFY(loaded.constFirst().at(0).toBool());
+     QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+     QVERIFY(!compiled.constFirst().at(0).toBool());
+     QVERIFY(!w.isV2GenerationAvailable());
+     QVERIFY(!w.v2CompileError().isEmpty());
+     QVERIFY(!w.findChild<CandidateReviewDialog *>());
+     QCOMPARE(read(project.filePath(QStringLiteral("blueprint.json"))), original);
+   }
+ }
+ void v2UnsupportedGraphAndCancelledGenerationStayClosed() {
+   {
+     QTemporaryDir project, trust;
+     QVERIFY(project.isValid() && trust.isValid());
+     QJsonObject document = QJsonDocument::fromJson(read(v2GenerationFixture(QStringLiteral("blueprint.json")))).object();
+     QJsonArray nodes = document.value(QStringLiteral("nodes")).toArray();
+     QJsonObject clone = nodes.at(1).toObject();
+     clone.insert(QStringLiteral("id"), QStringLiteral("compute2"));
+     nodes.append(clone);
+     document.insert(QStringLiteral("nodes"), nodes);
+     QJsonArray edges = document.value(QStringLiteral("edges")).toArray();
+     edges.append(QJsonObject{{"id", "branch"}, {"kind", "control"},
+                              {"source", QJsonObject{{"nodeId", "start"}, {"portId", "flow-out"}}},
+                              {"target", QJsonObject{{"nodeId", "compute2"}, {"portId", "flow-in"}}}});
+     document.insert(QStringLiteral("edges"), edges);
+     write(project.filePath(QStringLiteral("blueprint.json")), QJsonDocument(document).toJson());
+     MainWindow w; configure(w);
+     QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+     QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
+     w.openV2Project(project.path(), v2GenerationFixture(QStringLiteral("trust.json")));
+     QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+     QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+     QVERIFY(!compiled.constFirst().at(0).toBool());
+     QVERIFY(w.v2CompileError().contains(QStringLiteral("QT_CONTROL_FLOW_NOT_LINEAR")));
+     QVERIFY(!w.isV2GenerationAvailable());
+   }
+   {
+     QTemporaryDir project, workspace;
+     QVERIFY(project.isValid() && workspace.isValid());
+     const QString projectDir = v2GenerationProject(project);
+     V2DeferredClient *client = nullptr;
+     MainWindow w([&](const AiProviderSettings &, QObject *parent) {
+       client = new V2DeferredClient(parent);
+       return client;
+     });
+     configure(w);
+     w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
+     QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+     QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
+     w.openV2Project(projectDir, v2GenerationFixture(QStringLiteral("trust.json")));
+     QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+     QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+     QVERIFY(compiled.constFirst().at(0).toBool());
+     v2SelectSourceIndex(w, 1);
+     auto *generate = w.findChild<QAction *>(QStringLiteral("generateSelectedNodeAction"));
+     QVERIFY(generate->isEnabled());
+     generate->trigger();
+     QVERIFY(client);
+     QVERIFY(QFileInfo::exists(workspace.filePath(QStringLiteral("generated-project/src/runtime/workflow_controller.cpp"))));
+     auto *cancel = w.findChild<QAction *>(QStringLiteral("cancelGenerationAction"));
+     QVERIFY(cancel->isEnabled());
+     cancel->trigger();
+     QTest::qWait(300);
+     QVERIFY(!w.findChild<CandidateReviewDialog *>());
+     QVERIFY(!QFileInfo::exists(workspace.filePath(QStringLiteral("candidates"))));
+   }
+ }
+ void v2LateGenerationReplyCannotCrossProjectSwitch() {
+   QTemporaryDir firstProject, secondProject, workspace;
+   QVERIFY(firstProject.isValid() && secondProject.isValid() && workspace.isValid());
+   const QString firstDir = v2GenerationProject(firstProject);
+   const QString secondDir = v2GenerationProject(secondProject);
+   V2DeferredClient *client = nullptr;
+   MainWindow w([&](const AiProviderSettings &, QObject *parent) {
+     client = new V2DeferredClient(parent);
+     return client;
+   });
+   configure(w);
+   w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
+   QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+   QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
+   w.openV2Project(firstDir, v2GenerationFixture(QStringLiteral("trust.json")));
+   QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+   QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+   QVERIFY(compiled.constFirst().at(0).toBool());
+   v2SelectSourceIndex(w, 1);
+   QVERIFY(w.findChild<QAction *>(QStringLiteral("generateSelectedNodeAction"))->isEnabled());
+   w.findChild<QAction *>(QStringLiteral("generateSelectedNodeAction"))->trigger();
+   QVERIFY(client);
+   QPointer<V2DeferredClient> retained = client;
+   w.openV2Project(secondDir, v2GenerationFixture(QStringLiteral("trust.json")));
+   QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 2, 30000);
+   QVERIFY(loaded.constLast().at(0).toBool());
+   QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 2, 30000);
+   QVERIFY(compiled.constLast().at(0).toBool());
+   QCOMPARE(w.projectDirectory(), secondDir);
+   if (retained) retained->replyWithFixture();
+   QTest::qWait(300);
+   QVERIFY(!w.findChild<CandidateReviewDialog *>());
+   QVERIFY(!QFileInfo::exists(workspace.filePath(QStringLiteral("candidates"))));
+   QVERIFY(w.isV2GenerationAvailable());
  }
 };
 QTEST_MAIN(BlueprintV2GuiTest)

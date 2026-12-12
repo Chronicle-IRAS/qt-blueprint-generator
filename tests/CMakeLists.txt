@@ -641,12 +641,32 @@ target_include_directories(tst_blueprint_v2_gui PRIVATE "${CMAKE_CURRENT_BINARY_
 target_link_libraries(tst_blueprint_v2_gui PRIVATE BlueprintEditorCore Qt6::Test)
 target_compile_definitions(tst_blueprint_v2_gui PRIVATE
     V2_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/plugin-descriptors"
+    V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
     V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
-    V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
+    V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}"
+    RUNTIME_CMAKE_COMMAND="${CMAKE_COMMAND}"
+    RUNTIME_CMAKE_GENERATOR="${CMAKE_GENERATOR}"
+    RUNTIME_MAKE_PROGRAM="${CMAKE_MAKE_PROGRAM}"
+    RUNTIME_CXX_COMPILER="${CMAKE_CXX_COMPILER}"
+    RUNTIME_QT_CMAKE_DIR="${Qt6_DIR}")
 if(TARGET blueprint_v2_reader)
     add_dependencies(tst_blueprint_v2_gui blueprint_v2_reader)
 endif()
 add_test(NAME blueprint_v2_gui COMMAND tst_blueprint_v2_gui
     -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_v2_gui-qt.txt,txt")
-set_tests_properties(blueprint_v2_gui PROPERTIES TIMEOUT 360 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
+set_tests_properties(blueprint_v2_gui PROPERTIES TIMEOUT 600 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+qt_add_executable(tst_blueprint_v2_runtime tst_blueprint_v2_runtime.cpp)
+target_link_libraries(tst_blueprint_v2_runtime PRIVATE BlueprintEditorCore Qt6::Test)
+target_compile_definitions(tst_blueprint_v2_runtime PRIVATE
+    V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
+    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
+if(TARGET blueprint_v2_reader)
+    add_dependencies(tst_blueprint_v2_runtime blueprint_v2_reader)
+endif()
+add_test(NAME blueprint_v2_runtime COMMAND tst_blueprint_v2_runtime
+    -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_v2_runtime-qt.txt,txt")
+set_tests_properties(blueprint_v2_runtime PROPERTIES TIMEOUT 120
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")

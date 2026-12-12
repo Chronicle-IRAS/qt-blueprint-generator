@@ -22,14 +22,26 @@ bool endpointShape(const QJsonValue &value, bool channel) {
     const auto endpoint = value.toObject();
     return stringFields(endpoint, {"nodeId", "portId"}) && (!channel || endpoint["unitId"].isString());
 }
+bool isSha256Hex(const QJsonValue &value) {
+    if (!value.isString()) return false;
+    const QString hash = value.toString();
+    if (hash.size() != 64) return false;
+    for (const auto c : hash) if (!QStringLiteral("0123456789abcdef").contains(c)) return false;
+    return true;
+}
+bool validDiagnosticsArray(const QJsonValue &value) {
+    if (!value.isArray()) return false;
+    for (const auto &entry : value.toArray()) {
+        if (!entry.isObject()) return false;
+        const auto diagnostic = entry.toObject();
+        if (!stringFields(diagnostic, {"code", "severity", "message", "path"}) || diagnostic["severity"] != "error")
+            return false;
+    }
+    return true;
+}
 bool validReply(const QJsonObject &reply, const QString &id) {
     if (reply["protocolVersion"] != 1 || reply["requestId"] != id || reply["canGenerate"] != false ||
-        !reply["diagnostics"].isArray()) return false;
-    for (const auto &value : reply["diagnostics"].toArray()) {
-        if (!value.isObject()) return false;
-        auto diagnostic = value.toObject();
-        if (!stringFields(diagnostic, {"code", "severity", "message", "path"}) || diagnostic["severity"] != "error") return false;
-    }
+        !validDiagnosticsArray(reply["diagnostics"])) return false;
     const auto status = reply["status"].toString();
     if (status == "error" || status == "rejected") return true;
     if (status != "read" || !reply["semanticValid"].isBool() || !reply["document"].isObject() || !reply["nodes"].isArray()) return false;
@@ -63,9 +75,30 @@ bool validReply(const QJsonObject &reply, const QString &id) {
 }
 bool validDocumentReply(const QJsonObject &reply, const QString &id, const QString &operation) {
     if (reply["protocolVersion"] != 2 || reply["requestId"] != id || reply["operation"] != operation ||
-        reply["canGenerate"] != false || !reply["result"].isObject()) return false;
+        !reply["result"].isObject()) return false;
     const auto result = reply["result"].toObject();
     const auto status = result["status"].toString();
+    if (operation == "compile") {
+        if (!reply["canGenerate"].isBool()) return false;
+        if (status == "compiled") {
+            if (reply["canGenerate"] != true) return false;
+            if (result.contains("canGenerate") && result["canGenerate"] != true) return false;
+            return isSha256Hex(result["documentSha256"]) && isSha256Hex(result["coreIrSha256"])
+                && isSha256Hex(result["unitIrSha256"]) && stringFields(result, {"projectId", "projectName"})
+                && result["targetIR"].isObject();
+        }
+        if (status == "failed") {
+            if (reply["canGenerate"] != false) return false;
+            if (result.contains("canGenerate") && result["canGenerate"] != false) return false;
+            if (!stringFields(result, {"code", "message"})) return false;
+            if (result.contains("writeState") && result["writeState"] != "not-written") return false;
+            if (result.contains("diagnostics") && !validDiagnosticsArray(result["diagnostics"])) return false;
+            return true;
+        }
+        return false;
+    }
+    if (operation != "load" && operation != "preview" && operation != "save") return false;
+    if (reply["canGenerate"] != false) return false;
     const bool success = status != "failed";
     if (result["canGenerate"] != false) return false;
     if (!success) {
@@ -73,9 +106,7 @@ bool validDocumentReply(const QJsonObject &reply, const QString &id, const QStri
         if (operation == "save" && result["writeState"] != "not-written" && result["writeState"] != "committed-unverified") return false;
     } else if (status != (operation == "load" ? "loaded" : operation == "preview" ? "prepared" : "saved")) return false;
     if (status == "loaded" || status == "saved") {
-        const QString hash = result["sha256"].toString();
-        if (hash.size() != 64) return false;
-        for (const auto c : hash) if (!QStringLiteral("0123456789abcdef").contains(c)) return false;
+        if (!isSha256Hex(result["sha256"])) return false;
         if (status == "saved" && result["writeState"] != "verified") return false;
         if (status == "loaded" && reply["writable"] != true) return false;
     }
@@ -124,6 +155,7 @@ void BlueprintV2Reader::cancel() {
 }
 void BlueprintV2Reader::stopProcess() {
     m_requestId.clear();
+    m_operation.clear();
     if (!m_process) return;
     auto *process = m_process.data(); m_process = nullptr;
     disconnect(process, nullptr, this, nullptr);
@@ -146,6 +178,7 @@ void BlueprintV2Reader::fail(const QString &error) {
             if (m_process != process) return;
             m_process = nullptr;
             m_requestId.clear();
+            m_operation.clear();
             m_failing = false;
             process->deleteLater();
             emit finished({}, tr("Save outcome unknown. Inspect the file and explicitly reload before saving again.") + "\n" + error, outcome);
@@ -162,6 +195,9 @@ void BlueprintV2Reader::read(const QString &sourceText, const QJsonObject &regis
 void BlueprintV2Reader::load(const QString &directory,const QJsonObject &registry) { dispatch({{"protocolVersion",2},{"operation","load"},{"directory",directory},{"registry",registry}}); }
 void BlueprintV2Reader::preview(const QString &source,const QJsonArray &edits,const QJsonObject &registry) { dispatch({{"protocolVersion",2},{"operation","preview"},{"sourceText",source},{"edits",edits},{"registry",registry}}); }
 void BlueprintV2Reader::save(const QString &directory,const QString &source,const QString &sha,const QJsonArray &edits,const QJsonObject &registry) { dispatch({{"protocolVersion",2},{"operation","save"},{"directory",directory},{"sourceText",source},{"expectedSha256",sha},{"edits",edits},{"registry",registry}}); }
+void BlueprintV2Reader::compile(const QString &sourceText, const QString &expectedSha256, const QJsonObject &registry) {
+    dispatch({{"protocolVersion",2},{"operation","compile"},{"sourceText",sourceText},{"expectedSha256",expectedSha256},{"registry",registry}});
+}
 void BlueprintV2Reader::dispatch(QJsonObject request) {
     if (isSaving()) return;
     cancel(); m_output.clear(); m_stderrBytes = 0; m_dispatched=false;m_failing=false;
@@ -218,6 +254,7 @@ void BlueprintV2Reader::dispatch(QJsonObject request) {
         }
         m_process = nullptr;
         m_requestId.clear();
+        m_operation.clear();
         process->deleteLater();
         emit finished(json.object(), {}, BlueprintV2TransportOutcome::Reply);
     });

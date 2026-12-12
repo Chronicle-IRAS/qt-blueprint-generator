@@ -420,6 +420,17 @@ ctest --test-dir $buildRoot -C Debug -R '^runtime_(assembly|end_to_end)$' --outp
 
 Phase 1 完整 CTest 32/32 通过，独立规格与代码质量复审无阻塞项，验证明细见[实现进度](implementation-progress.md)。本阶段未对 v2 factory 发起真实付费 DeepSeek 验证；原 MVP 一个简单 Logic Module 的真实生成、接受、构建和导出实测属于 legacy v1，第 6 节登录示例和下面的人工集成工具也继续使用 v1，不能据此认定新运行时已通过真实模型验收。
 
+#### 8.2.5 Blueprint v2 生成
+
+通过「打开 Blueprint v2」选择已保存的工程和独立可信的声明包。受支持的图是单 Unit 的 Start → LogicModule* → 可选末端 UiPage → End。每个数据输入由控制流直接前驱的同名、同类型输出通过显式数据边绑定。编译失败时，界面显示诊断。
+
+1. 在 Build / Export 面板中选择独立的生成工作区、构建目录和空导出目录。路径应与蓝图工程目录分开。
+2. 配置 AI Provider，选中一个 LogicModule 或 UiPage，再点击 Generate。需要生成多个模块时分别处理。
+3. 在 Candidate Review 检查每个文件，再点击 Accept 或 Reject。生成期间修改蓝图语义或切换工程会使候选上下文失效。语义编辑保存后，编辑器会重新编译新基线。
+4. 接受所需模块后点击 Build，再点击 Export。构建与导出要求工作区与当前编译结果匹配。蓝图语义变更导致工作区不匹配时，请选择新工作区重新生成。导出目录内含可独立配置和构建的 CMake 工程。
+
+生成和导出读取蓝图原文用于验证，正式文件写入发生在生成工作区与导出目录。画布布局可以独立调整和保存。
+
 ### 8.3 构建和运行人工集成工具
 
 `manual_ai_integration` 是真实请求的人工验收路径，默认 `BUILD_MANUAL_AI_INTEGRATION=OFF`，因此普通配置和构建不会创建它。准备一个独立的 ASCII 构建目录，并显式开启：

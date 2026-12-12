@@ -63,6 +63,8 @@
     <message><source>AI provider rate limit reached. Try again later.</source><translation>AI 服务已达到速率限制，请稍后重试。</translation></message>
     <message><source>AI returned an invalid or unsafe generation response.</source><translation>AI 返回的生成结果无效，或未通过安全校验。</translation></message>
     <message><source>AI provider is unavailable. Try again later.</source><translation>AI 服务暂时不可用，请稍后重试。</translation></message>
+    <message><source>The generation context changed.</source><translation>生成上下文已改变。</translation></message>
+    <message><source>The generation context changed: %1</source><translation>生成上下文已改变：%1</translation></message>
 </context>
 <context>
     <name>AiSettingsDialog</name>
@@ -650,6 +652,9 @@ Bound workspace: %3</source><translation>已应用的节点：%1（%2）
     <message><source>Blueprint v2 — Read-only</source><translation>蓝图 v2 — 只读</translation></message>
     <message><source>Edit v2 values…</source><translation>编辑 v2 值…</translation></message>
     <message><source>Blueprint v2 — Restricted editing · Generation, build and export unavailable</source><translation>蓝图 v2 — 受限编辑 · 不支持生成、构建与导出</translation></message>
+    <message><source>Blueprint v2 — Restricted editing · Qt runtime generation, build and export available</source><translation>蓝图 v2 — 受限编辑 · 支持 Qt 运行时生成、构建与导出</translation></message>
+    <message><source>Blueprint v2 — Read-only · Qt runtime generation available</source><translation>蓝图 v2 — 只读 · 支持 Qt 运行时生成</translation></message>
+    <message><source>Blueprint v2 — Read-only · Saving unavailable · Qt runtime generation, build and export available</source><translation>蓝图 v2 — 只读 · 不支持保存 · 支持 Qt 运行时生成、构建与导出</translation></message>
     <message><source>Fit View</source><translation>适应视图</translation></message>
     <message><source>Reset View</source><translation>重置视图</translation></message>
     <message><source>Select All</source><translation>全选</translation></message>
@@ -725,6 +730,37 @@ Select a single node to inspect its full properties and port snapshot.</source><
     <message><source>Trusted declaration bundle (optional)</source><translation>可信声明文件（可选）</translation></message>
     <message><source>Trusted declaration bundle</source><translation>可信声明文件</translation></message>
     <message><source>Default: no plugins. The optional bundle is independent trusted metadata; it does not install or execute plugins.</source><translation>默认不加载插件。可选文件提供独立的可信声明元数据，不会安装或执行插件。</translation></message>
+    <message><source>%1 must be an absolute directory path.</source><translation>%1 必须是绝对目录路径。</translation></message>
+    <message><source>%1 must not contain links or reparse points: %2</source><translation>%1 不能包含符号链接或重解析点：%2</translation></message>
+    <message><source>%1 must be a directory.</source><translation>%1 必须是目录。</translation></message>
+    <message><source>A %1 ancestor is not a directory: %2</source><translation>%1 的上级路径不是目录：%2</translation></message>
+    <message><source>%1 path case alias is forbidden: %2</source><translation>禁止使用 %1 的大小写别名路径：%2</translation></message>
+    <message><source>%1 must be an existing directory.</source><translation>%1 必须是已存在的目录。</translation></message>
+    <message><source>%1 must be disjoint from the Blueprint v2 project directory.</source><translation>%1 必须与蓝图 v2 工程目录完全分离（不能重合或嵌套）。</translation></message>
+    <message><source>Generated workspace does not match this Blueprint v2. Generate in a matching workspace first.</source><translation>生成工作区与当前蓝图 v2 不匹配。请先在匹配的工作区生成。</translation></message>
+    <message><source>Blueprint v2 baseline is unavailable; explicitly reload before generating.</source><translation>蓝图 v2 基线不可用；请先显式重新加载，再生成代码。</translation></message>
+    <message><source>Blueprint v2 changed on disk or is unavailable. Explicitly reload before generating.</source><translation>磁盘上的蓝图 v2 已改变或不可用。请先显式重新加载，再生成代码。</translation></message>
+    <message><source>Cannot read Blueprint v2 from disk. Explicitly reload before generating.</source><translation>无法从磁盘读取蓝图 v2。请先显式重新加载，再生成代码。</translation></message>
+    <message><source>Blueprint v2 changed on disk or has invalid encoding. Explicitly reload before generating.</source><translation>磁盘上的蓝图 v2 已改变或编码无效。请先显式重新加载，再生成代码。</translation></message>
+    <message><source>Blueprint v2 changed on disk since it was loaded. Explicitly reload before generating.</source><translation>自加载以来磁盘上的蓝图 v2 已改变。请先显式重新加载，再生成代码。</translation></message>
+    <message><source>Blueprint v2 generation context became stale before review.</source><translation>进入审核前，蓝图 v2 生成上下文已过期。</translation></message>
+    <message><source>Generated workspace</source><translation>生成工作区</translation></message>
+    <message><source>Export directory</source><translation>导出目录</translation></message>
+    <message><source>Compile response did not match the expected Blueprint v2 snapshot.</source><translation>编译回复与预期的蓝图 v2 快照不匹配。</translation></message>
+    <message><source>Saved Blueprint v2 hash does not match source text.</source><translation>已保存的蓝图 v2 哈希值与源文本不匹配。</translation></message>
+    <message><source>Loaded Blueprint v2 hash does not match source text.</source><translation>已加载的蓝图 v2 哈希值与源文本不匹配。</translation></message>
+    <message><source>The Blueprint v2 context changed. Acceptance is disabled.</source><translation>蓝图 v2 上下文已改变，已禁止接受候选文件。</translation></message>
+    <message><source>Save outcome unknown. Inspect the file and explicitly reload before generating.</source><translation>保存结果未知。请检查磁盘文件，并显式重新加载后再生成。</translation></message>
+    <message><source>Save Blueprint v2 semantic changes before generating.</source><translation>请先保存蓝图 v2 的语义修改，再生成代码。</translation></message>
+    <message><source>Blueprint v2 cannot generate until compilation succeeds.</source><translation>蓝图 v2 在编译成功前无法生成代码。</translation></message>
+    <message><source>Blueprint v2 cannot generate: %1</source><translation>蓝图 v2 无法生成代码：%1</translation></message>
+    <message><source>Blueprint v2: Reload required before generating</source><translation>蓝图 v2：生成前需重新加载</translation></message>
+    <message><source>Blueprint v2: Save changes before generating</source><translation>蓝图 v2：生成前请先保存修改</translation></message>
+    <message><source>Blueprint v2: Checking generation capability…</source><translation>蓝图 v2：正在检查生成能力…</translation></message>
+    <message><source>Blueprint v2: Generation unavailable</source><translation>蓝图 v2：不可生成</translation></message>
+    <message><source>Blueprint v2: Generation unavailable (%1)</source><translation>蓝图 v2：不可生成（%1）</translation></message>
+    <message><source>Blueprint v2 ready — select a LogicModule or UiPage node</source><translation>蓝图 v2 已就绪 — 请选择一个逻辑模块或界面页面节点</translation></message>
+    <message><source>The Blueprint v2 window is no longer available.</source><translation>蓝图 v2 窗口已不可用。</translation></message>
 </context>
 <context>
     <name>BlueprintV2EditDialog</name>
