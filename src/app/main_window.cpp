@@ -369,6 +369,27 @@ bool verifyV2GeneratedWorkspace(const QString &workspace, BlueprintDocument docu
     return true;
 }
 
+QString sortedBlueprintSha256(BlueprintDocument document)
+{
+    std::sort(document.nodes.begin(), document.nodes.end(),
+              [](const BlueprintNode &a, const BlueprintNode &b) { return a.id < b.id; });
+    std::sort(document.edges.begin(), document.edges.end(),
+              [](const BlueprintEdge &a, const BlueprintEdge &b) { return a.id < b.id; });
+    return WorkspaceIo::sha256(BlueprintSerializer::toJson(document));
+}
+
+QString schema1ReviewSourceIdentity(const BlueprintDocument &document)
+{
+    return QStringLiteral("schema1:") + sortedBlueprintSha256(document);
+}
+
+QString v2ReviewSourceIdentity(const QString &sourceSha256, const QString &documentSha256,
+                               const QString &coreIrSha256, const QString &unitIrSha256)
+{
+    return QStringLiteral("v2:%1:%2:%3:%4")
+        .arg(sourceSha256, documentSha256, coreIrSha256, unitIrSha256);
+}
+
 bool verifyV2DiskBlueprintUnchanged(const QString &directory,
                                     const QString &expectedSourceText,
                                     const QString &expectedSha256,
@@ -837,10 +858,13 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_generateLegacyAction->setObjectName(QStringLiteral("generateLegacyModuleAction"));
     m_cancelGenerationAction = m_aiMenu->addAction(tr("Cancel generation"));
     m_cancelGenerationAction->setObjectName(QStringLiteral("cancelGenerationAction"));
+    m_resumeReviewAction = m_aiMenu->addAction(tr("Resume review"));
+    m_resumeReviewAction->setObjectName(QStringLiteral("resumeReviewAction"));
     m_blueprintToolbar->addSeparator();
     m_blueprintToolbar->addAction(m_generateAction);
     m_blueprintToolbar->widgetForAction(m_generateAction)->setProperty("role", "primary");
     m_blueprintToolbar->addAction(m_cancelGenerationAction);
+    m_blueprintToolbar->addAction(m_resumeReviewAction);
     m_generationStatus = new QLabel(this);
     m_generationStatus->setObjectName(QStringLiteral("generationStatus"));
     m_generationStatus->setTextFormat(Qt::PlainText);
@@ -1020,10 +1044,26 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
             [this] { startGeneration(ProjectScaffolder::Mode::ModulesOnly); });
     connect(m_cancelGenerationAction, &QAction::triggered,
             this, &MainWindow::cancelGeneration);
+    connect(m_resumeReviewAction, &QAction::triggered,
+            this, &MainWindow::resumeReview);
     connect(m_generationController, &GenerationController::stateChanged,
-            this, [this] {
-        if (m_v2Mode && m_generationController->state() != GenerationController::State::Generating
-            && m_generationController->state() != GenerationController::State::Success) {
+            this, [this](GenerationController::State state) {
+        if (m_reviewRegenerating) {
+            if (state == GenerationController::State::Failed) {
+                m_reviewRegenerating = false;
+                if (m_reviewDialog) {
+                    m_reviewDialog->handleRegenerationFailed(m_generationController->errorMessage());
+                }
+            } else if (state == GenerationController::State::Cancelled) {
+                m_reviewRegenerating = false;
+                if (m_reviewDialog) {
+                    m_reviewDialog->handleRegenerationCancelled();
+                }
+            } else if (state == GenerationController::State::Idle) {
+                m_reviewRegenerating = false;
+            }
+        } else if (m_v2Mode && state != GenerationController::State::Generating
+                   && state != GenerationController::State::Success) {
             m_v2ActiveGeneration.reset();
             updateV2BlueprintWatcher();
         }
@@ -1048,44 +1088,69 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
                 invalidateV2GenerationContext(invalidReason, /*clearCompiledPlan=*/true, /*showFeedback=*/true);
                 return;
             }
-            m_v2ReviewContext = session;
-            QPointer<MainWindow> owner(this);
-            auto reviewGuard = [owner, session](QString *error) -> bool {
-                if (!owner) {
-                    if (error) *error = MainWindow::tr("The Blueprint v2 window is no longer available.");
-                    return false;
+            QString reviewError;
+            auto reviewSession = ReviewStore::openInitial(
+                batch.workspace, batch.generationId, batch.result,
+                v2ReviewSourceIdentity(session.sourceSha256, session.documentSha256,
+                                       session.coreIrSha256, session.unitIrSha256),
+                &reviewError);
+            if (!reviewSession) {
+                const QString message = tr("Cannot open review session: %1").arg(reviewError);
+                m_v2LastGenerationError = message;
+                statusBar()->showMessage(message);
+                if (m_v2View) {
+                    m_v2View->setOperationStatus(message);
                 }
-                return owner->verifyV2SessionContext(session, error, /*invalidateOnFailure=*/true);
-            };
-            auto *dialog = new CandidateReviewDialog(m_generationSnapshot, batch.workspace,
-                                                     batch.generationId, batch.result, this, batch.mode,
-                                                     std::move(reviewGuard));
-            m_reviewDialog = dialog;
-            dialog->setAttribute(Qt::WA_DeleteOnClose);
-            dialog->setWindowModality(Qt::ApplicationModal);
-            connect(dialog, &QObject::destroyed, this, [this, dialog] {
-                if (m_reviewDialog == dialog) {
-                    m_reviewDialog = nullptr;
-                    m_v2ReviewContext.reset();
-                    updateV2BlueprintWatcher();
-                }
+                updateV2BlueprintWatcher();
                 updateGenerationUi();
-            });
-            updateV2BlueprintWatcher();
-            dialog->show();
+                return;
+            }
+            openReviewDialog(m_generationSnapshot, batch.workspace, batch.mode,
+                             std::move(*reviewSession), session);
+            return;
+        }
+        QString reviewError;
+        auto reviewSession = ReviewStore::openInitial(
+            batch.workspace, batch.generationId, batch.result,
+            schema1ReviewSourceIdentity(m_generationSnapshot), &reviewError);
+        if (!reviewSession) {
+            const QString message = tr("Cannot open review session: %1").arg(reviewError);
+            statusBar()->showMessage(message);
+            updateGenerationUi();
+            m_generationStatus->setText(message);
+            return;
+        }
+        openReviewDialog(m_generationSnapshot, batch.workspace, batch.mode,
+                         std::move(*reviewSession), std::nullopt);
+    });
+    connect(m_generationController, &GenerationController::candidateRegenerated, this,
+            [this](const CandidateBatch &batch) {
+        const bool wasRegenerating = m_reviewRegenerating;
+        m_reviewRegenerating = false;
+        if (!wasRegenerating || !m_reviewDialog) {
             updateGenerationUi();
             return;
         }
-        auto *dialog = new CandidateReviewDialog(m_generationSnapshot, batch.workspace,
-                                                 batch.generationId, batch.result, this, batch.mode);
-        m_reviewDialog = dialog;
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setWindowModality(Qt::ApplicationModal);
-        connect(dialog, &QObject::destroyed, this, [this, dialog] {
-            if (m_reviewDialog == dialog) m_reviewDialog = nullptr;
-            updateGenerationUi();
-        });
-        dialog->show();
+        if (m_v2Mode) {
+            if (!m_v2ReviewContext || batch.mode != ProjectScaffolder::Mode::LinearRuntime) {
+                updateGenerationUi();
+                return;
+            }
+            QString invalidReason;
+            if (normalizedProjectDirectory(batch.workspace) != m_v2ReviewContext->workspace) {
+                invalidReason = tr("Blueprint v2 generation context became stale before review.");
+            } else {
+                verifyV2SessionContext(*m_v2ReviewContext, &invalidReason, /*invalidateOnFailure=*/false);
+            }
+            if (!invalidReason.isEmpty()) {
+                invalidateV2GenerationContext(invalidReason, /*clearCompiledPlan=*/true, /*showFeedback=*/true);
+                if (m_reviewDialog && m_reviewDialog->isRegenerating()) {
+                    m_reviewDialog->handleRegenerationFailed(invalidReason);
+                }
+                return;
+            }
+        }
+        m_reviewDialog->handleRegenerationSucceeded(batch);
         updateGenerationUi();
     });
     connect(m_workspacePathEdit, &QLineEdit::textChanged,
@@ -2028,6 +2093,7 @@ void MainWindow::resetProjectGenerationContext()
     ++m_projectEpoch;
     invalidateExternalCodeContext();
     cancelV2Compile();
+    m_reviewRegenerating = false;
     m_v2ActiveGeneration.reset();
     m_v2ReviewContext.reset();
     m_v2LastGenerationError.clear();
@@ -2206,6 +2272,7 @@ void MainWindow::retranslateUi()
     m_generateAction->setText(tr("Generate runtime module"));
     m_generateLegacyAction->setText(tr("Generate module only (legacy v1)"));
     m_cancelGenerationAction->setText(tr("Cancel generation"));
+    m_resumeReviewAction->setText(tr("Resume review"));
     if (m_v2Mode) {
         updateModePermissions();
     } else {
@@ -2321,10 +2388,15 @@ void MainWindow::invalidateV2GenerationContext(const QString &reason, bool clear
             m_v2CompileErrorCode.clear();
         }
     }
+    const bool wasRegenerating = m_reviewRegenerating;
+    m_reviewRegenerating = false;
     m_v2ActiveGeneration.reset();
     m_v2ReviewContext.reset();
     clearV2BlueprintWatcher();
     if (m_reviewDialog) {
+        if (wasRegenerating) {
+            m_reviewDialog->handleRegenerationCancelled();
+        }
         m_reviewDialog->invalidateContext();
     }
     if (m_generationController->state() == GenerationController::State::Generating
@@ -2343,7 +2415,7 @@ void MainWindow::invalidateV2GenerationContext(const QString &reason, bool clear
 
 void MainWindow::cancelGeneration()
 {
-    if (m_v2Mode) {
+    if (m_v2Mode && !m_reviewRegenerating) {
         m_v2ActiveGeneration.reset();
         updateV2BlueprintWatcher();
     }
@@ -2566,6 +2638,312 @@ void MainWindow::startGeneration(ProjectScaffolder::Mode mode)
     updateGenerationUi();
 }
 
+void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
+                                  const QString &workspace,
+                                  ProjectScaffolder::Mode mode,
+                                  ReviewSession session,
+                                  std::optional<V2GenerationSession> v2Session)
+{
+    const bool isV2 = v2Session.has_value();
+    QPointer<MainWindow> owner(this);
+
+    CandidateReviewDialog::ReviewIntegration integration;
+    integration.session = std::move(session);
+    integration.regenerate = [owner, snapshot, workspace, mode, isV2](
+                                 const ReviewSession &submitted, QString *error) -> bool {
+        if (!owner || !owner->m_reviewDialog) {
+            if (error) {
+                *error = MainWindow::tr("The review dialog is no longer available.");
+            }
+            return false;
+        }
+        if (owner->m_reviewRegenerating
+            || owner->m_generationController->state() == GenerationController::State::Generating) {
+            if (error) {
+                *error = MainWindow::tr("Another generation is already in progress.");
+            }
+            return false;
+        }
+
+        GenerationController::ContextGuard contextGuard;
+        if (isV2) {
+            if (!owner->m_v2Mode || !owner->m_v2ReviewContext.has_value()
+                || !owner->m_v2Operation.isEmpty() || owner->m_v2Dialog) {
+                if (error) {
+                    *error = MainWindow::tr("The Blueprint v2 context changed. Regeneration is disabled.");
+                }
+                owner->m_reviewDialog->invalidateContext();
+                return false;
+            }
+            const auto activeReview = *owner->m_v2ReviewContext;
+            if (!owner->verifyV2SessionContext(activeReview, error, /*invalidateOnFailure=*/true)) {
+                if (owner && owner->m_reviewDialog) {
+                    owner->m_reviewDialog->invalidateContext();
+                }
+                return false;
+            }
+            contextGuard = [owner, activeReview](QString *guardError) -> bool {
+                if (!owner) {
+                    if (guardError) {
+                        *guardError = MainWindow::tr("The Blueprint v2 window is no longer available.");
+                    }
+                    return false;
+                }
+                const bool ok = owner->verifyV2SessionContext(activeReview, guardError,
+                                                              /*invalidateOnFailure=*/true);
+                if (!ok && owner && owner->m_reviewDialog) {
+                    owner->m_reviewDialog->invalidateContext();
+                }
+                return ok;
+            };
+        } else {
+            const QString expectedIdentity = schema1ReviewSourceIdentity(snapshot);
+            const QString expectedWorkspace = normalizedProjectDirectory(workspace);
+            if (owner->m_v2Mode
+                || normalizedProjectDirectory(owner->m_workspacePathEdit->text().trimmed())
+                       != expectedWorkspace
+                || schema1ReviewSourceIdentity(owner->m_document) != expectedIdentity) {
+                if (error) {
+                    *error = MainWindow::tr("The blueprint or workspace changed. Regeneration is disabled.");
+                }
+                owner->m_reviewDialog->invalidateContext();
+                return false;
+            }
+            contextGuard = [owner, expectedWorkspace, expectedIdentity](QString *guardError) -> bool {
+                if (!owner || !owner->m_reviewDialog || owner->m_v2Mode
+                    || normalizedProjectDirectory(owner->m_workspacePathEdit->text().trimmed())
+                           != expectedWorkspace
+                    || schema1ReviewSourceIdentity(owner->m_document) != expectedIdentity) {
+                    if (guardError) {
+                        *guardError = MainWindow::tr("The blueprint or workspace changed. Regeneration is disabled.");
+                    }
+                    if (owner && owner->m_reviewDialog) {
+                        owner->m_reviewDialog->invalidateContext();
+                    }
+                    return false;
+                }
+                return true;
+            };
+        }
+
+        owner->m_reviewRegenerating = true;
+        QSettings settings;
+        const bool started = owner->m_generationController->regenerate(
+            snapshot, workspace, AiProviderSettings::load(settings), mode,
+            submitted, std::move(contextGuard));
+        if (!owner) {
+            return false;
+        }
+        if (!started) {
+            if (owner->m_reviewRegenerating) {
+                owner->m_reviewRegenerating = false;
+                if (error && error->isEmpty()) {
+                    const QString ctrlErr = owner->m_generationController->errorMessage();
+                    *error = ctrlErr.isEmpty()
+                        ? MainWindow::tr("Could not start regeneration.")
+                        : ctrlErr;
+                }
+            }
+            owner->updateGenerationUi();
+            return false;
+        }
+        owner->updateGenerationUi();
+        return true;
+    };
+    integration.cancelRegenerate = [owner]() {
+        if (owner && owner->m_reviewRegenerating) {
+            owner->cancelGeneration();
+        }
+    };
+
+    CandidateReviewDialog *dialog = nullptr;
+    if (v2Session) {
+        m_v2ReviewContext = *v2Session;
+        const auto activeV2 = *v2Session;
+        auto reviewGuard = [owner, activeV2](QString *error) -> bool {
+            if (!owner) {
+                if (error) {
+                    *error = MainWindow::tr("The Blueprint v2 window is no longer available.");
+                }
+                return false;
+            }
+            return owner->verifyV2SessionContext(activeV2, error, /*invalidateOnFailure=*/true);
+        };
+        dialog = new CandidateReviewDialog(snapshot, workspace, std::move(integration),
+                                           this, mode, std::move(reviewGuard));
+        updateV2BlueprintWatcher();
+    } else {
+        dialog = new CandidateReviewDialog(snapshot, workspace, std::move(integration),
+                                           this, mode);
+    }
+
+    m_reviewDialog = dialog;
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowModality(Qt::ApplicationModal);
+    connect(dialog, &QObject::destroyed, this, [this, dialog] {
+        if (m_reviewDialog == dialog) {
+            if (m_reviewRegenerating) {
+                m_reviewRegenerating = false;
+                m_generationController->cancel();
+            }
+            m_reviewDialog = nullptr;
+            if (m_v2ReviewContext) {
+                m_v2ReviewContext.reset();
+                updateV2BlueprintWatcher();
+            }
+        }
+        updateGenerationUi();
+    });
+    dialog->show();
+    updateGenerationUi();
+}
+
+void MainWindow::resumeReview()
+{
+    if (m_v2Mode) {
+        if (!m_v2Operation.isEmpty() || m_v2Dialog || m_reviewDialog
+            || m_generationController->state() == GenerationController::State::Generating) {
+            return;
+        }
+        const auto failV2 = [this](const QString &message) {
+            m_v2LastGenerationError = message;
+            statusBar()->showMessage(message);
+            if (m_v2View) {
+                m_v2View->setOperationStatus(message);
+            }
+            updateGenerationUi();
+        };
+        if (m_v2Uncertain) {
+            failV2(tr("Save outcome unknown. Inspect the file and explicitly reload before resuming review."));
+            return;
+        }
+        if (isV2SemanticModified()) {
+            failV2(tr("Save Blueprint v2 semantic changes before resuming review."));
+            return;
+        }
+        if (!canUseV2BuildExport()) {
+            const QString message = m_v2CompileError.isEmpty()
+                ? tr("Blueprint v2 cannot resume review until compilation succeeds.")
+                : tr("Blueprint v2 cannot resume review: %1").arg(m_v2CompileError);
+            failV2(message);
+            return;
+        }
+        const auto compiled = *m_v2CompileContext;
+        QString diskError;
+        if (!verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText,
+                                            compiled.sourceSha256, &diskError)) {
+            invalidateV2GenerationContext(diskError, /*clearCompiledPlan=*/true, /*showFeedback=*/true);
+            return;
+        }
+        const QString nodeId = selectedV2NodeId();
+        if (nodeId.isEmpty()) {
+            return;
+        }
+        const QString workspace = m_workspacePathEdit->text().trimmed();
+        QString pathError;
+        if (!validateV2OutputPath(workspace, /*mustExist=*/true, compiled.directory,
+                                  compiled.canonicalDirectory, tr("Generated workspace"), &pathError)) {
+            failV2(pathError);
+            return;
+        }
+        QString workspaceError;
+        if (!verifyV2GeneratedWorkspace(workspace, compiled.document, &workspaceError)) {
+            failV2(workspaceError);
+            return;
+        }
+        QString loadError;
+        auto loaded = ReviewStore::loadLatest(workspace, nodeId, &loadError);
+        if (!loaded) {
+            failV2(loadError.isEmpty()
+                       ? tr("No saved review found for the selected node in this workspace.")
+                       : tr("Cannot open saved review: %1").arg(loadError));
+            return;
+        }
+        const QString expectedIdentity = v2ReviewSourceIdentity(
+            compiled.sourceSha256, compiled.documentSha256,
+            compiled.coreIrSha256, compiled.unitIrSha256);
+        if (loaded->versions.isEmpty() || loaded->sourceIdentity != expectedIdentity) {
+            failV2(tr("Saved review does not match the current Blueprint v2 source."));
+            return;
+        }
+        V2GenerationSession session;
+        session.projectEpoch = compiled.projectEpoch;
+        session.documentEpoch = compiled.documentEpoch;
+        session.semanticEpoch = compiled.semanticEpoch;
+        session.directory = compiled.directory;
+        session.canonicalDirectory = compiled.canonicalDirectory;
+        session.sourceText = compiled.sourceText;
+        session.sourceSha256 = compiled.sourceSha256;
+        session.registry = compiled.registry;
+        session.targetIR = compiled.targetIR;
+        session.documentSha256 = compiled.documentSha256;
+        session.coreIrSha256 = compiled.coreIrSha256;
+        session.unitIrSha256 = compiled.unitIrSha256;
+        session.workspace = normalizedProjectDirectory(workspace);
+        session.nodeId = nodeId;
+
+        m_v2LastGenerationError.clear();
+        if (m_v2View) {
+            m_v2View->setOperationStatus({});
+        }
+        m_generationNodeId = nodeId;
+        m_generationSnapshot = compiled.document;
+        openReviewDialog(m_generationSnapshot, workspace, ProjectScaffolder::Mode::LinearRuntime,
+                         std::move(*loaded), session);
+        return;
+    }
+
+    if (m_reviewDialog
+        || m_generationController->state() == GenerationController::State::Generating) {
+        return;
+    }
+    const auto failSchema1 = [this](const QString &message) {
+        statusBar()->showMessage(message);
+        m_generationStatus->setText(message);
+    };
+    const QString nodeId = selectedNodeId();
+    if (nodeId.isEmpty()) {
+        return;
+    }
+    const QString workspace = m_workspacePathEdit->text().trimmed();
+    if (workspace.isEmpty() || !QFileInfo(workspace).isDir()) {
+        failSchema1(tr("Select an existing workspace directory before resuming a review."));
+        return;
+    }
+    QString loadError;
+    auto loaded = ReviewStore::loadLatest(workspace, nodeId, &loadError);
+    if (!loaded) {
+        failSchema1(loadError.isEmpty()
+                        ? tr("No saved review found for the selected node in this workspace.")
+                        : tr("Cannot open saved review: %1").arg(loadError));
+        return;
+    }
+    QJsonObject manifest;
+    QString manifestError;
+    if (!WorkspaceIo::loadManifest(workspace, manifest, &manifestError)) {
+        failSchema1(tr("Cannot open saved review: %1").arg(manifestError));
+        return;
+    }
+    if (loaded->versions.isEmpty()) {
+        failSchema1(tr("Saved review does not match the current blueprint."));
+        return;
+    }
+    const QString currentDigest = sortedBlueprintSha256(m_document);
+    const QString currentIdentity = schema1ReviewSourceIdentity(m_document);
+    if ((!loaded->sourceIdentity.isEmpty() && loaded->sourceIdentity != currentIdentity)
+        || (!loaded->blueprintSha256.isEmpty() && loaded->blueprintSha256 != currentDigest)
+        || manifest.value(QStringLiteral("blueprintSha256")).toString() != currentDigest) {
+        failSchema1(tr("Saved review does not match the current blueprint."));
+        return;
+    }
+    const ProjectScaffolder::Mode mode = manifest.value(QStringLiteral("version")).toInt() == 2
+        ? ProjectScaffolder::Mode::LinearRuntime
+        : ProjectScaffolder::Mode::ModulesOnly;
+    m_generationNodeId = nodeId;
+    m_generationSnapshot = m_document;
+    openReviewDialog(m_generationSnapshot, workspace, mode, std::move(*loaded), std::nullopt);
+}
+
 void MainWindow::invalidateGenerationContext()
 {
     if (m_v2Mode) {
@@ -2609,6 +2987,8 @@ void MainWindow::updateGenerationUi()
         m_generateAction->setEnabled(runtimeGeneratable && canStart);
         m_generateLegacyAction->setEnabled(false);
         m_cancelGenerationAction->setEnabled(state == GenerationController::State::Generating);
+        m_resumeReviewAction->setEnabled(
+            runtimeGeneratable && canStart && !m_workspacePathEdit->text().trimmed().isEmpty());
 
         QString status;
         QString tooltip;
@@ -2664,6 +3044,8 @@ void MainWindow::updateGenerationUi()
     m_generateAction->setEnabled(runtimeGeneratable && canStart);
     m_generateLegacyAction->setEnabled(legacyGeneratable && canStart);
     m_cancelGenerationAction->setEnabled(state == GenerationController::State::Generating);
+    m_resumeReviewAction->setEnabled(
+        legacyGeneratable && canStart && !m_workspacePathEdit->text().trimmed().isEmpty());
     QString status;
     switch (state) {
     case GenerationController::State::Idle: status = tr("Ready to generate"); break;

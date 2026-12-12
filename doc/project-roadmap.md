@@ -36,11 +36,12 @@ P1.2C 的桌面查看入口已连接 TS Reader/Registry：可打开 v2 工程、
 2. **P1 最小插件注册与 Qt GUI 接入**：P1.1 已实现[独立 TS Registry](../tools/schema-contracts/README.md#minimal-plugin-registry)，复用 P0.3 做原子批量登记/注销、依赖与引用复验、节点/类型/Target/Bridge 发现与精确查询，提供不可变快照、零插件与只读图验证。P1.2A 新增[独立 v2 JSON 文本读取 API](../tools/schema-contracts/README.md#read-only-blueprint-document-reader)，复用现有结构/语义/声明校验，返回原文、不可变解析数据及带 sourceIndex 的 KnownNode/UnknownNode 展示信息。缺插件、缺定义或锁不可信时保留节点；普通属性/端口语义错误不等于定义未知。所有读取结果均关闭生成。P1.2C 提供 Qt 查看与一次性 Node 通信，P1.2D 接入 B2 字段的受限预览/保存；通用节点编辑与动态执行仍未实现。Cordis/完整 Sidecar Host 仍为候选，不预建通用调度框架。
 3. **P2 Qt Target 适配器**从可信 Blueprint v2 文档构造 CoreGraphIR，按 Unit 投影后生成 Qt TargetIR。验收覆盖规范化摘要、独立 Unit 摘要、完整线性控制流及直接前驱的同名同类型绑定。目标工程生成继续使用现有 Schema 1 入口。转换边界见[架构说明](architecture/blueprint-schema-v2.md#p2-的-qt-转换边界)。
    - **P2B Qt 生成闭环**将已保存的 v2 工程经 TargetIR 转换成 Runtime v2 内存输入。桌面端复用生成器、人工候选审阅、Build 和 Export。导出的工程可独立构建。见[使用说明](project-usage-guide.md#825-blueprint-v2-生成)。
+   - **P2C AI 代码审阅**接入 Qt 行级 Diff 和评论，将一次提交的意见交给现有 AI Provider 返工。会话在工作区保存候选版本与评论锚点，每轮生成均需用户重新审阅。P2C 验收后再推进 P3。
 4. **P3 首个 Embedded Target**：后续选择一套明确支持的芯片/SDK/工具链和首批节点，验证完整目标工程及可审查产物，目前不预定具体选型。用户驱动 Snapshot 拟复用当前导入器的复制及哈希机制，Reference 模式需另行设计；AI 只接收接口摘要。
 5. **P4 实际演示与产品验收**：在同一个 Qt 桌面编辑器选择 Qt 或 Embedded target，每份毕业演示蓝图执行一个 Build Unit，同 Unit 可包含多个与目标兼容的插件。分别实际验证 Qt 工程和首个 Embedded 完整工程的交叉编译；烧录、硬件运行及广泛芯片支持不作为毕业条件。P0.2 的 API/可读诊断只证明独立校验实现，不等于这些产品路径已验收。
-6. **后续多 Unit 生成/通信与 AI Review**：Core 长期保持多 Unit 和显式 Channel 合法；未来 generation capability 对尚不支持的 multi-Unit/channel 明确拒绝，该限制不放进当前 Core validator。独立工程、构建和物理通信另行实现与验收。行级评论、意见汇总与差异驱动新 Candidate 亦为后续范围，复用人工 Accept/Reject、hash、冲突与文件保护机制，具体交互尚未确定。
+6. **后续多 Unit 生成与通信**：Core 长期保持多 Unit 和显式 Channel 合法；未来 generation capability 对尚不支持的 multi-Unit/channel 明确拒绝，该限制不放进当前 Core validator。独立工程、构建和物理通信另行实现与验收。
 
-毕业范围优先收敛为 Qt GUI、可复用插件边界、Qt 目标适配和首个 Embedded 目标真实交叉编译。多 Unit 通信与完整 AI Review/返工属于后续增量，不提前承诺全部交付。已完成的 Candidate Accept/工作区集成不再按旧 Issue #32 作为待补工作；后续评审功能应建立新的明确范围。
+毕业范围优先收敛为 Qt GUI、可复用插件边界、Qt 目标适配和首个 Embedded 目标真实交叉编译。多 Unit 通信另行验收。
 
 P1.2B1 提供独立的 [v2 保留式文档存储](../tools/schema-contracts/README.md#preserving-blueprint-document-store)：原始 JSON 文本按 UTF-8 创建、显式另存为或经 SHA-256 冲突检查覆盖，随后重读复验。缺失插件、未知定义及其他语义问题不会导致数据被删除或阻止保留式保存；结构非法仍拒绝，生成始终关闭。安全范围是独立目录中的单个 `blueprint.json`，不包含布局、GUI 或旧工程迁移。
 
