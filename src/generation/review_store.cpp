@@ -894,9 +894,12 @@ bool ReviewStore::canApply(const QString &workspace, const QString &nodeId, cons
     auto store = parseStore(nodeId, *bytes, error);
     if (!store) return false;
     if (store->lineages.isEmpty()) { fail(error, QStringLiteral("Review metadata has no lineage")); return false; }
-    if (store->lineages.last().versions.last().generationId != generationId) {
+    const auto &tip = store->lineages.last().versions.last();
+    if (tip.generationId != generationId) {
         fail(error, QStringLiteral("This generation was superseded or archived")); return false;
     }
+    if (!tip.submissionId.isEmpty())
+        return fail(error, QStringLiteral("Submitted review feedback is pending regeneration."));
     return true;
 }
 

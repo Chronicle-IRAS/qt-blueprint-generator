@@ -581,6 +581,26 @@ private slots:
         QVERIFY(!error.isEmpty());
     }
 
+    void submittedReviewBlocksPreviouslyOpenedPreview()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const auto first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", first,
+                                                QStringLiteral("identity"), &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        auto preview = GenerationService::previewCandidate(dir.path(), "generation_1", nodeId,
+                                                           candidatePath, &error);
+        QVERIFY2(preview.has_value(), qPrintable(error));
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+        QVERIFY(!GenerationService::acceptCandidate(dir.path(), *preview, true, std::nullopt, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!QFile::exists(QDir(dir.path()).filePath("generated-project/" + candidatePath)));
+        QVERIFY2(ReviewStore::verifySubmission(dir.path(), *session, &error), qPrintable(error));
+    }
+
     void acceptCandidateRejectsSupersededEvenWithOverwrite()
     {
         QTemporaryDir dir;
