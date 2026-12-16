@@ -601,6 +601,11 @@ private slots:
 
         // Select second file and add multi-line comment on lines 2..3
         filesList->setCurrentRow(1);
+        // A draft on worker.cpp protects the entire batch while reviewing the other file.
+        QVERIFY(!acceptBtn->isEnabled());
+        QVERIFY(!editAcceptBtn->isEnabled());
+        QVERIFY(!rejectBtn->isEnabled());
+        QVERIFY(!cancelRemBtn->isEnabled());
         diffView->selectCandidateLines(2, 3);
         commentEdit->setPlainText(QStringLiteral("Assert compute result in main"));
         addBtn->click();
@@ -726,6 +731,13 @@ private slots:
 
         // Clean accept on file 1 (no conflict)
         filesList->setCurrentRow(1);
+        // A partially decided batch can still be completed but cannot be regenerated.
+        QVERIFY(commentEdit->isReadOnly());
+        QVERIFY(!addBtn->isEnabled());
+        QVERIFY(!submitBtn->isEnabled());
+        QVERIFY(rejectBtn->isEnabled());
+        QVERIFY(cancelRemBtn->isEnabled());
+        QVERIFY(editAcceptBtn->isEnabled());
         QVERIFY(!conflictLabel->isVisible());
         QVERIFY(acceptBtn->isEnabled());
         acceptBtn->click();
@@ -777,7 +789,9 @@ private slots:
             auto *cancelRegenBtn = dialog.findChild<QPushButton *>(QStringLiteral("cancelRegenerationButton"));
             auto *acceptBtn = dialog.findChild<QPushButton *>(QStringLiteral("acceptCandidateButton"));
             auto *editAcceptBtn = dialog.findChild<QPushButton *>(QStringLiteral("editAcceptCandidateButton"));
+            auto *rejectBtn = dialog.findChild<QPushButton *>(QStringLiteral("rejectCandidateButton"));
             auto *cancelRemBtn = dialog.findChild<QPushButton *>(QStringLiteral("cancelRemainingButton"));
+            QVERIFY(rejectBtn && cancelRemBtn);
             auto *candidateEdit = dialog.findChild<QPlainTextEdit *>(QStringLiteral("candidateEditor"));
             auto *statusLabel = dialog.findChild<QLabel *>(QStringLiteral("reviewStatus"));
             auto *banner = dialog.findChild<QLabel *>(QStringLiteral("reviewBanner"));
@@ -807,8 +821,8 @@ private slots:
             QVERIFY(!deleteBtn->isEnabled());
             QVERIFY(retryBtn->isVisible());
             QVERIFY(retryBtn->isEnabled());
-            // Explicit escape hatch remains available
-            QVERIFY(cancelRemBtn->isEnabled());
+            QVERIFY(!rejectBtn->isEnabled());
+            QVERIFY(!cancelRemBtn->isEnabled());
 
             // Retry regeneration -> must NOT call ReviewStore::submit a second time
             retryBtn->click();
@@ -830,13 +844,24 @@ private slots:
             QVERIFY(retryBtn->isEnabled());
             QVERIFY(!acceptBtn->isEnabled());
 
-            // Explicit cancelRemainingButton cancels pending candidates in manifest
-            QVERIFY(cancelRemBtn->isEnabled());
+            // Cancelling a request must leave both predecessor files available for retry.
+            QVERIFY(!editAcceptBtn->isEnabled());
+            QVERIFY(!rejectBtn->isEnabled());
+            QVERIFY(!cancelRemBtn->isEnabled());
+            rejectBtn->click();
             cancelRemBtn->click();
             QCOMPARE(manifestFileState(wsDir.path(), QStringLiteral("gen_fail"), kWorkerPath),
-                     QStringLiteral("rejected"));
+                     QStringLiteral("pending"));
             QCOMPARE(manifestFileState(wsDir.path(), QStringLiteral("gen_fail"), kTestPath),
-                     QStringLiteral("rejected"));
+                     QStringLiteral("pending"));
+            retryBtn->click();
+            QCOMPARE(regenCalls, 3);
+            QVERIFY(dialog.isRegenerating());
+            const auto retried = ReviewStore::loadLatest(wsDir.path(), QStringLiteral("logic"), &err);
+            QVERIFY(retried.has_value());
+            QCOMPARE(retried->versions.last().submissionId, submissionId);
+            QCOMPARE(retried->revision, submittedRevision);
+            dialog.handleRegenerationCancelled();
         }
 
         // Part B: Close dialog (reject) saves unsaved draft & keeps pending candidates resumable

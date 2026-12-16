@@ -235,6 +235,39 @@ struct CandidateReviewDialog::Impl {
             && ReviewStore::isCurrentAnchor(workspace, session, c.anchor);
     }
 
+    // Regeneration requires every predecessor file to remain pending.
+    bool wholeBatchPending() const
+    {
+        if (!isLatestVersion() || files.isEmpty()) return false;
+        for (const auto &file : files)
+            if (file.finished) return false;
+        return true;
+    }
+
+    bool feedbackInProgress() const
+    {
+        if (!pendingSubmissionId().isEmpty()
+            || (commentTextEdit && !commentTextEdit->toPlainText().trimmed().isEmpty())) return true;
+        for (const auto &comment : session.comments)
+            if (comment.submissionId.isEmpty() && comment.anchor.generationId == generation) return true;
+        return false;
+    }
+
+    bool verifyPendingBatch()
+    {
+        if (!wholeBatchPending()) return false;
+        QString error;
+        for (const auto &file : files) {
+            if (!GenerationService::previewCandidate(workspace, generation, node, file.path, &error)) {
+                setReviewStatus(pendingSubmissionId().isEmpty() ? ReviewStatusKind::SubmitError
+                                                               : ReviewStatusKind::VerifySubmissionError, error);
+                update();
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool hasCurrentDraftComments() const
     {
         if (!reviewEnabled || session.versions.isEmpty()) {
@@ -616,7 +649,7 @@ struct CandidateReviewDialog::Impl {
         if (!reviewEnabled) {
             return;
         }
-        const bool latest = isLatestVersion();
+        const bool latest = wholeBatchPending();
         const QString pendingSub = pendingSubmissionId();
         const bool noPendingSub = pendingSub.isEmpty();
         const bool hasCandidateLines = (row >= 0 && row < files.size()
@@ -649,10 +682,10 @@ struct CandidateReviewDialog::Impl {
         const bool isCurrentDraft = isDraft && isCurrentAnchorComment(*selected);
 
         if (editCommentButton) {
-            editCommentButton->setEnabled(valid && !regenerating && noPendingSub && isCurrentDraft);
+            editCommentButton->setEnabled(canCompose && isCurrentDraft);
         }
         if (deleteCommentButton) {
-            deleteCommentButton->setEnabled(valid && !regenerating && noPendingSub && isDraft);
+            deleteCommentButton->setEnabled(valid && isLatestVersion() && !regenerating && noPendingSub && isDraft);
         }
 
         if (submitReviewButton) {
@@ -661,7 +694,7 @@ struct CandidateReviewDialog::Impl {
         }
         if (retryRegenerationButton) {
             retryRegenerationButton->setVisible(!noPendingSub);
-            retryRegenerationButton->setEnabled(valid && !regenerating && !noPendingSub
+            retryRegenerationButton->setEnabled(valid && latest && !regenerating && !noPendingSub
                                                 && static_cast<bool>(regenerateHandler));
         }
         if (cancelRegenerationButton) {
@@ -757,15 +790,15 @@ struct CandidateReviewDialog::Impl {
             conflict->setVisible(isPending && files[row].preview && files[row].preview->conflict);
         } else {
             const bool latest = isLatestVersion();
-            const bool noPendingSub = pendingSubmissionId().isEmpty();
+            const bool canDecide = latest && !regenerating && !feedbackInProgress();
             const bool isPending = row >= 0 && row < files.size() && !files[row].finished;
             const bool latestPending = latest && !regenerating && isPending;
-            const bool canAcceptFile = latestPending && noPendingSub && valid && files[row].preview.has_value() && canApplyLatest;
+            const bool canAcceptFile = isPending && canDecide && valid && files[row].preview.has_value() && canApplyLatest;
             accept->setEnabled(canAcceptFile);
             editAccept->setEnabled(canAcceptFile);
-            reject->setEnabled(latestPending && (!contextGuard || valid));
+            reject->setEnabled(canDecide && isPending && (!contextGuard || valid));
             refresh->setEnabled(latestPending && valid);
-            cancel->setEnabled(latest && !regenerating && pending());
+            cancel->setEnabled(canDecide && pending());
             candidate->setReadOnly(!canAcceptFile);
             conflict->setVisible(latest && isPending && files[row].preview && files[row].preview->conflict);
 
@@ -1177,7 +1210,7 @@ struct CandidateReviewDialog::Impl {
         if (!reviewEnabled || !verifyContext()) {
             return;
         }
-        if (!isLatestVersion() || regenerating || !pendingSubmissionId().isEmpty()) {
+        if (!wholeBatchPending() || regenerating || !pendingSubmissionId().isEmpty()) {
             return;
         }
         if (row < 0 || row >= files.size() || selectedVersionIndex < 0
@@ -1315,7 +1348,7 @@ struct CandidateReviewDialog::Impl {
             || !hasCurrentDraftComments() || !regenerateHandler) {
             return;
         }
-        if (!verifyContext()) {
+        if (!verifyContext() || !verifyPendingBatch()) {
             return;
         }
 
@@ -1338,7 +1371,7 @@ struct CandidateReviewDialog::Impl {
         if (!reviewEnabled || regenerating || pendingSubmissionId().isEmpty() || !regenerateHandler) {
             return;
         }
-        if (!verifyContext()) {
+        if (!verifyContext() || !verifyPendingBatch()) {
             return;
         }
 
@@ -1414,13 +1447,7 @@ struct CandidateReviewDialog::Impl {
         if (!verifyContext() || row < 0 || row >= files.size() || files[row].finished || !files[row].preview) {
             return;
         }
-        if (reviewEnabled && (!isLatestVersion() || regenerating)) {
-            return;
-        }
-        if (reviewEnabled && !pendingSubmissionId().isEmpty()) {
-            setReviewStatus(ReviewStatusKind::ApplyBlocked,
-                            CandidateReviewDialog::tr("Submitted review feedback is pending regeneration."));
-            update();
+        if (reviewEnabled && (!isLatestVersion() || regenerating || feedbackInProgress())) {
             return;
         }
         QString error;
@@ -1454,13 +1481,7 @@ struct CandidateReviewDialog::Impl {
         if (!verifyContext()) {
             return;
         }
-        if (reviewEnabled && (!isLatestVersion() || regenerating)) {
-            return;
-        }
-        if (reviewEnabled && !pendingSubmissionId().isEmpty()) {
-            setReviewStatus(ReviewStatusKind::ApplyBlocked,
-                            CandidateReviewDialog::tr("Submitted review feedback is pending regeneration."));
-            update();
+        if (reviewEnabled && (!isLatestVersion() || regenerating || feedbackInProgress())) {
             return;
         }
         if (row != targetRow || generation != targetGen || row < 0 || row >= files.size() || files[row].finished) {
@@ -1495,7 +1516,7 @@ struct CandidateReviewDialog::Impl {
         if (row < 0 || row >= files.size() || files[row].finished) {
             return;
         }
-        if (reviewEnabled && (!isLatestVersion() || regenerating)) {
+        if (reviewEnabled && (!isLatestVersion() || regenerating || feedbackInProgress())) {
             return;
         }
         if (contextGuard && !verifyContext()) {
@@ -1527,7 +1548,7 @@ struct CandidateReviewDialog::Impl {
 
     bool cancelAll()
     {
-        if (reviewEnabled && (!isLatestVersion() || regenerating)) {
+        if (reviewEnabled && (!isLatestVersion() || regenerating || feedbackInProgress())) {
             return false;
         }
         if (!pending()) {
@@ -1935,6 +1956,7 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
             d->navigateToComment(item->data(Qt::UserRole).toString());
         }
     });
+    connect(d->commentTextEdit, &QPlainTextEdit::textChanged, this, [this] { d->update(); });
     connect(d->addCommentButton, &QPushButton::clicked, this, [this] { d->saveCommentFromComposer(); });
     connect(d->editCommentButton, &QPushButton::clicked, this, [this] { d->beginEditSelectedComment(); });
     connect(d->deleteCommentButton, &QPushButton::clicked, this, [this] { d->deleteSelectedComment(); });
@@ -2104,7 +2126,7 @@ void CandidateReviewDialog::reject()
                 && d->valid
                 && (!d->contextGuard || d->verifyContext())
                 && guard
-                && d->isLatestVersion()
+                && d->wholeBatchPending()
                 && d->pendingSubmissionId().isEmpty()
                 && d->row >= 0 && d->row < d->files.size()
                 && d->selectedVersionIndex >= 0
