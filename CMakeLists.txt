@@ -93,6 +93,8 @@ qt_add_library(BlueprintEditorCore STATIC
     src/generation/prompt_compiler.h
     src/generation/project_scaffolder.cpp
     src/generation/project_scaffolder.h
+    src/generation/review_feedback_formatter.cpp
+    src/generation/review_feedback_formatter.h
     src/generation/runtime_assembler.cpp
     src/generation/runtime_assembler.h
     src/generation/blueprint_v2_runtime.cpp
@@ -100,6 +102,7 @@ qt_add_library(BlueprintEditorCore STATIC
     src/generation/workspace_io.cpp
     src/generation/workspace_io.h
     src/generation/candidate_store.cpp
+    src/generation/review_store.cpp
     src/workspace/external_code_importer.cpp
     src/workspace/external_code_importer.h
     src/workspace/build_service.cpp
