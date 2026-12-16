@@ -1,9 +1,11 @@
 #include "generation/generation_service.h"
+#include "generation/review_store.h"
 #include "generation/workspace_io.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include "generation/review_lock.h"
 #include <QSet>
 
 namespace {
@@ -121,6 +123,10 @@ bool GenerationService::acceptCandidate(const QString &workspace, const Candidat
                                         QString *error)
 {
     if (error) error->clear();
+    // Serialize the first review creation too, even before the metadata file exists.
+    ReviewLock lock(workspace, preview.nodeId);
+    if (!lock.acquire(error)) return false;
+    if (!ReviewStore::canApply(workspace, preview.nodeId, preview.generationId, error)) return false;
     const auto current = previewCandidate(workspace, preview.generationId, preview.nodeId, preview.relativePath, error);
     if (!current) return false;
     if (current->currentSha256 != preview.currentSha256 || current->candidateSha256 != preview.candidateSha256

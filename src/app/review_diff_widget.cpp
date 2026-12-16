@@ -1,0 +1,616 @@
+#include "app/review_diff_widget.h"
+#include "ui/theme.h"
+
+#include <QAbstractItemView>
+#include <QEvent>
+#include <QFont>
+#include <QFontMetrics>
+#include <QHeaderView>
+#include <QItemSelection>
+#include <QItemSelectionModel>
+#include <QLabel>
+#include <QPainter>
+#include <QPaintEvent>
+#include <QResizeEvent>
+#include <QSignalBlocker>
+#include <QTableWidget>
+#include <QTableWidgetItem>
+#include <QTextBlock>
+#include <QVBoxLayout>
+#include <algorithm>
+#include <limits>
+
+namespace {
+constexpr int kColLeftLine = 0;
+constexpr int kColLeftCode = 1;
+constexpr int kColRightLine = 2;
+constexpr int kColRightCode = 3;
+constexpr int kColumnCount = 4;
+} // namespace
+
+// ============================================================================
+// ReviewCodeEdit
+// ============================================================================
+
+class ReviewCodeEdit::LineNumberArea final : public QWidget
+{
+public:
+    explicit LineNumberArea(ReviewCodeEdit *editor)
+        : QWidget(editor)
+        , m_editor(editor)
+    {
+        setObjectName(QStringLiteral("reviewCodeLineNumbers"));
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+    QSize sizeHint() const override
+    {
+        return QSize(m_editor->lineNumberAreaWidth(), 0);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        m_editor->paintLineNumberArea(event);
+    }
+
+private:
+    ReviewCodeEdit *m_editor;
+};
+
+ReviewCodeEdit::ReviewCodeEdit(QWidget *parent)
+    : QPlainTextEdit(parent)
+    , m_lineNumberArea(new LineNumberArea(this))
+{
+    setFont(EditorTheme::codeFont());
+
+    connect(this, &QPlainTextEdit::blockCountChanged,
+            this, &ReviewCodeEdit::updateLineNumberAreaWidth);
+    connect(this, &QPlainTextEdit::updateRequest,
+            this, &ReviewCodeEdit::updateLineNumberArea);
+
+    updateLineNumberAreaWidth(0);
+}
+
+int ReviewCodeEdit::lineNumberAreaWidth() const
+{
+    int digits = 1;
+    int maxBlock = std::max(1, blockCount());
+    while (maxBlock >= 10) {
+        maxBlock /= 10;
+        ++digits;
+    }
+    digits = std::max(digits, 2);
+    const QFontMetrics fm(font());
+    return fm.horizontalAdvance(QLatin1Char('9')) * digits + EditorTheme::SpaceMedium * 2;
+}
+
+void ReviewCodeEdit::updateLineNumberAreaWidth(int /*newBlockCount*/)
+{
+    setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
+    updateLineNumberAreaGeometry();
+}
+
+void ReviewCodeEdit::updateLineNumberAreaGeometry()
+{
+    const QRect cr = contentsRect();
+    m_lineNumberArea->setGeometry(QRect(cr.left(), cr.top(), lineNumberAreaWidth(), cr.height()));
+}
+
+void ReviewCodeEdit::updateLineNumberArea(const QRect &rect, int dy)
+{
+    if (dy != 0) {
+        m_lineNumberArea->scroll(0, dy);
+    } else {
+        m_lineNumberArea->update(0, rect.y(), m_lineNumberArea->width(), rect.height());
+    }
+    if (rect.contains(viewport()->rect())) {
+        updateLineNumberAreaWidth(0);
+    }
+}
+
+void ReviewCodeEdit::resizeEvent(QResizeEvent *event)
+{
+    QPlainTextEdit::resizeEvent(event);
+    updateLineNumberAreaGeometry();
+}
+
+void ReviewCodeEdit::changeEvent(QEvent *event)
+{
+    QPlainTextEdit::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange
+        || event->type() == QEvent::StyleChange
+        || event->type() == QEvent::FontChange) {
+        updateLineNumberAreaWidth(0);
+        m_lineNumberArea->update();
+    }
+}
+
+void ReviewCodeEdit::paintLineNumberArea(QPaintEvent *event)
+{
+    const auto &c = EditorTheme::colors();
+    QPainter painter(m_lineNumberArea);
+    painter.fillRect(event->rect(), c.window);
+
+    // Subtle divider between gutter and code viewport.
+    painter.setPen(c.border);
+    const int rightEdge = m_lineNumberArea->width() - 1;
+    painter.drawLine(rightEdge, event->rect().top(), rightEdge, event->rect().bottom());
+
+    painter.setFont(font());
+    painter.setPen(c.textMuted);
+
+    QTextBlock block = firstVisibleBlock();
+    int blockNumber = block.blockNumber();
+    qreal top = blockBoundingGeometry(block).translated(contentOffset()).top();
+    qreal bottom = top + blockBoundingRect(block).height();
+    const int textHeight = fontMetrics().height();
+    const int textWidth = std::max(0, m_lineNumberArea->width() - EditorTheme::SpaceMedium);
+
+    while (block.isValid() && top <= event->rect().bottom()) {
+        if (block.isVisible() && bottom >= event->rect().top()) {
+            const QString number = QString::number(blockNumber + 1);
+            painter.drawText(0, qRound(top), textWidth, textHeight,
+                             Qt::AlignRight | Qt::AlignVCenter, number);
+        }
+        block = block.next();
+        top = bottom;
+        bottom = top + blockBoundingRect(block).height();
+        ++blockNumber;
+    }
+}
+
+// ============================================================================
+// ReviewDiffWidget
+// ============================================================================
+
+ReviewDiffWidget::ReviewDiffWidget(QWidget *parent)
+    : QWidget(parent)
+{
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(EditorTheme::SpaceSmall);
+
+    m_noticeLabel = new QLabel(this);
+    m_noticeLabel->setObjectName(QStringLiteral("reviewDiffNotice"));
+    m_noticeLabel->setTextFormat(Qt::PlainText);
+    m_noticeLabel->setWordWrap(true);
+    m_noticeLabel->setVisible(false);
+    layout->addWidget(m_noticeLabel);
+
+    m_table = new QTableWidget(0, kColumnCount, this);
+    m_table->setObjectName(QStringLiteral("reviewDiffTable"));
+    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_table->setWordWrap(false);
+    m_table->setTextElideMode(Qt::ElideNone);
+    m_table->setShowGrid(false);
+    m_table->setSortingEnabled(false);
+    m_table->setCornerButtonEnabled(false);
+    m_table->setAlternatingRowColors(false);
+    m_table->setFont(EditorTheme::codeFont());
+
+    auto *vHeader = m_table->verticalHeader();
+    vHeader->setVisible(false);
+    vHeader->setSectionResizeMode(QHeaderView::Fixed);
+
+    auto *hHeader = m_table->horizontalHeader();
+    hHeader->setStretchLastSection(false);
+    hHeader->setHighlightSections(false);
+    hHeader->setSectionsClickable(false);
+    hHeader->setSectionResizeMode(kColLeftLine, QHeaderView::Fixed);
+    hHeader->setSectionResizeMode(kColLeftCode, QHeaderView::Stretch);
+    hHeader->setSectionResizeMode(kColRightLine, QHeaderView::Fixed);
+    hHeader->setSectionResizeMode(kColRightCode, QHeaderView::Stretch);
+
+    layout->addWidget(m_table, 1);
+
+    connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged,
+            this, [this](const QItemSelection &, const QItemSelection &) {
+                handleSelectionChanged();
+            });
+
+    retranslate();
+    refreshTheme();
+    updateGutterWidths();
+}
+
+void ReviewDiffWidget::setHeaders(const QString &leftTitle, const QString &rightTitle)
+{
+    m_customHeaders = true;
+    m_leftTitle = leftTitle;
+    m_rightTitle = rightTitle;
+    applyHeaders();
+}
+
+void ReviewDiffWidget::setDiff(const QString &leftText, const QString &rightText)
+{
+    m_diff = computeReviewDiff(leftText, rightText);
+
+    m_candidateLineCount = 0;
+    for (int i = m_diff.rows.size() - 1; i >= 0; --i) {
+        if (m_diff.rows[i].rightLine.has_value()) {
+            m_candidateLineCount = *m_diff.rows[i].rightLine;
+            break;
+        }
+    }
+
+    m_candidateLineToRow.fill(-1, m_candidateLineCount + 1);
+    m_highlightedRange = {0, 0};
+
+    const QFont codeFont = EditorTheme::codeFont();
+    {
+        const QSignalBlocker selectionBlocker(m_table->selectionModel());
+        m_table->setUpdatesEnabled(false);
+        m_table->clearSelection();
+        m_table->setRowCount(static_cast<int>(m_diff.rows.size()));
+
+        for (int r = 0; r < m_diff.rows.size(); ++r) {
+            const ReviewDiffRow &row = m_diff.rows[r];
+            if (row.rightLine.has_value()
+                && *row.rightLine >= 1
+                && *row.rightLine <= m_candidateLineCount) {
+                m_candidateLineToRow[*row.rightLine] = r;
+            }
+
+            auto *leftNumItem = new QTableWidgetItem(
+                row.leftLine.has_value() ? QString::number(*row.leftLine) : QString());
+            leftNumItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            leftNumItem->setFont(codeFont);
+
+            auto *leftCodeItem = new QTableWidgetItem(row.leftText);
+            leftCodeItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            leftCodeItem->setFont(codeFont);
+
+            const int commentCount = row.rightLine.has_value()
+                ? m_lineCommentCounts.value(*row.rightLine, 0)
+                : 0;
+            auto *rightNumItem = new QTableWidgetItem(
+                row.rightLine.has_value() ? formatRightLineText(*row.rightLine, commentCount)
+                                          : QString());
+            rightNumItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            rightNumItem->setFont(codeFont);
+
+            auto *rightCodeItem = new QTableWidgetItem(row.rightText);
+            rightCodeItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            rightCodeItem->setFont(codeFont);
+
+            m_table->setItem(r, kColLeftLine, leftNumItem);
+            m_table->setItem(r, kColLeftCode, leftCodeItem);
+            m_table->setItem(r, kColRightLine, rightNumItem);
+            m_table->setItem(r, kColRightCode, rightCodeItem);
+        }
+        m_table->setUpdatesEnabled(true);
+    }
+
+    m_noticeLabel->setVisible(m_diff.boundedFallback);
+    applyRowStyles();
+    updateGutterWidths();
+
+    const std::pair<int, int> emptySelection{0, 0};
+    if (m_lastEmittedSelection != emptySelection) {
+        m_lastEmittedSelection = emptySelection;
+        emit selectedCandidateLinesChanged(0, 0);
+    }
+}
+
+const ReviewDiffResult &ReviewDiffWidget::diffResult() const
+{
+    return m_diff;
+}
+
+void ReviewDiffWidget::setLineCommentCounts(const QMap<int, int> &counts)
+{
+    m_lineCommentCounts.clear();
+    for (auto it = counts.cbegin(); it != counts.cend(); ++it) {
+        if (it.key() > 0 && it.value() > 0) {
+            m_lineCommentCounts.insert(it.key(), it.value());
+        }
+    }
+
+    for (int r = 0; r < m_diff.rows.size(); ++r) {
+        const ReviewDiffRow &row = m_diff.rows[r];
+        if (auto *rightNumItem = m_table->item(r, kColRightLine)) {
+            if (row.rightLine.has_value()) {
+                const int count = m_lineCommentCounts.value(*row.rightLine, 0);
+                rightNumItem->setText(formatRightLineText(*row.rightLine, count));
+            } else {
+                rightNumItem->setText(QString());
+            }
+        }
+    }
+
+    applyRowStyles();
+    updateGutterWidths();
+}
+
+void ReviewDiffWidget::setHighlightedCandidateRange(int firstLine, int lastLine)
+{
+    if (firstLine <= 0 || lastLine <= 0 || m_candidateLineCount <= 0) {
+        m_highlightedRange = {0, 0};
+        applyRowStyles();
+        return;
+    }
+    if (firstLine > lastLine) {
+        std::swap(firstLine, lastLine);
+    }
+    firstLine = std::clamp(firstLine, 1, m_candidateLineCount);
+    lastLine = std::clamp(lastLine, 1, m_candidateLineCount);
+
+    m_highlightedRange = {firstLine, lastLine};
+    applyRowStyles();
+    selectCandidateLines(firstLine, lastLine);
+}
+
+void ReviewDiffWidget::selectCandidateLines(int firstLine, int lastLine)
+{
+    if (firstLine <= 0 || lastLine <= 0 || m_candidateLineCount <= 0) {
+        m_table->clearSelection();
+        return;
+    }
+    if (firstLine > lastLine) {
+        std::swap(firstLine, lastLine);
+    }
+    firstLine = std::clamp(firstLine, 1, m_candidateLineCount);
+    lastLine = std::clamp(lastLine, 1, m_candidateLineCount);
+
+    const int firstRow = m_candidateLineToRow[firstLine];
+    const int lastRow = m_candidateLineToRow[lastLine];
+    if (firstRow < 0 || lastRow < 0) {
+        return;
+    }
+
+    auto *model = m_table->model();
+    const QModelIndex topLeft = model->index(firstRow, kColLeftLine);
+    const QModelIndex bottomRight = model->index(lastRow, kColRightCode);
+    m_table->selectionModel()->select(
+        QItemSelection(topLeft, bottomRight),
+        QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    m_table->selectionModel()->setCurrentIndex(
+        model->index(firstRow, kColRightCode), QItemSelectionModel::NoUpdate);
+    m_table->scrollTo(model->index(firstRow, kColRightCode), QAbstractItemView::PositionAtCenter);
+}
+
+std::pair<int, int> ReviewDiffWidget::selectedCandidateLines() const
+{
+    const QModelIndexList selectedRows = m_table->selectionModel()->selectedRows();
+    int minLine = std::numeric_limits<int>::max();
+    int maxLine = 0;
+
+    for (const QModelIndex &idx : selectedRows) {
+        const int r = idx.row();
+        if (r < 0 || r >= m_diff.rows.size()) {
+            continue;
+        }
+        if (m_diff.rows[r].rightLine.has_value()) {
+            const int line = *m_diff.rows[r].rightLine;
+            minLine = std::min(minLine, line);
+            maxLine = std::max(maxLine, line);
+        }
+    }
+
+    if (maxLine == 0) {
+        return {0, 0};
+    }
+    return {minLine, maxLine};
+}
+
+int ReviewDiffWidget::candidateLineCount() const
+{
+    return m_candidateLineCount;
+}
+
+int ReviewDiffWidget::rowCount() const
+{
+    return static_cast<int>(m_diff.rows.size());
+}
+
+void ReviewDiffWidget::refreshTheme()
+{
+    if (m_refreshingTheme) {
+        return;
+    }
+    m_refreshingTheme = true;
+
+    const auto &c = EditorTheme::colors();
+    const QFont codeFont = EditorTheme::codeFont();
+    m_table->setFont(codeFont);
+
+    const int rowHeight = QFontMetrics(codeFont).height() + EditorTheme::SpaceSmall;
+    m_table->verticalHeader()->setMinimumSectionSize(rowHeight);
+    m_table->verticalHeader()->setDefaultSectionSize(rowHeight);
+
+    m_noticeLabel->setStyleSheet(QStringLiteral(
+        "background: %1; color: %2; border: 1px solid %3; border-radius: 3px; padding: 4px 8px;")
+            .arg(c.nodeHeader.name(), c.nodeHeaderText.name(), c.border.name()));
+
+    applyRowStyles();
+    updateGutterWidths();
+
+    m_refreshingTheme = false;
+}
+
+void ReviewDiffWidget::retranslate()
+{
+    m_noticeLabel->setText(
+        tr("Large diff aligned with bounded fallback; line numbers remain exact."));
+    applyHeaders();
+    applyRowStyles();
+}
+
+void ReviewDiffWidget::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) {
+        refreshTheme();
+    } else if (event->type() == QEvent::LanguageChange) {
+        retranslate();
+    }
+}
+
+void ReviewDiffWidget::applyHeaders()
+{
+    const QString leftTitle = m_customHeaders ? m_leftTitle : tr("Current file");
+    const QString rightTitle = m_customHeaders ? m_rightTitle : tr("Candidate");
+    m_table->setHorizontalHeaderLabels({QString(), leftTitle, QString(), rightTitle});
+}
+
+void ReviewDiffWidget::applyRowStyles()
+{
+    const auto &c = EditorTheme::colors();
+    const QFont codeFont = EditorTheme::codeFont();
+    QFont boldCodeFont = codeFont;
+    boldCodeFont.setBold(true);
+
+    for (int r = 0; r < m_diff.rows.size(); ++r) {
+        const ReviewDiffRow &row = m_diff.rows[r];
+        auto *leftNum = m_table->item(r, kColLeftLine);
+        auto *leftCode = m_table->item(r, kColLeftCode);
+        auto *rightNum = m_table->item(r, kColRightLine);
+        auto *rightCode = m_table->item(r, kColRightCode);
+        if (!leftNum || !leftCode || !rightNum || !rightCode) {
+            continue;
+        }
+
+        // Left side styling
+        QColor leftNumBg = c.window;
+        QColor leftNumFg = c.textMuted;
+        QColor leftCodeBg = c.surface;
+        QColor leftCodeFg = c.text;
+
+        if (!row.leftLine.has_value()) {
+            leftNumBg = c.surfaceAlt;
+            leftNumFg = c.textMuted;
+            leftCodeBg = c.surfaceAlt;
+            leftCodeFg = c.textMuted;
+        } else if (row.kind == ReviewDiffRowKind::Removed || row.kind == ReviewDiffRowKind::Modified) {
+            leftNumBg = c.diffRemoved;
+            leftNumFg = c.text;
+            leftCodeBg = c.diffRemoved;
+            leftCodeFg = c.text;
+        }
+
+        leftNum->setBackground(leftNumBg);
+        leftNum->setForeground(leftNumFg);
+        leftNum->setFont(codeFont);
+        leftCode->setBackground(leftCodeBg);
+        leftCode->setForeground(leftCodeFg);
+        leftCode->setFont(codeFont);
+
+        // Right side styling
+        QColor rightNumBg = c.window;
+        QColor rightNumFg = c.textMuted;
+        QColor rightCodeBg = c.surface;
+        QColor rightCodeFg = c.text;
+        QFont rightNumFont = codeFont;
+        QString commentTooltip;
+
+        if (!row.rightLine.has_value()) {
+            rightNumBg = c.surfaceAlt;
+            rightNumFg = c.textMuted;
+            rightCodeBg = c.surfaceAlt;
+            rightCodeFg = c.textMuted;
+        } else {
+            const int line = *row.rightLine;
+            const int commentCount = m_lineCommentCounts.value(line, 0);
+            const bool isDiffRight = (row.kind == ReviewDiffRowKind::Added
+                                      || row.kind == ReviewDiffRowKind::Modified);
+            const bool isHighlighted = (m_highlightedRange.first > 0
+                                        && line >= m_highlightedRange.first
+                                        && line <= m_highlightedRange.second);
+
+            if (isDiffRight) {
+                rightNumBg = c.diffAdded;
+                rightNumFg = c.text;
+                rightCodeBg = c.diffAdded;
+                rightCodeFg = c.text;
+            }
+
+            if (commentCount > 0) {
+                rightNumFont = boldCodeFont;
+                rightNumBg = c.nodeHeader;
+                rightNumFg = c.nodeHeaderText;
+                if (!isDiffRight) {
+                    rightCodeBg = c.nodeSelectedBody;
+                }
+                commentTooltip = tr("%n review comment(s)", "", commentCount);
+            }
+
+            if (isHighlighted) {
+                rightNumFont = boldCodeFont;
+                rightNumBg = c.accent;
+                rightNumFg = c.onAccent;
+                if (!isDiffRight) {
+                    rightCodeBg = c.nodeHeader;
+                }
+            }
+        }
+
+        rightNum->setBackground(rightNumBg);
+        rightNum->setForeground(rightNumFg);
+        rightNum->setFont(rightNumFont);
+        rightNum->setToolTip(commentTooltip);
+
+        rightCode->setBackground(rightCodeBg);
+        rightCode->setForeground(rightCodeFg);
+        rightCode->setFont(codeFont);
+        rightCode->setToolTip(commentTooltip);
+    }
+}
+
+void ReviewDiffWidget::updateGutterWidths()
+{
+    const QFont codeFont = EditorTheme::codeFont();
+    QFont boldCodeFont = codeFont;
+    boldCodeFont.setBold(true);
+    const QFontMetrics fm(codeFont);
+    const QFontMetrics boldFm(boldCodeFont);
+
+    const int padding = EditorTheme::SpaceLarge + EditorTheme::SpaceSmall;
+    int leftWidth = fm.horizontalAdvance(QStringLiteral("999")) + padding;
+    int rightWidth = fm.horizontalAdvance(QStringLiteral("999")) + padding;
+
+    int maxLeftLine = 0;
+    for (int i = m_diff.rows.size() - 1; i >= 0; --i) {
+        if (m_diff.rows[i].leftLine.has_value()) {
+            maxLeftLine = *m_diff.rows[i].leftLine;
+            break;
+        }
+    }
+    if (maxLeftLine > 0) {
+        leftWidth = std::max(leftWidth, fm.horizontalAdvance(QString::number(maxLeftLine)) + padding);
+    }
+
+    if (m_candidateLineCount > 0) {
+        rightWidth = std::max(
+            rightWidth, fm.horizontalAdvance(QString::number(m_candidateLineCount)) + padding);
+    }
+
+    for (auto it = m_lineCommentCounts.cbegin(); it != m_lineCommentCounts.cend(); ++it) {
+        if (it.key() >= 1 && it.key() <= m_candidateLineCount && it.value() > 0) {
+            const QString badge = formatRightLineText(it.key(), it.value());
+            rightWidth = std::max(rightWidth, boldFm.horizontalAdvance(badge) + padding);
+        }
+    }
+
+    m_table->setColumnWidth(kColLeftLine, leftWidth);
+    m_table->setColumnWidth(kColRightLine, rightWidth);
+}
+
+void ReviewDiffWidget::handleSelectionChanged()
+{
+    const auto range = selectedCandidateLines();
+    if (range != m_lastEmittedSelection) {
+        m_lastEmittedSelection = range;
+        emit selectedCandidateLinesChanged(range.first, range.second);
+    }
+}
+
+QString ReviewDiffWidget::formatRightLineText(int line, int commentCount) const
+{
+    if (commentCount > 0) {
+        return QStringLiteral("%1 [%2]").arg(line).arg(commentCount);
+    }
+    return QString::number(line);
+}

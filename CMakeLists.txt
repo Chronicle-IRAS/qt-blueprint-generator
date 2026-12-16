@@ -45,6 +45,10 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/ai_settings_dialog.h
     src/app/candidate_review_dialog.cpp
     src/app/candidate_review_dialog.h
+    src/app/review_diff_model.cpp
+    src/app/review_diff_model.h
+    src/app/review_diff_widget.cpp
+    src/app/review_diff_widget.h
     src/app/generation_controller.cpp
     src/app/generation_controller.h
     src/app/main_window.cpp
@@ -89,6 +93,8 @@ qt_add_library(BlueprintEditorCore STATIC
     src/generation/prompt_compiler.h
     src/generation/project_scaffolder.cpp
     src/generation/project_scaffolder.h
+    src/generation/review_feedback_formatter.cpp
+    src/generation/review_feedback_formatter.h
     src/generation/runtime_assembler.cpp
     src/generation/runtime_assembler.h
     src/generation/blueprint_v2_runtime.cpp
@@ -96,6 +102,7 @@ qt_add_library(BlueprintEditorCore STATIC
     src/generation/workspace_io.cpp
     src/generation/workspace_io.h
     src/generation/candidate_store.cpp
+    src/generation/review_store.cpp
     src/workspace/external_code_importer.cpp
     src/workspace/external_code_importer.h
     src/workspace/build_service.cpp
@@ -145,7 +152,7 @@ endif()
 
 set(translation_targets BlueprintEditor)
 if(BUILD_TESTING)
-    list(APPEND translation_targets tst_language_switch tst_theme_switch tst_ai_settings_dialog tst_generation_workflow tst_candidate_review_dialog tst_editor_theme tst_validation_diagnostics_dialog tst_blueprint_persistence tst_external_code_gui tst_workspace_browser tst_workspace_main_integration tst_blueprint_v2_gui)
+    list(APPEND translation_targets tst_language_switch tst_theme_switch tst_ai_settings_dialog tst_generation_workflow tst_candidate_review_dialog tst_p2c_review_ui tst_editor_theme tst_validation_diagnostics_dialog tst_blueprint_persistence tst_external_code_gui tst_workspace_browser tst_workspace_main_integration tst_blueprint_v2_gui)
 endif()
 
 qt_add_translations(

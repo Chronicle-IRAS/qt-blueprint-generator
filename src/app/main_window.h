@@ -11,6 +11,7 @@
 
 #include "blueprint/blueprint_document.h"
 #include "app/generation_controller.h"
+#include "generation/review_store.h"
 #include "ui/theme.h"
 #include <QPointer>
 #include <QJsonArray>
@@ -227,6 +228,12 @@ private:
     void appendBuildLog(const QString &text);
     QString selectedNodeId() const;
     void startGeneration(ProjectScaffolder::Mode mode);
+    void resumeReview();
+    void openReviewDialog(const BlueprintDocument &snapshot,
+                          const QString &workspace,
+                          ProjectScaffolder::Mode mode,
+                          ReviewSession session,
+                          std::optional<V2GenerationSession> v2Session);
     void updateGenerationUi();
     void showValidationDiagnostics();
     void invalidateGenerationContext();
@@ -253,10 +260,12 @@ private:
     GenerationController *m_generationController = nullptr;
     QPointer<CandidateReviewDialog> m_reviewDialog;
     QPointer<ExternalCodeDialog> m_externalCodeDialog;
+    bool m_reviewRegenerating = false;
     quint64 m_projectEpoch = 0;
     QAction *m_generateAction = nullptr;
     QAction *m_generateLegacyAction = nullptr;
     QAction *m_cancelGenerationAction = nullptr;
+    QAction *m_resumeReviewAction = nullptr;
     QLabel *m_generationStatus = nullptr;
     QString m_generationNodeId;
     QTranslator m_translator;
