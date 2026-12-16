@@ -2105,8 +2105,8 @@ void MainWindow::resetProjectGenerationContext()
         QObject::disconnect(dialog, nullptr, this, nullptr);
         m_reviewDialog = nullptr;
         dialog->invalidateContext();
-        // Project switching dismisses the review without rejecting persisted candidates.
-        dialog->done(QDialog::Rejected);
+        // An invalidated review with unsaved text must stay available for copying or discard.
+        dialog->close();
     }
     m_generationController->resetContext();
     updateGenerationUi();

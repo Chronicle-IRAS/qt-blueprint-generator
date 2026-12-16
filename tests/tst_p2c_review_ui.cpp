@@ -31,6 +31,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLockFile>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPointer>
@@ -469,6 +470,109 @@ private slots:
         QCOMPARE(table->item(4, 2)->text(), QStringLiteral("3 [2]"));
     }
 
+    void unsavedCommentKeepsAnchorAndSurvivesFailedClose()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto doc = makeSchema1Blueprint();
+        QString err;
+        QVERIFY2(ProjectScaffolder::create(doc, dir.path(), &err), qPrintable(err));
+        const auto v1 = makeV1Candidate();
+        const auto v2 = makeV2Candidate();
+        QVERIFY2(GenerationService::persistCandidate(dir.path(), "gen_v1", v1, "fake", "one", &err), qPrintable(err));
+        auto session = ReviewStore::openInitial(dir.path(), "gen_v1", v1, "identity", &err);
+        QVERIFY2(session.has_value(), qPrintable(err));
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &err), qPrintable(err));
+        QVERIFY2(GenerationService::persistCandidate(dir.path(), "gen_v2", v2, "fake", "two", &err), qPrintable(err));
+        QVERIFY2(ReviewStore::appendVersion(dir.path(), *session, "gen_v2", v2, &err), qPrintable(err));
+
+        int requests = 0;
+        CandidateReviewDialog::ReviewIntegration integration;
+        integration.session = *session;
+        integration.regenerate = [&](const ReviewSession &, QString *) { ++requests; return true; };
+        CandidateReviewDialog dialog(doc, dir.path(), std::move(integration));
+        dialog.show();
+        auto *files = dialog.findChild<QListWidget *>("candidateFiles");
+        auto *versions = dialog.findChild<QComboBox *>("reviewVersionCombo");
+        auto *diff = dialog.findChild<ReviewDiffWidget *>("reviewDiffView");
+        auto *input = dialog.findChild<QPlainTextEdit *>("commentTextEdit");
+        auto *add = dialog.findChild<QPushButton *>("addCommentButton");
+        auto *submit = dialog.findChild<QPushButton *>("submitReviewButton");
+        auto *comments = dialog.findChild<QListWidget *>("reviewCommentsList");
+        auto *edit = dialog.findChild<QPushButton *>("editCommentButton");
+        auto *status = dialog.findChild<QLabel *>("reviewStatus");
+        QVERIFY(files && versions && diff && input && add && submit && comments && edit && status);
+
+        files->setCurrentRow(0);
+        input->insertPlainText("Cleared draft");
+        input->selectAll();
+        QTest::keyClick(input, Qt::Key_Backspace);
+        QVERIFY(input->toPlainText().isEmpty());
+        diff->selectCandidateLines(2, 3);
+        input->undo();
+        QVERIFY(input->toPlainText().isEmpty());
+        input->setPlainText("Original range");
+        diff->selectCandidateLines(4, 4);
+        files->setCurrentRow(1);
+        diff->selectCandidateLines(1, 1);
+        add->click();
+        const auto saved = ReviewStore::loadLatest(dir.path(), "logic", &err);
+        QVERIFY2(saved.has_value(), qPrintable(err));
+        QCOMPARE(saved->comments.size(), 1);
+        const auto original = saved->comments.first();
+        QCOMPARE(original.anchor.relativePath, kWorkerPath);
+        QCOMPARE(original.anchor.firstLine, 2);
+        QCOMPARE(original.anchor.lastLine, 3);
+        QVERIFY(submit->isEnabled());
+
+        comments->setCurrentRow(0);
+        edit->click();
+        QCOMPARE(input->toPlainText(), original.text);
+        input->setPlainText("Edited range");
+        QVERIFY(!submit->isEnabled());
+        submit->click();
+        QCOMPARE(requests, 0);
+        versions->setCurrentIndex(0);
+        QCOMPARE(versions->currentIndex(), 0);
+        files->setCurrentRow(1);
+        diff->selectCandidateLines(1, 1);
+        QVERIFY(input->isReadOnly());
+
+        QLockFile lock(dir.filePath("reviews/logic.lock"));
+        QVERIFY(lock.tryLock());
+        dialog.close();
+        QVERIFY(dialog.isVisible());
+        QVERIFY(status->isVisible());
+        QVERIFY2(status->text().contains("Cannot save review comment"), qPrintable(status->text()));
+        QCOMPARE(input->toPlainText(), QStringLiteral("Edited range"));
+        lock.unlock();
+        dialog.close();
+        QVERIFY(!dialog.isVisible());
+        const auto restored = ReviewStore::loadLatest(dir.path(), "logic", &err);
+        QVERIFY2(restored.has_value(), qPrintable(err));
+        QCOMPARE(restored->comments.size(), 1);
+        const auto &comment = restored->comments.first();
+        QCOMPARE(comment.id, original.id);
+        QCOMPARE(comment.text, QStringLiteral("Edited range"));
+        QCOMPARE(comment.anchor.generationId, QStringLiteral("gen_v2"));
+        QCOMPARE(comment.anchor.relativePath, kWorkerPath);
+        QCOMPARE(comment.anchor.candidateSha256, original.anchor.candidateSha256);
+        QCOMPARE(comment.anchor.firstLine, 2);
+        QCOMPARE(comment.anchor.lastLine, 3);
+        QVERIFY(comment.submissionId.isEmpty());
+
+        dialog.show();
+        versions->setCurrentIndex(1);
+        input->setPlainText("Keep for copying");
+        dialog.invalidateContext();
+        QVERIFY(!dialog.close());
+        QCOMPARE(input->toPlainText(), QStringLiteral("Keep for copying"));
+        auto *discard = dialog.findChild<QPushButton *>("cancelCommentEditButton");
+        QVERIFY(discard && discard->isEnabled());
+        discard->click();
+        QVERIFY(dialog.close());
+    }
+
     // 3. Full review dialog workflow: add/edit/delete comments, submit, lock, regenerate to v2,
     //    diff modes, outdated comments, historical read-only, and conflict-protected accept
     void reviewDialogCommentsSubmitRegenerateDiffAndHistoricalReadOnly()
@@ -550,7 +654,12 @@ private slots:
         // Add multi-line comment on worker.cpp lines 3..4
         diffView->selectCandidateLines(3, 4);
         commentEdit->setPlainText(QStringLiteral("Use multiplication instead of +1"));
+        QVERIFY(!submitBtn->isEnabled());
+        submitBtn->click();
+        QCOMPARE(regenCalls, 0);
+        QCOMPARE(commentEdit->toPlainText(), QStringLiteral("Use multiplication instead of +1"));
         addBtn->click();
+        QVERIFY(submitBtn->isEnabled());
         QCOMPARE(commentsList->count(), 2);
 
         // Edit first draft comment via editCommentButton -> verify atomic in-place update in ReviewStore

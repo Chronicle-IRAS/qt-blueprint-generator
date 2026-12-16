@@ -142,6 +142,7 @@ struct CandidateReviewDialog::Impl {
     QString canApplyError;
     QString reviewLoadError;
     QString editingCommentId;
+    std::optional<ReviewAnchor> composerAnchor;
     QHash<QString, QString> draftCache;
     ReviewStatusKind reviewStatusKind = ReviewStatusKind::None;
     QString reviewStatusDetail;
@@ -244,10 +245,28 @@ struct CandidateReviewDialog::Impl {
         return true;
     }
 
+    bool hasComposerText() const
+    {
+        return commentTextEdit && !commentTextEdit->toPlainText().trimmed().isEmpty();
+    }
+
+    void composerChanged()
+    {
+        // The view can navigate independently of the unsaved comment.
+        if (!hasComposerText() && editingCommentId.isEmpty()) {
+            composerAnchor.reset();
+        } else if (!composerAnchor && wholeBatchPending() && row >= 0 && row < files.size()
+                   && reviewDiffView->candidateLineCount() > 0) {
+            const auto &file = session.versions.last().files[row];
+            composerAnchor = ReviewAnchor{generation, file.relativePath, file.candidateSha256,
+                                          commentStartLineSpin->value(), commentEndLineSpin->value()};
+        }
+        update();
+    }
+
     bool feedbackInProgress() const
     {
-        if (!pendingSubmissionId().isEmpty()
-            || (commentTextEdit && !commentTextEdit->toPlainText().trimmed().isEmpty())) return true;
+        if (!pendingSubmissionId().isEmpty() || composerAnchor || hasComposerText()) return true;
         for (const auto &comment : session.comments)
             if (comment.submissionId.isEmpty() && comment.anchor.generationId == generation) return true;
         return false;
@@ -487,6 +506,8 @@ struct CandidateReviewDialog::Impl {
                        .arg(selectedVersionIndex + 1);
         } else if (!pendingSubmissionId().isEmpty()) {
             text = CandidateReviewDialog::tr("Submitted review feedback is pending regeneration. Apply is disabled until regeneration completes; use Retry regeneration to continue.");
+        } else if (composerAnchor || hasComposerText()) {
+            text = CandidateReviewDialog::tr("Save or discard the current comment before submitting the review.");
         } else if (!canApplyLatest && pending() && !canApplyError.isEmpty()) {
             text = CandidateReviewDialog::tr("Apply is disabled: %1").arg(canApplyError);
         }
@@ -556,9 +577,18 @@ struct CandidateReviewDialog::Impl {
         }
     }
 
-    void updateAnchorLabel()
+    void updateAnchorLabel(bool selectionChanged = true)
     {
+        // Do not resurrect a cleared draft at a different selection via Undo.
+        if (selectionChanged && commentTextEdit && !composerAnchor && !hasComposerText())
+            commentTextEdit->document()->clearUndoRedoStacks();
         if (!reviewAnchorLabel) {
+            return;
+        }
+        if (composerAnchor) {
+            reviewAnchorLabel->setText(CandidateReviewDialog::tr("Draft anchor: v%1 · %2 (%3)")
+                .arg(versionIndexForGeneration(composerAnchor->generationId) + 1)
+                .arg(composerAnchor->relativePath, formatLineRange(composerAnchor->firstLine, composerAnchor->lastLine)));
             return;
         }
         if (row < 0 || row >= files.size() || !reviewDiffView || reviewDiffView->candidateLineCount() <= 0) {
@@ -654,6 +684,7 @@ struct CandidateReviewDialog::Impl {
         const bool noPendingSub = pendingSub.isEmpty();
         const bool hasCandidateLines = (row >= 0 && row < files.size()
                                         && reviewDiffView && reviewDiffView->candidateLineCount() > 0);
+        const bool composing = composerAnchor.has_value() || hasComposerText();
         const bool canCompose = valid && latest && !regenerating && noPendingSub;
 
         if (commentStartLineSpin) {
@@ -663,17 +694,19 @@ struct CandidateReviewDialog::Impl {
             commentEndLineSpin->setEnabled(hasCandidateLines && !regenerating);
         }
         if (commentTextEdit) {
-            commentTextEdit->setReadOnly(!canCompose);
+            commentTextEdit->setReadOnly(!canCompose || (!hasCandidateLines && !composerAnchor));
         }
 
         if (addCommentButton) {
             addCommentButton->setText(editingCommentId.isEmpty()
                 ? CandidateReviewDialog::tr("Add comment")
                 : CandidateReviewDialog::tr("Save comment"));
-            addCommentButton->setEnabled(canCompose && hasCandidateLines);
+            addCommentButton->setEnabled(canCompose && (hasCandidateLines || composerAnchor));
         }
         if (cancelCommentEditButton) {
-            cancelCommentEditButton->setVisible(!editingCommentId.isEmpty());
+            cancelCommentEditButton->setVisible(composing);
+            cancelCommentEditButton->setText(editingCommentId.isEmpty()
+                ? CandidateReviewDialog::tr("Discard comment") : CandidateReviewDialog::tr("Cancel edit"));
             cancelCommentEditButton->setEnabled(!regenerating);
         }
 
@@ -682,15 +715,15 @@ struct CandidateReviewDialog::Impl {
         const bool isCurrentDraft = isDraft && isCurrentAnchorComment(*selected);
 
         if (editCommentButton) {
-            editCommentButton->setEnabled(canCompose && isCurrentDraft);
+            editCommentButton->setEnabled(canCompose && !composing && isCurrentDraft);
         }
         if (deleteCommentButton) {
-            deleteCommentButton->setEnabled(valid && isLatestVersion() && !regenerating && noPendingSub && isDraft);
+            deleteCommentButton->setEnabled(valid && isLatestVersion() && !composing && !regenerating && noPendingSub && isDraft);
         }
 
         if (submitReviewButton) {
             submitReviewButton->setEnabled(valid && latest && !regenerating && noPendingSub
-                                           && hasCurrentDraftComments() && static_cast<bool>(regenerateHandler));
+                                           && !composing && hasCurrentDraftComments() && static_cast<bool>(regenerateHandler));
         }
         if (retryRegenerationButton) {
             retryRegenerationButton->setVisible(!noPendingSub);
@@ -702,7 +735,7 @@ struct CandidateReviewDialog::Impl {
             cancelRegenerationButton->setEnabled(regenerating && static_cast<bool>(cancelRegenerateHandler));
         }
 
-        updateAnchorLabel();
+        updateAnchorLabel(false);
     }
 
     void translate()
@@ -757,9 +790,6 @@ struct CandidateReviewDialog::Impl {
             }
             if (deleteCommentButton) {
                 deleteCommentButton->setText(CandidateReviewDialog::tr("Delete comment"));
-            }
-            if (cancelCommentEditButton) {
-                cancelCommentEditButton->setText(CandidateReviewDialog::tr("Cancel edit"));
             }
             if (submitReviewButton) {
                 submitReviewButton->setText(CandidateReviewDialog::tr("Submit review"));
@@ -1066,9 +1096,6 @@ struct CandidateReviewDialog::Impl {
 
         versionIdx = std::clamp(versionIdx, 0, static_cast<int>(session.versions.size()) - 1);
         selectedVersionIndex = versionIdx;
-        if (!isLatestVersion()) {
-            editingCommentId.clear();
-        }
 
         const auto &ver = session.versions[versionIdx];
         generation = ver.generationId;
@@ -1205,46 +1232,26 @@ struct CandidateReviewDialog::Impl {
         updateCommentButtons();
     }
 
-    void saveCommentFromComposer()
+    bool saveCommentFromComposer()
     {
-        if (!reviewEnabled || !verifyContext()) {
-            return;
-        }
-        if (!wholeBatchPending() || regenerating || !pendingSubmissionId().isEmpty()) {
-            return;
-        }
-        if (row < 0 || row >= files.size() || selectedVersionIndex < 0
-            || selectedVersionIndex >= session.versions.size()) {
-            return;
-        }
-        const QString trimmed = commentTextEdit ? commentTextEdit->toPlainText().trimmed() : QString();
+        if (!reviewEnabled || !verifyContext() || regenerating || !pendingSubmissionId().isEmpty())
+            return false;
+        const QString trimmed = commentTextEdit->toPlainText().trimmed();
         if (trimmed.isEmpty()) {
             setReviewStatus(ReviewStatusKind::CommentEmpty);
-            return;
+            return false;
         }
-
-        const int lineCount = reviewDiffView ? reviewDiffView->candidateLineCount() : 0;
-        int firstLine = commentStartLineSpin ? commentStartLineSpin->value() : 0;
-        int lastLine = commentEndLineSpin ? commentEndLineSpin->value() : 0;
-        if (firstLine > lastLine) {
-            std::swap(firstLine, lastLine);
-        }
-        if (lineCount <= 0 || firstLine < 1 || lastLine > lineCount) {
+        if (!composerAnchor || composerAnchor->generationId != latestGenerationId()) {
             setReviewStatus(ReviewStatusKind::CommentLineRangeInvalid);
-            return;
+            return false;
         }
-
-        const auto &ver = session.versions[selectedVersionIndex];
-        const auto &rf = ver.files[row];
-        const ReviewAnchor anchor{ver.generationId, rf.relativePath, rf.candidateSha256,
-                                  firstLine, lastLine};
-
+        const auto anchor = *composerAnchor;
         QString error;
         if (!ReviewStore::saveComment(workspace, session, anchor, trimmed, editingCommentId, &error)) {
             setReviewStatus(ReviewStatusKind::CommentSaveError, error);
             refreshCanApply();
             update();
-            return;
+            return false;
         }
 
         editingCommentId.clear();
@@ -1256,11 +1263,13 @@ struct CandidateReviewDialog::Impl {
         rebuildCommentsList();
         setReviewStatus(ReviewStatusKind::CommentSaved);
         update();
+        return true;
     }
 
     void beginEditSelectedComment()
     {
-        if (!reviewEnabled || !valid || regenerating || !pendingSubmissionId().isEmpty()) {
+        if (!reviewEnabled || !valid || regenerating || composerAnchor || hasComposerText()
+            || !pendingSubmissionId().isEmpty()) {
             return;
         }
         const ReviewComment *selected = findComment(selectedCommentId());
@@ -1269,6 +1278,7 @@ struct CandidateReviewDialog::Impl {
         }
         const QString id = selected->id;
         const QString text = selected->text;
+        composerAnchor = selected->anchor;
         navigateToComment(id);
         editingCommentId = id;
         if (commentTextEdit) {
@@ -1284,6 +1294,7 @@ struct CandidateReviewDialog::Impl {
             return;
         }
         editingCommentId.clear();
+        composerAnchor.reset();
         if (commentTextEdit) {
             commentTextEdit->clear();
         }
@@ -1345,7 +1356,7 @@ struct CandidateReviewDialog::Impl {
     void submitReview()
     {
         if (!reviewEnabled || regenerating || !isLatestVersion() || !pendingSubmissionId().isEmpty()
-            || !hasCurrentDraftComments() || !regenerateHandler) {
+            || composerAnchor || hasComposerText() || !hasCurrentDraftComments() || !regenerateHandler) {
             return;
         }
         if (!verifyContext() || !verifyPendingBatch()) {
@@ -1956,7 +1967,7 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
             d->navigateToComment(item->data(Qt::UserRole).toString());
         }
     });
-    connect(d->commentTextEdit, &QPlainTextEdit::textChanged, this, [this] { d->update(); });
+    connect(d->commentTextEdit, &QPlainTextEdit::textChanged, this, [this] { d->composerChanged(); });
     connect(d->addCommentButton, &QPushButton::clicked, this, [this] { d->saveCommentFromComposer(); });
     connect(d->editCommentButton, &QPushButton::clicked, this, [this] { d->beginEditSelectedComment(); });
     connect(d->deleteCommentButton, &QPushButton::clicked, this, [this] { d->deleteSelectedComment(); });
@@ -2112,7 +2123,7 @@ void CandidateReviewDialog::reject()
     if (d->reviewEnabled) {
         const QPointer<CandidateReviewDialog> guard(this);
         if (d->regenerating) {
-            if (d->cancelRegenerateHandler) {
+            if (d->valid && d->cancelRegenerateHandler) {
                 d->cancelRegenerateHandler();
                 if (!guard) {
                     return;
@@ -2120,37 +2131,10 @@ void CandidateReviewDialog::reject()
             }
             d->regenerating = false;
         }
-        if (d->commentTextEdit) {
-            const QString trimmed = d->commentTextEdit->toPlainText().trimmed();
-            if (!trimmed.isEmpty()
-                && d->valid
-                && (!d->contextGuard || d->verifyContext())
-                && guard
-                && d->wholeBatchPending()
-                && d->pendingSubmissionId().isEmpty()
-                && d->row >= 0 && d->row < d->files.size()
-                && d->selectedVersionIndex >= 0
-                && d->selectedVersionIndex < d->session.versions.size()
-                && d->reviewDiffView && d->reviewDiffView->candidateLineCount() > 0) {
-                int firstLine = d->commentStartLineSpin ? d->commentStartLineSpin->value() : 0;
-                int lastLine = d->commentEndLineSpin ? d->commentEndLineSpin->value() : 0;
-                if (firstLine > lastLine) {
-                    std::swap(firstLine, lastLine);
-                }
-                const int maxLine = d->reviewDiffView->candidateLineCount();
-                if (firstLine >= 1 && lastLine <= maxLine) {
-                    const auto &ver = d->session.versions[d->selectedVersionIndex];
-                    const auto &rf = ver.files[d->row];
-                    const ReviewAnchor anchor{ver.generationId, rf.relativePath, rf.candidateSha256,
-                                              firstLine, lastLine};
-                    QString saveErr;
-                    if (ReviewStore::saveComment(d->workspace, d->session, anchor, trimmed,
-                                                 d->editingCommentId, &saveErr)) {
-                        d->editingCommentId.clear();
-                        d->commentTextEdit->clear();
-                    }
-                }
-            }
+        if ((d->hasComposerText() || d->composerAnchor) && !d->saveCommentFromComposer()) {
+            // Keep the dialog and its original anchor alive for retry or explicit discard.
+            if (guard) d->commentTextEdit->setFocus();
+            return;
         }
         if (guard) {
             QDialog::reject();

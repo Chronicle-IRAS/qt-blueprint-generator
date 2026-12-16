@@ -60,6 +60,9 @@
     <message><source>Version %1 (%2) — Latest</source><translation>版本 %1（%2）— 最新</translation></message>
     <message><source>Version %1 (%2) — Historical (Read-only)</source><translation>版本 %1（%2）— 历史（只读）</translation></message>
     <message><source>Select a candidate file and lines in the diff view to anchor a comment.</source><translation>请在差异视图中选择候选文件和代码行以锚定批注。</translation></message>
+    <message><source>Save or discard the current comment before submitting the review.</source><translation>提交审阅前，请先保存或放弃当前批注。</translation></message>
+    <message><source>Discard comment</source><translation>放弃批注</translation></message>
+    <message><source>Draft anchor: v%1 · %2 (%3)</source><translation>草稿锚点：v%1 · %2（%3）</translation></message>
     <message><source>Anchor: %1 (%2)</source><translation>锚点：%1（%2）</translation></message>
     <message><source>[Outdated · Submitted · v%1]</source><translation>[已过期 · 已提交 · v%1]</translation></message>
     <message><source>[Outdated · v%1]</source><translation>[已过期 · v%1]</translation></message>
