@@ -61,6 +61,7 @@ public:
                                                     QString *error = nullptr);
     // Mutations compare the caller's session ID and revision under a per-node lock.
     // On success they refresh session; on failure they leave the caller's session unchanged.
+    // An existing comment ID updates the current draft in the same transaction.
     static bool saveComment(const QString &workspace, ReviewSession &session, const ReviewAnchor &anchor,
                             const QString &text, const QString &commentId = {}, QString *error = nullptr);
     static bool deleteComment(const QString &workspace, ReviewSession &session, const QString &commentId,
