@@ -670,3 +670,15 @@ add_test(NAME blueprint_v2_runtime COMMAND tst_blueprint_v2_runtime
     -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_v2_runtime-qt.txt,txt")
 set_tests_properties(blueprint_v2_runtime PROPERTIES TIMEOUT 120
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+set(review_store_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_review_store.moc")
+add_custom_command(OUTPUT "${review_store_moc}"
+    COMMAND Qt6::moc -o tst_review_store.moc "${CMAKE_CURRENT_SOURCE_DIR}/tst_review_store.cpp"
+    DEPENDS tst_review_store.cpp WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" VERBATIM)
+qt_add_executable(tst_review_store tst_review_store.cpp "${review_store_moc}")
+set_target_properties(tst_review_store PROPERTIES AUTOMOC OFF)
+target_include_directories(tst_review_store PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(tst_review_store PRIVATE BlueprintEditorCore Qt6::Test)
+add_test(NAME review_store COMMAND tst_review_store)
+set_tests_properties(review_store PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
