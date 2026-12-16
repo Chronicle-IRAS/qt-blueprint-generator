@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -579,6 +580,99 @@ private slots:
         QVERIFY(!error.isEmpty());
         QVERIFY(!ReviewStore::canApply(dir.path(), nodeId, "generation_1", &error));
         QVERIFY(!error.isEmpty());
+    }
+
+    void emptyBaselineRoundTripsAndRejectsMalformedSnapshot()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        QVERIFY(writeFile(formalFile(dir.path()), {}));
+        const auto first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", first, "identity", &error);
+        QVERIFY2(session, qPrintable(error));
+        auto loaded = ReviewStore::loadLatest(dir.path(), nodeId, &error);
+        QVERIFY2(loaded, qPrintable(error));
+        const auto file = findFile(*loaded, candidatePath);
+        QCOMPARE(file.baselineSha256, WorkspaceIo::sha256({}));
+        QVERIFY(file.baselineContent && file.baselineContent->isEmpty());
+        QVERIFY2(ReviewStore::submit(dir.path(), *loaded, &error), qPrintable(error));
+        auto bytes = QJsonDocument::fromJson(readFile(metadataPath(dir.path()))).toJson(QJsonDocument::Compact);
+        const QByteArray marker = "\"baselineContent\":\"\"";
+        QVERIFY(bytes.contains(marker));
+        bytes.replace(marker, "\"baselineContent\":\"!!!\"");
+        QVERIFY(writeFile(metadataPath(dir.path()), bytes));
+        QVERIFY(!ReviewStore::loadLatest(dir.path(), nodeId, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void editAndAcceptStartsFreshReviewWithEditedBaseline()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const auto first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", first, "identity", &error);
+        QVERIFY2(session, qPrintable(error));
+        auto preview = GenerationService::previewCandidate(dir.path(), "generation_1", nodeId, candidatePath, &error);
+        QVERIFY2(preview, qPrintable(error));
+        const QByteArray edited = "// reviewer edit\n";
+        QVERIFY2(GenerationService::acceptCandidate(dir.path(), *preview, true, edited, &error), qPrintable(error));
+        const auto next = result("// next candidate\n");
+        QVERIFY(persist(dir.path(), "generation_2", next));
+        auto fresh = ReviewStore::openInitial(dir.path(), "generation_2", next, "identity", &error);
+        QVERIFY2(fresh, qPrintable(error));
+        QVERIFY(fresh->id != session->id);
+        QCOMPARE(fresh->versions.size(), 1);
+        const auto file = findFile(*fresh, candidatePath);
+        QCOMPARE(file.baselineSha256, WorkspaceIo::sha256(edited));
+        QVERIFY(file.baselineContent && *file.baselineContent == edited);
+        QVERIFY2(ReviewStore::submit(dir.path(), *fresh, &error), qPrintable(error));
+        QCOMPARE(readFile(formalFile(dir.path())), edited);
+    }
+
+    void regenerationCannotAdoptPredecessorBytesAsBaseline()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const auto first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        auto session = ReviewStore::openInitial(dir.path(), "generation_1", first, "identity", &error);
+        QVERIFY2(session, qPrintable(error));
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+        QVERIFY(writeFile(formalFile(dir.path()), originalContent));
+        const auto next = result("// next candidate\n");
+        QVERIFY(persist(dir.path(), "generation_2", next));
+        QVERIFY(!ReviewStore::appendVersion(dir.path(), *session, "generation_2", next, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY2(ReviewStore::verifySubmission(dir.path(), *session, &error), qPrintable(error));
+    }
+
+    void acceptRespectsFirstReviewLockBeforeMetadataExists()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const auto first = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "generation_1", first));
+        QString error;
+        auto preview = GenerationService::previewCandidate(dir.path(), "generation_1", nodeId, candidatePath, &error);
+        QVERIFY2(preview, qPrintable(error));
+        QVERIFY(QDir(dir.path()).mkpath("reviews"));
+        QLockFile lock(dir.filePath("reviews/" + nodeId + ".lock"));
+        QVERIFY(lock.tryLock());
+        QVERIFY(!QFile::exists(metadataPath(dir.path())));
+        const auto manifest = dir.filePath("generation-manifest.json");
+        const auto before = readFile(manifest);
+        QVERIFY(!GenerationService::acceptCandidate(dir.path(), *preview, true, std::nullopt, &error));
+        QVERIFY(error.contains("busy"));
+        QCOMPARE(readFile(manifest), before);
+        QVERIFY(!QFile::exists(formalFile(dir.path())));
+        lock.unlock();
+        QVERIFY2(ReviewStore::openInitial(dir.path(), "generation_1", first, "identity", &error), qPrintable(error));
+        QVERIFY2(GenerationService::acceptCandidate(dir.path(), *preview, true, std::nullopt, &error), qPrintable(error));
     }
 
     void submittedReviewBlocksPreviouslyOpenedPreview()

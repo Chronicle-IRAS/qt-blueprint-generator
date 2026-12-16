@@ -9,7 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
-#include <QLockFile>
+#include "generation/review_lock.h"
 #include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
@@ -57,26 +57,6 @@ QString metadataRelative(const QString &nodeId)
 {
     return "reviews/" + nodeId + ".json";
 }
-
-QString lockPath(const QString &workspace, const QString &nodeId)
-{
-    return QDir(workspace).filePath("reviews/" + nodeId + ".lock");
-}
-
-struct ReviewLock
-{
-    QLockFile file;
-    explicit ReviewLock(const QString &workspace, const QString &nodeId)
-        : file(lockPath(workspace, nodeId))
-    {
-    }
-    bool acquire(QString *error)
-    {
-        file.setStaleLockTime(5000);
-        if (file.tryLock(1500)) return true;
-        return fail(error, QStringLiteral("Review metadata is busy"));
-    }
-};
 
 struct FileData
 {
@@ -129,16 +109,6 @@ int lineCount(const QByteArray &utf8)
     for (const char c : utf8)
         if (c == '\n') ++lines;
     return lines;
-}
-
-std::optional<QByteArray> snapshotBaseline(const QString &workspace, const QString &path,
-                                           const QString &baselineSha256)
-{
-    if (baselineSha256.isEmpty()) return std::nullopt;
-    std::optional<QByteArray> current;
-    if (!read(workspace, "generated-project/" + path, current, nullptr)) return std::nullopt;
-    if (!current || current->size() > kMaxFileBytes || sha256(*current) != baselineSha256) return std::nullopt;
-    return current;
 }
 
 bool readRaw(const QString &workspace, const QString &nodeId, std::optional<QByteArray> &bytes,
@@ -296,8 +266,9 @@ std::optional<Store> parseStore(const QString &nodeId, const QByteArray &bytes, 
                 fileKeys.insert(fileKey);
                 if (fileObject.contains("baselineContent")) {
                     if (!fileObject.value("baselineContent").isString()) { fail(error, QStringLiteral("Malformed review snapshot")); return std::nullopt; }
-                    const QByteArray decoded = QByteArray::fromBase64(fileObject.value("baselineContent").toString().toLatin1());
-                    if (decoded.isEmpty() || decoded.size() > kMaxFileBytes || file.baselineSha256.isEmpty()
+                    const QByteArray encoded = fileObject.value("baselineContent").toString().toLatin1();
+                    const QByteArray decoded = QByteArray::fromBase64(encoded);
+                    if (decoded.toBase64() != encoded || decoded.size() > kMaxFileBytes || file.baselineSha256.isEmpty()
                         || sha256(decoded) != file.baselineSha256) {
                         fail(error, QStringLiteral("Malformed review snapshot")); return std::nullopt;
                     }
@@ -460,7 +431,11 @@ bool consumeBatch(const QString &workspace, const QString &nodeId, const QString
         data.relativePath = path;
         data.candidateSha256 = digest;
         data.baselineSha256 = baseline;
-        data.baselineContent = snapshotBaseline(workspace, path, baseline);
+        std::optional<QByteArray> current;
+        if (!read(workspace, "generated-project/" + path, current, error)) return false;
+        if ((current ? sha256(*current) : QString()) != baseline)
+            return fail(error, QStringLiteral("Formal file changed since candidate persistence: ") + path);
+        if (current && current->size() <= kMaxFileBytes) data.baselineContent = *current;
         if (data.baselineContent) snapshotTotal += data.baselineContent->size();
         output.files.append(data);
     }
@@ -498,25 +473,6 @@ QSet<QString> currentGenerationIds(const Store &store)
     return ids;
 }
 
-bool verifyNoSilentRebase(const Store &store, const QVector<FileData> &files, QString *error)
-{
-    for (const FileData &file : files) {
-        const FileData *prior = nullptr;
-        for (int li = store.lineages.size() - 1; li >= 0 && !prior; --li) {
-            const QVector<VersionData> &versions = store.lineages.at(li).versions;
-            for (int vi = versions.size() - 1; vi >= 0; --vi) {
-                for (const FileData &candidate : versions.at(vi).files)
-                    if (candidate.relativePath == file.relativePath) { prior = &candidate; break; }
-                if (prior) break;
-            }
-        }
-        if (!prior) continue;
-        if (file.baselineSha256 != prior->baselineSha256 && file.baselineSha256 != prior->candidateSha256)
-            return fail(error, QStringLiteral("Regenerated candidate would silently rebase an external change: ") + file.relativePath);
-    }
-    return true;
-}
-
 bool validatePredecessorUnchanged(const QString &workspace, const QString &nodeId, const VersionData &tip,
                                   QString *error)
 {
@@ -549,7 +505,7 @@ bool verifyRegenerationGuards(const VersionData &tip, const QVector<FileData> &f
             if (file.relativePath == old.relativePath) { replacement = &file; break; }
         if (!replacement)
             return fail(error, QStringLiteral("Regenerated draft drops a predecessor candidate path: ") + old.relativePath);
-        if (replacement->baselineSha256 != old.baselineSha256 && replacement->baselineSha256 != old.candidateSha256)
+        if (replacement->baselineSha256 != old.baselineSha256)
             return fail(error, QStringLiteral("Regenerated candidate would silently rebase an external change: ") + old.relativePath);
     }
     return true;
@@ -645,8 +601,6 @@ std::optional<ReviewSession> ReviewStore::openInitial(const QString &workspace, 
     if (error) error->clear();
     if (!safeId(generationId) || !safeId(result.nodeId)) { fail(error, QStringLiteral("Invalid generation or node ID")); return std::nullopt; }
     if (sourceIdentity.size() > kMaxSourceIdentityBytes) { fail(error, QStringLiteral("Source identity is too large")); return std::nullopt; }
-    if (!QDir::isAbsolutePath(workspace) || !QFileInfo(workspace).isDir()) { fail(error, QStringLiteral("Workspace must be an existing directory")); return std::nullopt; }
-    if (!QDir().mkpath(QDir(workspace).filePath("reviews"))) { fail(error, QStringLiteral("Cannot prepare review metadata directory")); return std::nullopt; }
     ReviewLock lock(workspace, result.nodeId);
     if (!lock.acquire(error)) return std::nullopt;
 
@@ -665,7 +619,7 @@ std::optional<ReviewSession> ReviewStore::openInitial(const QString &workspace, 
 
     BatchFiles batch;
     if (!consumeBatch(workspace, result.nodeId, generationId, result, batch, error)) return std::nullopt;
-    if (!verifyNoSilentRebase(store, batch.files, error)) return std::nullopt;
+    // A new lineage starts from its own persisted batch, including any accepted edits.
     store.nodeId = result.nodeId;
     store.blueprintSha256 = batch.blueprintSha256;
     store.sourceIdentity = sourceIdentity;
