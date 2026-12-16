@@ -89,6 +89,8 @@ qt_add_library(BlueprintEditorCore STATIC
     src/generation/prompt_compiler.h
     src/generation/project_scaffolder.cpp
     src/generation/project_scaffolder.h
+    src/generation/review_feedback_formatter.cpp
+    src/generation/review_feedback_formatter.h
     src/generation/runtime_assembler.cpp
     src/generation/runtime_assembler.h
     src/generation/blueprint_v2_runtime.cpp
