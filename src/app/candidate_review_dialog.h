@@ -3,9 +3,12 @@
 #include "blueprint/blueprint_document.h"
 #include "generation/generation_service.h"
 #include "generation/project_scaffolder.h"
+#include "generation/review_store.h"
 #include <QDialog>
 #include <functional>
 #include <memory>
+
+struct CandidateBatch;
 
 class CandidateReviewDialog final : public QDialog
 {
@@ -14,12 +17,37 @@ public:
     // Optional guard rechecked before writing Accept/Reject/Cancel or refreshing previews.
     // Legacy callers omit it and preserve existing behavior untouched.
     using ContextGuard = std::function<bool(QString *error)>;
+    using RegenerateHandler = std::function<bool(const ReviewSession &submitted, QString *error)>;
+    using CancelRegenerateHandler = std::function<void()>;
+
+    struct ReviewIntegration {
+        ReviewSession session;
+        RegenerateHandler regenerate;
+        CancelRegenerateHandler cancelRegenerate;
+    };
+
+    // Legacy constructor: optional review integration disabled; preserves all existing behavior.
     CandidateReviewDialog(const BlueprintDocument &snapshot, const QString &workspace,
                           const QString &generationId, const GenerationResult &result,
                           QWidget *parent = nullptr,
                           ProjectScaffolder::Mode mode = ProjectScaffolder::Mode::ModulesOnly,
                           ContextGuard contextGuard = {});
+
+    // P2C review-enabled constructor: initial or resumed ReviewSession.
+    CandidateReviewDialog(const BlueprintDocument &snapshot, const QString &workspace,
+                          ReviewIntegration review,
+                          QWidget *parent = nullptr,
+                          ProjectScaffolder::Mode mode = ProjectScaffolder::Mode::ModulesOnly,
+                          ContextGuard contextGuard = {});
+
     void invalidateContext();
+    void handleRegenerationSucceeded(const CandidateBatch &batch);
+    void handleRegenerationFailed(const QString &errorMessage);
+    void handleRegenerationCancelled();
+    bool isRegenerating() const;
+    QString reviewNodeId() const;
+    QString reviewWorkspace() const;
+
     ~CandidateReviewDialog() override;
     void reject() override;
 protected:

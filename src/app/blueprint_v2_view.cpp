@@ -1463,7 +1463,7 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
     }
 
     m_suppressLayoutNotifications = true;
-    const QSignalBlocker blocked(m_scene);
+    QSignalBlocker blocked(m_scene);
 
     QVector<V2NodeItem *> items;
     items.reserve(nodes.size());
@@ -1601,6 +1601,8 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
                    + relationships.join(QLatin1Char('\n'));
     m_diagnostics->setPlainText(diagnostics);
 
+    // The view must receive sceneRectChanged before centering on the saved viewport.
+    blocked.unblock();
     expandSceneRect(preserveViewport ? &preservedCenter : nullptr,
                     preserveViewport ? preservedZoom : 0.0);
     m_suppressLayoutNotifications = false;

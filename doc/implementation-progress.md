@@ -4,6 +4,12 @@
 
 ## 当前状态
 
+- P2C 在 `feature/p2c-ai-review` 集成，基线为 PR #65 合入后的 `d8c4b2d`。Qt 审阅支持原文和候选差异、按文件与行范围添加意见、保存草稿、按版本恢复，以及提交意见后生成下一版。编辑草稿会原子更新原评论。旧候选只能查阅，应用文件仍经过现有候选校验。
+- Windows 实测用 Qt 原生控件和生产 AI 客户端完成两轮返工。临时 HTTPS 转发调用 Claude Code 的 `deepseek-flash[1M]` 共 3 次。测试跨两个文件提交行级意见，关闭并重开编辑器后恢复草稿与历史，查阅旧版后提交第二轮意见，只接受最终版。
+- 最终版在 Qt 编辑器构建和导出成功。工作区应用和独立重建的导出应用均显示 `P2C Review Round Three` 并以 0 退出。导出工程 `scaffold_smoke` 通过，最终候选、正式文件和导出文件的 SHA-256 一致，源蓝图在应用与导出过程中保持原始字节。Runtime v2 生成清单仍为六字段。
+- TypeScript 类型检查通过，Vitest 542/542（15 文件）。Windows Qt 6.9.3 / MinGW 的全量构建通过，CTest 38/38（409.00 秒），包含真实 ReviewStore、重新生成和审阅 UI。Blueprint v2 GUI 套件 123 通过，0 失败，0 跳过。
+- 画布重建时先向 QGraphicsView 发出场景范围变更，再恢复保存的视口。P2B 记录的离屏视口恢复用例在 P2C 全量回归中通过。
+
 - P2B 使用 `feature/p2b-qt-generation`，基线为 PR #64 合入后的 `184a19a`。Qt 编辑器复用 Node Reader 的一次性通信执行 v2 编译，并把验证后的 TargetIR 交给原有 Runtime v2 生成器。Candidate Review 仍逐项人工确认。
 - 最终 Windows 验收通过 Qt 原生控件驱动 Load、Generate、Review、Accept、Build、Export。生产 AI 客户端连接经进程内 CA 验证的本机 HTTPS 测试端点。工作区应用和导出目录独立重新构建的应用均显示 `P2B Greeting` 窗口并正常退出（0），导出工程的 `scaffold_smoke` 通过。原始蓝图 SHA-256 保持一致，生成清单为 Runtime v2 六字段。
 - TypeScript typecheck 通过，完整 Vitest 542/542 通过（15 文件）。Windows 全量 CMake 构建通过，CTest 34/35 通过，新增 P2B GUI 用例和编译桥接用例全部通过。唯一失败的画布视口恢复用例 `v2LayoutDragUpdatesEdgesMidDragAndPersistsViewport` 在未修改的 P1.2E 基线中也能复现。

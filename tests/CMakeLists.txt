@@ -95,6 +95,26 @@ add_test(NAME candidate_review_dialog COMMAND tst_candidate_review_dialog)
 set_tests_properties(candidate_review_dialog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
+set(p2c_review_ui_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_p2c_review_ui.moc")
+add_custom_command(OUTPUT "${p2c_review_ui_moc}"
+    COMMAND Qt6::moc -o tst_p2c_review_ui.moc "${CMAKE_CURRENT_SOURCE_DIR}/tst_p2c_review_ui.cpp"
+    DEPENDS tst_p2c_review_ui.cpp WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" VERBATIM)
+qt_add_executable(tst_p2c_review_ui tst_p2c_review_ui.cpp "${p2c_review_ui_moc}")
+set_target_properties(tst_p2c_review_ui PROPERTIES AUTOMOC OFF)
+target_include_directories(tst_p2c_review_ui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(tst_p2c_review_ui PRIVATE BlueprintEditorCore Qt6::Test)
+target_compile_definitions(tst_p2c_review_ui PRIVATE
+    V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
+    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
+if(TARGET blueprint_v2_reader)
+    add_dependencies(tst_p2c_review_ui blueprint_v2_reader)
+endif()
+add_test(NAME p2c_review_ui COMMAND tst_p2c_review_ui)
+set_tests_properties(p2c_review_ui PROPERTIES TIMEOUT 300
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 set(generation_controller_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_generation_controller.moc")
 add_custom_command(OUTPUT "${generation_controller_moc}"
     COMMAND Qt6::moc -o tst_generation_controller.moc "${CMAKE_CURRENT_SOURCE_DIR}/tst_generation_controller.cpp"
