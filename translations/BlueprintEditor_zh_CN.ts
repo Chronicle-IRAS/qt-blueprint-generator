@@ -2,6 +2,29 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="zh_CN" sourcelanguage="en">
 <context>
+    <name>BlueprintV2ProjectDialog</name>
+    <message><source>New Blueprint v2 project</source><translation>新建蓝图 v2 工程</translation></message>
+    <message><source>Browse...</source><translation>浏览…</translation></message>
+    <message><source>Project directory</source><translation>工程目录</translation></message>
+    <message><source>Project ID</source><translation>工程 ID</translation></message>
+    <message><source>Project name</source><translation>工程名称</translation></message>
+    <message><source>Trusted declaration bundle</source><translation>可信声明文件</translation></message>
+    <message><source>Target</source><translation>目标</translation></message>
+    <message><source>Available node types</source><translation>可用节点类型</translation></message>
+    <message><source>Select an independent trusted declaration bundle to list targets. No plugins are installed or executed.</source><translation>选择独立的可信声明文件以列出目标。不会安装或执行任何插件。</translation></message>
+    <message><source>Catalog</source><translation>节点库</translation></message>
+    <message><source>Create</source><translation>创建</translation></message>
+    <message><source>Cancel</source><translation>取消</translation></message>
+    <message><source>Cannot read the trusted declaration bundle.</source><translation>无法读取可信声明文件。</translation></message>
+    <message><source>Invalid trusted declaration bundle JSON.</source><translation>可信声明文件的 JSON 无效。</translation></message>
+    <message><source>Invalid trusted declaration bundle: descriptors and trustedLocks are required.</source><translation>可信声明文件必须包含 descriptors 和 trustedLocks。</translation></message>
+    <message><source>Catalog unavailable: %1</source><translation>节点库不可用：%1</translation></message>
+    <message><source>Loading catalog…</source><translation>正在加载节点库…</translation></message>
+    <message><source>Supported targets: %1</source><translation>支持的目标：%1</translation></message>
+    <message><source>No trusted targets are available. Select an independent trusted declaration bundle.</source><translation>没有可用的可信目标。请选择独立的可信声明文件。</translation></message>
+    <message><source>%1 target(s), %2 node type(s) available.</source><translation>有 %1 个目标和 %2 种节点可用。</translation></message>
+</context>
+<context>
     <name>CandidateReviewDialog</name>
     <message><source>Conflict: this file contains manual or newer changes. Accepting requires overwrite confirmation.</source><translation>冲突：此文件包含手工修改或较新的更改，接受前必须确认覆盖。</translation></message>
     <message><source>Review generated candidates</source><translation>审核生成的候选文件</translation></message>
