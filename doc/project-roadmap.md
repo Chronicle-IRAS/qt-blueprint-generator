@@ -4,7 +4,7 @@
 
 Qt Desktop Editor 承担毕业设计要求的 Qt 图形界面、画布和本地工程交互；Qt Target Plugin 承担 Qt 目标工程生成。未来 Embedded Target Plugin 采用受支持的芯片、SDK 和工具链适配器，允许用户驱动作为黑盒接口绑定。毕业范围要求真实交叉编译有效的目标工程，不要求烧录或硬件运行。工作区继续服务于生成、人工评审和返工，不扩展为完整 IDE。
 
-当前能力已有蓝图编辑与工程持久化（语义与布局分开）、ExternalCode GUI 导入与验证、Qt 模块生成、候选审核、Workspace Editor 安全编辑、构建和导出。Runtime Assembly Phase 1 的 PR #50 已于 2026-10-11 合入 `main`，合并提交为 `843138c0a5f295eefaf1799a4a8e92656275f301`；真实 Runtime v2 有限样例验收于 2026-10-12 完成。行级评论与 AI 返工闭环仍未实现。
+当前能力已有蓝图编辑与工程持久化（语义与布局分开）、ExternalCode GUI 导入与验证、Qt 模块生成、候选审核、Workspace Editor 安全编辑、构建和导出。Runtime Assembly Phase 1 的 PR #50 已于 2026-10-11 合入 `main`，合并提交为 `843138c0a5f295eefaf1799a4a8e92656275f301`；真实 Runtime v2 有限样例验收于 2026-10-12 完成。PR #69 已完成行级评论与 AI 返工闭环。
 
 ## P1.2E · Blueprint v2 交互画布与布局
 
@@ -36,8 +36,9 @@ P1.2C 的桌面查看入口已连接 TS Reader/Registry：可打开 v2 工程、
 2. **P1 最小插件注册与 Qt GUI 接入**：P1.1 已实现[独立 TS Registry](../tools/schema-contracts/README.md#minimal-plugin-registry)，复用 P0.3 做原子批量登记/注销、依赖与引用复验、节点/类型/Target/Bridge 发现与精确查询，提供不可变快照、零插件与只读图验证。P1.2A 新增[独立 v2 JSON 文本读取 API](../tools/schema-contracts/README.md#read-only-blueprint-document-reader)，复用现有结构/语义/声明校验，返回原文、不可变解析数据及带 sourceIndex 的 KnownNode/UnknownNode 展示信息。缺插件、缺定义或锁不可信时保留节点；普通属性/端口语义错误不等于定义未知。所有读取结果均关闭生成。P1.2C 提供 Qt 查看与一次性 Node 通信，P1.2D 接入 B2 字段的受限预览/保存；通用节点编辑与动态执行仍未实现。Cordis/完整 Sidecar Host 仍为候选，不预建通用调度框架。
 3. **P2 Qt Target 适配器**从可信 Blueprint v2 文档构造 CoreGraphIR，按 Unit 投影后生成 Qt TargetIR。验收覆盖规范化摘要、独立 Unit 摘要、完整线性控制流及直接前驱的同名同类型绑定。目标工程生成继续使用现有 Schema 1 入口。转换边界见[架构说明](architecture/blueprint-schema-v2.md#p2-的-qt-转换边界)。
    - **P2B Qt 生成闭环**将已保存的 v2 工程经 TargetIR 转换成 Runtime v2 内存输入。桌面端复用生成器、人工候选审阅、Build 和 Export。导出的工程可独立构建。见[使用说明](project-usage-guide.md#825-blueprint-v2-生成)。
-   - **P2C AI 代码审阅**接入 Qt 行级 Diff 和评论，将一次提交的意见交给现有 AI Provider 返工。会话在工作区保存候选版本与评论锚点，每轮生成均需用户重新审阅。P2C 验收后再推进 P3。
-4. **P3 首个 Embedded Target**：后续选择一套明确支持的芯片/SDK/工具链和首批节点，验证完整目标工程及可审查产物，目前不预定具体选型。用户驱动 Snapshot 拟复用当前导入器的复制及哈希机制，Reference 模式需另行设计；AI 只接收接口摘要。
+   - **P2C AI 代码审阅**接入 Qt 行级 Diff 和评论，将一次提交的意见交给现有 AI Provider 返工。会话在工作区保存候选版本与评论锚点，每轮生成均需用户重新审阅。P2C 已在 PR #69 合入。
+   - **P2D 基础拓扑编辑**优先完成单 Build Unit 的新建、可信节点库、静态端口连线与撤销重做。验收从空目录出发，经 Qt 生成、人工审阅返工、构建和导出，最后独立构建导出工程。动态端口、跨 Unit 通信、完整 Plugin Host 和复杂分支运行时另行规划。
+4. **P3 首个 Embedded Target（暂缓）**：后续选择一套明确支持的芯片/SDK/工具链和首批节点，验证完整目标工程及可审查产物，目前不预定具体选型。用户驱动 Snapshot 拟复用当前导入器的复制及哈希机制，Reference 模式需另行设计；AI 只接收接口摘要。
 5. **P4 实际演示与产品验收**：在同一个 Qt 桌面编辑器选择 Qt 或 Embedded target，每份毕业演示蓝图执行一个 Build Unit，同 Unit 可包含多个与目标兼容的插件。分别实际验证 Qt 工程和首个 Embedded 完整工程的交叉编译；烧录、硬件运行及广泛芯片支持不作为毕业条件。P0.2 的 API/可读诊断只证明独立校验实现，不等于这些产品路径已验收。
 6. **后续多 Unit 生成与通信**：Core 长期保持多 Unit 和显式 Channel 合法；未来 generation capability 对尚不支持的 multi-Unit/channel 明确拒绝，该限制不放进当前 Core validator。独立工程、构建和物理通信另行实现与验收。
 
