@@ -689,6 +689,19 @@ add_test(NAME blueprint_v2_gui COMMAND tst_blueprint_v2_gui
 set_tests_properties(blueprint_v2_gui PROPERTIES TIMEOUT 600 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
+qt_add_executable(tst_blueprint_v2_project tst_blueprint_v2_project.cpp)
+target_link_libraries(tst_blueprint_v2_project PRIVATE BlueprintEditorCore Qt6::Test)
+target_compile_definitions(tst_blueprint_v2_project PRIVATE
+    V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
+    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
+if(TARGET blueprint_v2_reader)
+    add_dependencies(tst_blueprint_v2_project blueprint_v2_reader)
+endif()
+add_test(NAME blueprint_v2_project COMMAND tst_blueprint_v2_project -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_v2_project-qt.txt,txt")
+set_tests_properties(blueprint_v2_project PROPERTIES TIMEOUT 300 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 qt_add_executable(tst_blueprint_v2_runtime tst_blueprint_v2_runtime.cpp)
 target_link_libraries(tst_blueprint_v2_runtime PRIVATE BlueprintEditorCore Qt6::Test)
 target_compile_definitions(tst_blueprint_v2_runtime PRIVATE

@@ -19,8 +19,11 @@ public:
     void load(const QString &directory, const QJsonObject &registry);
     void preview(const QString &sourceText, const QJsonArray &edits, const QJsonObject &registry);
     void save(const QString &directory, const QString &sourceText, const QString &sha256, const QJsonArray &edits, const QJsonObject &registry);
+    void catalog(const QJsonObject &registry);
+    void createProject(const QString &directory, const QString &projectId, const QString &projectName, const QString &targetId, const QJsonObject &registry);
+    void saveAs(const QString &directory, const QString &sourceText, const QJsonObject &registry);
     void compile(const QString &sourceText, const QString &expectedSha256, const QJsonObject &registry);
-    bool isSaving() const { return m_operation == "save" && !m_requestId.isEmpty(); }
+    bool isSaving() const { return (m_operation == "save" || m_operation == "create" || m_operation == "save-as") && !m_requestId.isEmpty(); }
     void cancel();
 signals:
     void finished(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
