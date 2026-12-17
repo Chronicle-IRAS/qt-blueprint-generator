@@ -55,3 +55,19 @@ it("uses the compiled relocated v2 load/preview/save closure and retains exact u
  const saved=send("save",{directory,sourceText,expectedSha256:loaded.result.sha256,edits});expect(saved.result).toMatchObject({status:"saved",writeState:"verified"});expect(readFileSync(resolve(directory,"blueprint.json"),"utf8")).toBe(sourceText.replace('"Reading pipeline"','"relocated edit"'));
  expect(send("load",{directory}).result.sha256).toBe(saved.result.sha256);
 },30000);
+it("routes compiled catalog/create/save-as lifecycle operations with echoed operations",()=>{
+ const registry=JSON.parse(readFileSync(resolve(cwd,"../../tests/fixtures/p2b-qt-generation/trust.json"),"utf8"));
+ const sourceText=readFileSync(resolve(cwd,"../../tests/fixtures/p2b-qt-generation/blueprint.json"),"utf8");
+ const base={protocolVersion:2,requestId:"p2d-cli",registry};
+ const send=(operation:string,payload:object)=>{const result=invoke(JSON.stringify({...base,operation,...payload}));expect(result.status,result.stderr).toBe(0);return JSON.parse(result.stdout);};
+ const listed=send("catalog",{});expect(listed).toMatchObject({protocolVersion:2,requestId:"p2d-cli",operation:"catalog",canGenerate:false,result:{status:"catalog",targets:[{targetId:"org.blueprint.qt/widgets",pluginId:"org.blueprint.qt"}]}});expect(listed.result.nodes).toHaveLength(4);
+ const created=resolve(temporary,"created-project");mkdirSync(created);
+ const createReply=send("create",{directory:created,projectId:"cli-created",projectName:"CLI Created",targetId:"org.blueprint.qt/widgets"});
+ expect(createReply).toMatchObject({protocolVersion:2,requestId:"p2d-cli",operation:"create",canGenerate:false,writable:true,result:{status:"loaded"},readResult:{status:"read",semanticValid:true},editTargets:{projectName:"CLI Created",nodes:[]}});
+ expect(JSON.parse(readFileSync(resolve(created,"blueprint.json"),"utf8"))).toMatchObject({schemaVersion:2,projectId:"cli-created",projectName:"CLI Created",units:[{id:"main",targetId:"org.blueprint.qt/widgets",pluginId:"org.blueprint.qt"}],nodes:[],edges:[],channels:[],driverBindings:[]});
+ const copied=resolve(temporary,"save-as-project");mkdirSync(copied);
+ const saveReply=send("save-as",{directory:copied,sourceText});
+ expect(saveReply).toMatchObject({protocolVersion:2,requestId:"p2d-cli",operation:"save-as",canGenerate:false,writable:true,result:{status:"loaded",sha256:expect.any(String)},readResult:{status:"read",sourceText}});
+ expect(readFileSync(resolve(copied,"blueprint.json"),"utf8")).toBe(sourceText);
+ const conflict=send("save-as",{directory:copied,sourceText});expect(conflict.result).toMatchObject({status:"failed",code:"CONFLICT",writeState:"not-written"});
+},30000);

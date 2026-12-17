@@ -97,14 +97,38 @@ bool validDocumentReply(const QJsonObject &reply, const QString &id, const QStri
         }
         return false;
     }
-    if (operation != "load" && operation != "preview" && operation != "save") return false;
+    if (operation == "catalog") {
+        if (reply["canGenerate"] != false || !reply["result"].isObject()) return false;
+        const auto result = reply["result"].toObject();
+        const auto status = result["status"].toString();
+        if (status == "failed") {
+            if (result.contains("canGenerate") && result["canGenerate"] != false) return false;
+            if (!stringFields(result, {"code", "message"})) return false;
+            if (result.contains("writeState") && result["writeState"] != "not-written") return false;
+            if (result.contains("diagnostics") && !validDiagnosticsArray(result["diagnostics"])) return false;
+            return true;
+        }
+        if (status != "catalog" || !result["targets"].isArray() || !result["nodes"].isArray()) return false;
+        for (const auto &value : result["targets"].toArray()) {
+            if (!value.isObject() || !stringFields(value.toObject(), {"targetId", "pluginId"})) return false;
+        }
+        for (const auto &value : result["nodes"].toArray()) {
+            if (!value.isObject()) return false;
+            const auto node = value.toObject();
+            if (!stringFields(node, {"typeId", "displayName", "category", "pluginId"}) || !node["supportedTargets"].isArray()) return false;
+            for (const auto &target : node["supportedTargets"].toArray()) if (!target.isString()) return false;
+        }
+        return true;
+    }
+    if (operation != "load" && operation != "preview" && operation != "save" && operation != "create" && operation != "save-as") return false;
     if (reply["canGenerate"] != false) return false;
     const bool success = status != "failed";
     if (result["canGenerate"] != false) return false;
     if (!success) {
         if (!result["code"].isString()) return false;
-        if (operation == "save" && result["writeState"] != "not-written" && result["writeState"] != "committed-unverified") return false;
-    } else if (status != (operation == "load" ? "loaded" : operation == "preview" ? "prepared" : "saved")) return false;
+        if ((operation == "save" || operation == "create" || operation == "save-as") &&
+            result["writeState"] != "not-written" && result["writeState"] != "committed-unverified") return false;
+    } else if (status != ((operation == "load" || operation == "create" || operation == "save-as") ? "loaded" : operation == "preview" ? "prepared" : "saved")) return false;
     if (status == "loaded" || status == "saved") {
         if (!isSha256Hex(result["sha256"])) return false;
         if (status == "saved" && result["writeState"] != "verified") return false;
@@ -195,6 +219,15 @@ void BlueprintV2Reader::read(const QString &sourceText, const QJsonObject &regis
 void BlueprintV2Reader::load(const QString &directory,const QJsonObject &registry) { dispatch({{"protocolVersion",2},{"operation","load"},{"directory",directory},{"registry",registry}}); }
 void BlueprintV2Reader::preview(const QString &source,const QJsonArray &edits,const QJsonObject &registry) { dispatch({{"protocolVersion",2},{"operation","preview"},{"sourceText",source},{"edits",edits},{"registry",registry}}); }
 void BlueprintV2Reader::save(const QString &directory,const QString &source,const QString &sha,const QJsonArray &edits,const QJsonObject &registry) { dispatch({{"protocolVersion",2},{"operation","save"},{"directory",directory},{"sourceText",source},{"expectedSha256",sha},{"edits",edits},{"registry",registry}}); }
+void BlueprintV2Reader::catalog(const QJsonObject &registry) {
+    dispatch({{"protocolVersion",2},{"operation","catalog"},{"registry",registry}});
+}
+void BlueprintV2Reader::createProject(const QString &directory, const QString &projectId, const QString &projectName, const QString &targetId, const QJsonObject &registry) {
+    dispatch({{"protocolVersion",2},{"operation","create"},{"directory",directory},{"projectId",projectId},{"projectName",projectName},{"targetId",targetId},{"registry",registry}});
+}
+void BlueprintV2Reader::saveAs(const QString &directory, const QString &sourceText, const QJsonObject &registry) {
+    dispatch({{"protocolVersion",2},{"operation","save-as"},{"directory",directory},{"sourceText",sourceText},{"registry",registry}});
+}
 void BlueprintV2Reader::compile(const QString &sourceText, const QString &expectedSha256, const QJsonObject &registry) {
     dispatch({{"protocolVersion",2},{"operation","compile"},{"sourceText",sourceText},{"expectedSha256",expectedSha256},{"registry",registry}});
 }
