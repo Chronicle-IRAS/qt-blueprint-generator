@@ -657,6 +657,19 @@ foreach(runtime_test IN ITEMS runtime_assembly runtime_end_to_end)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endforeach()
+qt_add_executable(tst_blueprint_v2_canvas tst_blueprint_v2_canvas.cpp)
+target_link_libraries(tst_blueprint_v2_canvas PRIVATE BlueprintEditorCore Qt6::Test)
+if(TARGET blueprint_v2_reader)
+    add_dependencies(tst_blueprint_v2_canvas blueprint_v2_reader)
+    target_compile_definitions(tst_blueprint_v2_canvas PRIVATE
+        V2_EDITOR_TRUST_FILE="${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor/trust.json"
+        V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+        V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
+endif()
+add_test(NAME blueprint_v2_canvas COMMAND tst_blueprint_v2_canvas -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_v2_canvas-qt.txt,txt")
+set_tests_properties(blueprint_v2_canvas PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 qt_add_executable(tst_blueprint_v2_layout tst_blueprint_v2_layout.cpp)
 target_link_libraries(tst_blueprint_v2_layout PRIVATE BlueprintEditorCore Qt6::Test)
 add_test(NAME blueprint_v2_layout COMMAND tst_blueprint_v2_layout)

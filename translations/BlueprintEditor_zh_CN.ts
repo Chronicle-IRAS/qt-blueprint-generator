@@ -773,6 +773,32 @@ Read-only snapshot
     <message><source>%1 nodes selected (source indices: %2).
 Select a single node to inspect its full properties and port snapshot.</source><translation>已选中 %1 个节点（源索引：%2）。
 选择单个节点以查看完整属性和端口快照。</translation></message>
+    <message><source>Undo</source><translation>撤销</translation></message>
+    <message><source>Redo</source><translation>重做</translation></message>
+    <message><source>Node Library</source><translation>节点库</translation></message>
+    <message><source>Add to Canvas</source><translation>添加到画布</translation></message>
+    <message><source>Properties</source><translation>属性</translation></message>
+    <message><source>Edit Properties…</source><translation>编辑属性…</translation></message>
+    <message><source>General</source><translation>常规</translation></message>
+    <message><source>Search nodes…</source><translation>搜索节点…</translation></message>
+    <message><source>All Categories</source><translation>所有分类</translation></message>
+    <message><source>No node types available</source><translation>没有可用的节点类型</translation></message>
+    <message><source>No matching nodes</source><translation>没有匹配的节点</translation></message>
+    <message><source>Undo (Ctrl+Z)</source><translation>撤销 (Ctrl+Z)</translation></message>
+    <message><source>Redo (Ctrl+Y / Ctrl+Shift+Z)</source><translation>重做 (Ctrl+Y / Ctrl+Shift+Z)</translation></message>
+    <message><source>Edge: %1
+Read-only snapshot
+</source><translation>连线：%1
+只读快照
+</translation></message>
+    <message><source>%1 edges selected: %2</source><translation>已选择 %1 条连线：%2</translation></message>
+    <message><source>Confirm Node Deletion</source><translation>确认删除节点</translation></message>
+    <message numerus="yes"><source>Deleting %n selected node(s) will also remove %1 connected edge(s):</source><translation><numerusform>删除选中的 %n 个节点还会移除以下 %1 条关联边：</numerusform></translation></message>
+    <message><source>Delete</source><translation>删除</translation></message>
+    <message><source>Delete Selected</source><translation>删除选中项</translation></message>
+    <message><source>Delete Node</source><translation>删除节点</translation></message>
+    <message><source>Delete Edge</source><translation>删除连线</translation></message>
+    <message><source>Add Node</source><translation>添加节点</translation></message>
 </context>
 <context>
     <name>BlueprintV2Reader</name>
