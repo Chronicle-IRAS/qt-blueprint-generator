@@ -543,6 +543,7 @@
     <message><source>Blueprint v2 Save As failed; original project retained.</source><translation>蓝图 v2 另存失败，已保留原工程。</translation></message>
     <message><source>Finish the active build before creating Blueprint v2.</source><translation>请等待当前构建完成后再创建蓝图 v2。</translation></message>
     <message><source>Directory, project ID, project name, target ID, and trusted registry are required.</source><translation>请提供目录、工程 ID、工程名称、目标 ID 和可信注册表。</translation></message>
+    <message><source>Project created, but the current draft changed. Open the new project separately.</source><translation>工程已创建。当前草稿有新修改，已保留在原工程中。请另行打开新工程。</translation></message>
     <message><source>Creating Blueprint v2 project…</source><translation>正在创建蓝图 v2 工程…</translation></message>
     <message><source>Saving Blueprint v2 as…</source><translation>正在另存蓝图 v2…</translation></message>
     <message><source>Blueprint v2 Save As verification failed: saved bytes or SHA-256 did not match accepted draft; original project retained.</source><translation>蓝图 v2 另存验证失败，保存字节或 SHA-256 与草稿不匹配。已保留原工程。</translation></message>

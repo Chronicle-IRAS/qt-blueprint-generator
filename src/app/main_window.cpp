@@ -1670,6 +1670,19 @@ void MainWindow::setV2ReaderConfiguration(const QString &node, const QString &en
 void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome) {
     const auto operation = m_v2Operation;
     m_v2Operation.clear();
+    // Verify before any transition prompt can discard the current draft.
+    if ((operation == "load" || operation == "create") && error.isEmpty()
+        && reply["result"].toObject()["status"] == "loaded"
+        && reply["result"].toObject()["sha256"].toString()
+            != WorkspaceIo::sha256(reply["readResult"].toObject()["sourceText"].toString().toUtf8())) {
+        m_pendingV2Directory.clear();
+        m_createOriginUnchanged = {};
+        statusBar()->showMessage(tr("Loaded Blueprint v2 hash does not match source text."));
+        updateModePermissions();
+        if (operation == "create") emit v2CreateFinished(false);
+        else emit v2LoadFinished(false);
+        return;
+    }
     if (operation == QLatin1String("load")) {
         if (m_pendingV2Directory.isEmpty()) return;
         const auto directory = m_pendingV2Directory;
@@ -1703,6 +1716,13 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             && reply.value(QStringLiteral("readResult")).toObject().value(QStringLiteral("status")).toString() == QLatin1String("read")
             && reply.value(QStringLiteral("writable")).toBool()
             && !m_buildService->isRunning();
+        const auto unchanged = std::move(m_createOriginUnchanged);
+        if (success && (!unchanged || !unchanged() || m_workspaceBrowser->hasUnsavedChanges())) {
+            statusBar()->showMessage(tr("Project created, but the current draft changed. Open the new project separately."));
+            updateModePermissions();
+            emit v2CreateFinished(false);
+            return;
+        }
         if (!success) {
             const QString msg = tr("Cannot create Blueprint v2: %1").arg(v2FailureDetail(reply, error));
             statusBar()->showMessage(msg);
@@ -1753,13 +1773,11 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         const QString targetDir = m_pendingV2SaveAsDirectory;
         const QString expectedSource = m_pendingV2SaveAsSourceText;
         const QString expectedSha = m_pendingV2SaveAsExpectedSha256;
-        const bool hadDirtyLayout = m_pendingV2SaveAsLayoutDirty;
-        const BlueprintV2Layout capturedLayout = m_pendingV2SaveAsLayout;
+        const bool hadDirtyLayout = m_v2LayoutDirty;
+        const BlueprintV2Layout capturedLayout = m_v2View->exportLayout();
         m_pendingV2SaveAsDirectory.clear();
         m_pendingV2SaveAsSourceText.clear();
         m_pendingV2SaveAsExpectedSha256.clear();
-        m_pendingV2SaveAsLayoutDirty = false;
-        m_pendingV2SaveAsLayout = {};
         const auto result = reply.value(QStringLiteral("result")).toObject();
         const QString returnedSource = reply.value(QStringLiteral("readResult")).toObject()
                                            .value(QStringLiteral("sourceText")).toString();
@@ -1972,14 +1990,6 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     m_v2CompileErrorCode.clear();
     m_v2LastGenerationError.clear();
     m_v2CompileState = V2CompileState::None;
-    const auto loadResult = reply["result"].toObject();
-    if (loadResult.value(QStringLiteral("sha256")).isString()
-        && loadResult.value(QStringLiteral("sha256")).toString() != m_v2BaselineSha256) {
-        m_v2CompileState = V2CompileState::Failed;
-        m_v2CompileErrorCode = QStringLiteral("SOURCE_DIGEST_MISMATCH");
-        m_v2CompileError = tr("Loaded Blueprint v2 hash does not match source text.");
-    }
-
     BlueprintV2Layout loadedLayout;
     bool layoutFound = false;
     QString layoutError;
@@ -2245,6 +2255,12 @@ void MainWindow::createV2Project(const QString &directory,
     cancelV2Load();
     m_pendingV2Directory = normalizedProjectDirectory(directory);
     m_pendingV2Registry = registry;
+    // A confirmed discard only covers the state visible when Create was dispatched.
+    m_createOriginUnchanged = [this, epoch = m_projectEpoch, interaction = m_v2InteractionEpoch,
+                               document = m_document, layout = m_scene->layoutSnapshot()] {
+        return epoch == m_projectEpoch && interaction == m_v2InteractionEpoch
+            && document == m_document && layout == m_scene->layoutSnapshot();
+    };
     m_v2Operation = QStringLiteral("create");
     updateModePermissions();
     statusBar()->showMessage(tr("Creating Blueprint v2 project…"));
@@ -2471,8 +2487,6 @@ bool MainWindow::saveProjectAs(const QString &directory)
         m_pendingV2SaveAsDirectory = normalizedProjectDirectory(trimmed);
         m_pendingV2SaveAsSourceText = acceptedSource;
         m_pendingV2SaveAsExpectedSha256 = WorkspaceIo::sha256(acceptedSource.toUtf8());
-        m_pendingV2SaveAsLayoutDirty = m_v2LayoutDirty;
-        m_pendingV2SaveAsLayout = m_v2View ? m_v2View->exportLayout() : BlueprintV2Layout{};
         m_v2Operation = QStringLiteral("save-as");
         updateModePermissions();
         statusBar()->showMessage(tr("Saving Blueprint v2 as…"));

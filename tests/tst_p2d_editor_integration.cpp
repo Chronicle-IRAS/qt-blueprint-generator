@@ -1184,6 +1184,164 @@ private slots:
         QVERIFY(w.findChild<QLabel *>(QStringLiteral("v2OperationStatus"))->text().contains(QStringLiteral("SHA-256")));
     }
 
+    void schema1EditDuringInFlightCreateBlocksSwitchAndPreservesChanges()
+    {
+        QTemporaryDir dirA, dirB, legacyDir;
+        QVERIFY(dirA.isValid() && dirB.isValid() && legacyDir.isValid());
+        const QJsonObject registry = editorTrustRegistry();
+
+        MainWindow w;
+        configure(w);
+        QSignalSpy created(&w, &MainWindow::v2CreateFinished);
+
+        // 1) Schema 1 document edit while async create is in flight must reject switch without losing edits.
+        w.createV2Project(dirA.path(), QStringLiteral("race-doc"), QStringLiteral("Race Doc"),
+                          QStringLiteral("org.blueprint.qt/widgets"), registry);
+        QVERIFY(w.addNodeOfType(NodeType::Start));
+        const BlueprintDocument expectedDoc = w.document();
+        QTRY_COMPARE_WITH_TIMEOUT(created.size(), 1, 25000);
+        QVERIFY(!created.constFirst().at(0).toBool());
+        QVERIFY(!w.isV2Mode());
+        QCOMPARE(w.document(), expectedDoc);
+        QVERIFY(w.isModified());
+
+        // 2) Schema 1 layout-only move while async create is in flight must also reject switch and keep position.
+        QVERIFY(w.saveProjectAs(legacyDir.path()));
+        QVERIFY(!w.isModified());
+        const QString nodeId = w.document().nodes.constFirst().id;
+        const QPointF movedPos = w.scene()->nodePosition(nodeId) + QPointF(120.0, 80.0);
+        w.createV2Project(dirB.path(), QStringLiteral("race-layout"), QStringLiteral("Race Layout"),
+                          QStringLiteral("org.blueprint.qt/widgets"), registry);
+        QVERIFY(w.scene()->moveNode(nodeId, movedPos));
+        QTRY_COMPARE_WITH_TIMEOUT(created.size(), 2, 25000);
+        QVERIFY(!created.at(1).at(0).toBool());
+        QVERIFY(!w.isV2Mode());
+        QVERIFY(w.isModified());
+        QCOMPARE(w.scene()->nodePosition(nodeId), movedPos);
+    }
+
+    void saveAsPreservesLatestLayoutMovedDuringInFlightWriteAndRestoresOnReopen()
+    {
+        QTemporaryDir projectDir, targetDir;
+        QVERIFY(projectDir.isValid() && targetDir.isValid());
+        copyQtProject(projectDir);
+        QFile::remove(BlueprintV2LayoutStore::pathForBlueprint(targetDir.filePath(QStringLiteral("blueprint.json"))));
+
+        MainWindow w;
+        configure(w);
+        w.resize(1100, 700);
+        w.show();
+        QCoreApplication::processEvents();
+
+        QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+        w.openV2Project(projectDir.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+        QVERIFY(loaded.constFirst().at(0).toBool());
+
+        QGraphicsView *graphics = w.v2View()->graphicsView();
+        QGraphicsItem *item = nodeItemForIndex(graphics->scene(), 0);
+        QVERIFY(item);
+        graphics->centerOn(item->sceneBoundingRect().center());
+        QCoreApplication::processEvents();
+        const QPointF beforePos = w.v2View()->nodePosition(0);
+        const QPoint start = graphics->mapFromScene(item->sceneBoundingRect().center());
+        const QPoint end = start + QPoint(80, 50);
+
+        QSignalSpy savedAs(&w, &MainWindow::v2SaveAsFinished);
+        QVERIFY(w.saveProjectAs(targetDir.path()));
+        // Immediately move node synchronously while save-as is still in flight.
+        QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        QMouseEvent move(QEvent::MouseMove, QPointF(end),
+                         QPointF(graphics->viewport()->mapToGlobal(end)),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(graphics->viewport(), &move);
+        QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, end);
+        const QPointF movedPos = w.v2View()->nodePosition(0);
+        QVERIFY(qAbs(movedPos.x() - beforePos.x()) > 1.0 || qAbs(movedPos.y() - beforePos.y()) > 1.0);
+
+        QTRY_COMPARE_WITH_TIMEOUT(savedAs.size(), 1, 25000);
+        QVERIFY(savedAs.constFirst().at(0).toBool());
+        QCOMPARE(w.projectDirectory(), QDir::cleanPath(QDir::fromNativeSeparators(targetDir.path())));
+        QVERIFY(!w.isV2LayoutModified());
+        const QPointF afterSaveAsPos = w.v2View()->nodePosition(0);
+        QVERIFY(qAbs(afterSaveAsPos.x() - movedPos.x()) <= 1e-3 && qAbs(afterSaveAsPos.y() - movedPos.y()) <= 1e-3);
+
+        // Reopen the Save As target and confirm the latest moved node position is restored.
+        w.openV2Project(targetDir.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 2, 25000);
+        QVERIFY(loaded.at(1).at(0).toBool());
+        const QPointF restoredPos = w.v2View()->nodePosition(0);
+        QVERIFY(qAbs(restoredPos.x() - movedPos.x()) <= 1e-3 && qAbs(restoredPos.y() - movedPos.y()) <= 1e-3);
+    }
+
+    void forgedLoadSha256IsRejectedBeforeReplacingCurrentProject()
+    {
+        QTemporaryDir projectA, projectB, runtime;
+        QVERIFY(projectA.isValid() && projectB.isValid() && runtime.isValid());
+        copyQtProject(projectA);
+        QJsonObject docB = QJsonDocument::fromJson(qtProjectJsonWithEditorLocks()).object();
+        docB.insert(QStringLiteral("projectName"), QStringLiteral("Forged Target B"));
+        writeBytes(projectB.filePath(QStringLiteral("blueprint.json")), QJsonDocument(docB).toJson());
+
+        const QByteArray cliUrl = QJsonDocument(QJsonArray{QStringLiteral(V2_READER_ENTRY)}).toJson(QJsonDocument::Compact);
+        const QByteArray script =
+            "const { spawn } = require('node:child_process');\n"
+            "let s = '';\n"
+            "process.stdin.on('data', d => s += d);\n"
+            "process.stdin.on('end', () => {\n"
+            "  const req = JSON.parse(s);\n"
+            "  const child = spawn(process.execPath, [" + cliUrl.mid(1, cliUrl.size() - 2) + "], { stdio: ['pipe', 'pipe', 'pipe'] });\n"
+            "  let out = '';\n"
+            "  child.stdout.on('data', d => out += d);\n"
+            "  child.on('exit', () => {\n"
+            "    const reply = JSON.parse(out);\n"
+            "    if (req.operation === 'load' && reply.result && typeof reply.result.sha256 === 'string') {\n"
+            "      reply.result.sha256 = '0'.repeat(64);\n"
+            "    }\n"
+            "    process.stdout.write(JSON.stringify(reply) + '\\n');\n"
+            "  });\n"
+            "  child.stdin.end(s);\n"
+            "});\n";
+        const QString forgedLoadPath = runtime.filePath(QStringLiteral("forged-load.cjs"));
+        writeBytes(forgedLoadPath, script);
+
+        // 1) Active v2 Project A must remain untouched when loading Project B with a forged result.sha256.
+        {
+            MainWindow w;
+            configure(w);
+            QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+            w.openV2Project(projectA.path(), editorTrustPath());
+            QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+            QVERIFY(loaded.constFirst().at(0).toBool());
+            const QString prevDir = w.projectDirectory();
+            const QString prevTitle = w.windowTitle();
+            const QString prevSource = w.v2AcceptedSourceText();
+
+            w.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), forgedLoadPath);
+            w.openV2Project(projectB.path(), editorTrustPath());
+            QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 2, 25000);
+            QVERIFY(!loaded.at(1).at(0).toBool());
+            QVERIFY(w.isV2Mode());
+            QCOMPARE(w.projectDirectory(), prevDir);
+            QCOMPARE(w.windowTitle(), prevTitle);
+            QCOMPARE(w.v2AcceptedSourceText(), prevSource);
+        }
+
+        // 2) Active Schema 1 project must also remain untouched when load returns a forged result.sha256.
+        {
+            MainWindow w;
+            QVERIFY(w.addNodeOfType(NodeType::Start));
+            const BlueprintDocument expectedDoc = w.document();
+            w.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), forgedLoadPath);
+            QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+            w.openV2Project(projectB.path(), editorTrustPath());
+            QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+            QVERIFY(!loaded.constFirst().at(0).toBool());
+            QVERIFY(!w.isV2Mode());
+            QCOMPARE(w.document(), expectedDoc);
+        }
+    }
+
     void multiUnitGuardAndSchema1Preserved()
     {
         QTemporaryDir multiDir, legacyDir;

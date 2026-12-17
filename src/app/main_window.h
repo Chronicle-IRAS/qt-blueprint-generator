@@ -244,8 +244,7 @@ private:
     QString m_v2Directory, m_v2CanonicalDirectory, m_pendingV2Directory;
     QString m_pendingV2SaveSourceText, m_pendingV2SaveExpectedSha256;
     QString m_pendingV2SaveAsDirectory, m_pendingV2SaveAsSourceText, m_pendingV2SaveAsExpectedSha256;
-    bool m_pendingV2SaveAsLayoutDirty = false;
-    BlueprintV2Layout m_pendingV2SaveAsLayout;
+    std::function<bool()> m_createOriginUnchanged;
     QString m_v2BaselineSourceText, m_v2BaselineSha256;
     quint64 m_v2LoadSerial = 0;
     V2CompileState m_v2CompileState = V2CompileState::None;
