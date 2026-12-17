@@ -1,0 +1,47 @@
+#pragma once
+
+#include <QDialog>
+#include <QJsonObject>
+
+class BlueprintV2Reader;
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QPushButton;
+class QTimer;
+
+class BlueprintV2ProjectDialog final : public QDialog {
+    Q_OBJECT
+public:
+    explicit BlueprintV2ProjectDialog(QWidget *parent = nullptr);
+
+    QString directory() const;
+    QString projectId() const;
+    QString projectName() const;
+    QString targetId() const;
+    QJsonObject registry() const;
+    void setConfiguration(const QString &node, const QString &entry);
+    void accept() override;
+
+private:
+    void scheduleCatalog();
+    void refreshCatalog();
+    bool readBundle(QString *error);
+    void handleReaderFinished(const QJsonObject &reply, const QString &error);
+    void updateAcceptState();
+
+    BlueprintV2Reader *m_reader = nullptr;
+    QLineEdit *m_directory = nullptr;
+    QLineEdit *m_projectId = nullptr;
+    QLineEdit *m_projectName = nullptr;
+    QLineEdit *m_bundle = nullptr;
+    QComboBox *m_targets = nullptr;
+    QListWidget *m_nodes = nullptr;
+    QLabel *m_status = nullptr;
+    QPushButton *m_accept = nullptr;
+    QTimer *m_catalogTimer = nullptr;
+    QJsonObject m_registry;
+    bool m_bundleValid = true;
+    bool m_catalogPending = false;
+};
