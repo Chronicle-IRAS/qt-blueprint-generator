@@ -204,9 +204,6 @@ function prepareScalarEdits(sourceText: string, edits: readonly BlueprintScalarE
 interface OrderedState {
   readonly text: string;
   readonly read: ReadDocument;
-  readonly nodeTokens: readonly string[];
-  readonly tokenCounter: number;
-  readonly touchedScalarTargets: Set<string>;
 }
 interface DocumentShape {
   readonly units: readonly Readonly<{ id: string; targetId: string; pluginId: string }>[];
@@ -218,7 +215,7 @@ interface DocumentShape {
 }
 const documentOf = (read: ReadDocument): DocumentShape => read.document as unknown as DocumentShape;
 type StepResult =
-  | { readonly ok: true; readonly text: string; readonly read: ReadDocument; readonly nodeTokens: readonly string[]; readonly tokenCounter: number }
+  | { readonly ok: true; readonly text: string; readonly read: ReadDocument }
   | { readonly ok: false; readonly failure: EditFailure };
 
 function requireSingleUnit(read: ReadDocument): EditFailure | undefined {
@@ -226,56 +223,6 @@ function requireSingleUnit(read: ReadDocument): EditFailure | undefined {
     return failure("TARGET_UNAVAILABLE", "Topology edits support a single-unit Blueprint only");
   }
   return undefined;
-}
-
-function applyOrderedScalarStep(state: OrderedState, index: JsonValueSpan, edit: BlueprintScalarEdit, registry: PluginRegistry): StepResult {
-  if (!scalar(edit.value)) return { ok: false, failure: failure("INVALID_EDIT", "Edits require finite JSON scalar values") };
-  let target: JsonValueSpan | undefined;
-  let targetKey: string | undefined;
-  let editedProperty: { sourceIndex: number; property: string } | undefined;
-  if (edit.kind === "project-name") {
-    if (typeof edit.value !== "string") return { ok: false, failure: failure("INVALID_EDIT", "Project name must be a string") };
-    targetKey = "project-name";
-    target = at(index, "projectName");
-  } else if (edit.kind === "node-property" || edit.kind === "port-name") {
-    if (!Number.isSafeInteger(edit.sourceIndex) || edit.sourceIndex < 0) return { ok: false, failure: failure("INVALID_EDIT", "A source array index is required") };
-    const node = state.read.nodes[edit.sourceIndex];
-    if (node?.kind !== "known") return { ok: false, failure: failure("TARGET_UNAVAILABLE", "Only a current KnownNode can be edited") };
-    const definition = registry.getNode(node.typeId, node.nodeDefinitionVersion)!.declaration;
-    const nodeSpan = at(at(index, "nodes"), edit.sourceIndex);
-    const token = state.nodeTokens[edit.sourceIndex] ?? `n${edit.sourceIndex}`;
-    if (edit.kind === "node-property") {
-      if (edit.property === "__proto__") return { ok: false, failure: failure("PROPERTY_CONTRACT", "The existing property evaluator cannot certify __proto__ edits") };
-      if (typeof edit.property !== "string" || !propertyEligible(node, definition, edit.property)) return { ok: false, failure: failure("TARGET_UNAVAILABLE", "Property must already be a directly declared scalar member") };
-      targetKey = `${token}:property:${edit.property}`;
-      target = at(at(nodeSpan, "properties"), edit.property);
-      editedProperty = { sourceIndex: edit.sourceIndex, property: edit.property };
-    } else {
-      if (typeof edit.value !== "string" || typeof edit.portId !== "string" || !Number.isSafeInteger(edit.portIndex) || edit.portIndex < 0) return { ok: false, failure: failure("INVALID_EDIT", "Port name requires an exact index and ID") };
-      if (!portEligible(node, definition, edit.portIndex, edit.portId)) return { ok: false, failure: failure("TARGET_UNAVAILABLE", "Port requires a unique static declaration at the supplied position") };
-      targetKey = `${token}:port:${edit.portIndex}`;
-      target = at(at(at(nodeSpan, "ports"), edit.portIndex), "name");
-    }
-  } else return { ok: false, failure: failure("INVALID_EDIT", "Unsupported edit kind") };
-  if (targetKey && state.touchedScalarTargets.has(targetKey)) {
-    return { ok: false, failure: failure("OVERLAPPING_EDITS", "Repeated or overlapping edits are not supported") };
-  }
-  if (!target || target.kind !== "scalar") return { ok: false, failure: failure("TARGET_UNAVAILABLE", "Target scalar was not found") };
-  const length = literalLength(edit.value);
-  if (length > JSON_SPAN_LIMITS.sourceLength) return { ok: false, failure: failure("RESOURCE_LIMIT", "Replacement exceeds the source length limit") };
-  if (state.text.length + length - (target.end - target.start) > JSON_SPAN_LIMITS.sourceLength) {
-    return { ok: false, failure: failure("RESOURCE_LIMIT", "Candidate exceeds the length limit") };
-  }
-  const nextText = applyTextRanges(state.text, [{ start: target.start, end: target.end, text: Object.is(edit.value, -0) ? "-0" : JSON.stringify(edit.value) }]);
-  const after = readBlueprintDocument(nextText, registry);
-  if (after.status !== "read") return { ok: false, failure: failure("CANDIDATE_REJECTED", "Edited document does not satisfy Blueprint v2", after.diagnostics) };
-  if (editedProperty) {
-    const contractFailure = checkEditedPropertyContracts(state.read, after, registry,
-      new Map([[editedProperty.sourceIndex, new Set([editedProperty.property])]]));
-    if (contractFailure) return { ok: false, failure: contractFailure };
-  }
-  if (targetKey) state.touchedScalarTargets.add(targetKey);
-  return { ok: true, text: nextText, read: after, nodeTokens: state.nodeTokens, tokenCounter: state.tokenCounter };
 }
 
 function requiredPluginClosure(registry: PluginRegistry, initial: readonly string[]): Set<string> {
@@ -399,11 +346,7 @@ function applyAddNodeStep(state: OrderedState, index: JsonValueSpan, edit: Extra
   if (!dependencyLocksComplete || dependencyDiagnostics.length) {
     return { ok: false, failure: failure("CANDIDATE_REJECTED", "Added node provider/target dependency locks are incomplete", after.diagnostics) };
   }
-  const token = `n${state.tokenCounter}`;
-  return {
-    ok: true, text: nextText, read: after,
-    nodeTokens: [...state.nodeTokens, token], tokenCounter: state.tokenCounter + 1,
-  };
+  return { ok: true, text: nextText, read: after };
 }
 
 function countPortConnections(read: ReadDocument, nodeId: string, portId: string): number {
@@ -511,7 +454,7 @@ function applyAddEdgeStep(state: OrderedState, index: JsonValueSpan, edit: Extra
   if (endpointContractMismatch || edgeViolations.length || endpointContractViolations.length || cardinalityViolations.length) {
     return { ok: false, failure: failure("CANDIDATE_REJECTED", "Added edge violates the Blueprint connection contract", after.diagnostics) };
   }
-  return { ok: true, text: nextText, read: after, nodeTokens: state.nodeTokens, tokenCounter: state.tokenCounter };
+  return { ok: true, text: nextText, read: after };
 }
 
 function applyRemoveNodeStep(state: OrderedState, index: JsonValueSpan, edit: Extract<BlueprintTopologyEdit, { kind: "remove-node" }>, registry: PluginRegistry): StepResult {
@@ -567,9 +510,7 @@ function applyRemoveNodeStep(state: OrderedState, index: JsonValueSpan, edit: Ex
   if (nextText.length > JSON_SPAN_LIMITS.sourceLength) return { ok: false, failure: failure("RESOURCE_LIMIT", "Candidate exceeds the length limit") };
   const after = readBlueprintDocument(nextText, registry);
   if (after.status !== "read") return { ok: false, failure: failure("CANDIDATE_REJECTED", "Edited document does not satisfy Blueprint v2", after.diagnostics) };
-  const nodeTokens = [...state.nodeTokens];
-  nodeTokens.splice(node.sourceIndex, 1);
-  return { ok: true, text: nextText, read: after, nodeTokens, tokenCounter: state.tokenCounter };
+  return { ok: true, text: nextText, read: after };
 }
 
 function applyRemoveEdgeStep(state: OrderedState, index: JsonValueSpan, edit: Extract<BlueprintTopologyEdit, { kind: "remove-edge" }>, registry: PluginRegistry): StepResult {
@@ -600,7 +541,7 @@ function applyRemoveEdgeStep(state: OrderedState, index: JsonValueSpan, edit: Ex
   if (nextText.length > JSON_SPAN_LIMITS.sourceLength) return { ok: false, failure: failure("RESOURCE_LIMIT", "Candidate exceeds the length limit") };
   const after = readBlueprintDocument(nextText, registry);
   if (after.status !== "read") return { ok: false, failure: failure("CANDIDATE_REJECTED", "Edited document does not satisfy Blueprint v2", after.diagnostics) };
-  return { ok: true, text: nextText, read: after, nodeTokens: state.nodeTokens, tokenCounter: state.tokenCounter };
+  return { ok: true, text: nextText, read: after };
 }
 
 function prepareOrderedBlueprintEdits(sourceText: string, edits: readonly BlueprintEdit[], registry: PluginRegistry): BlueprintEditPreparationResult {
@@ -615,36 +556,35 @@ function prepareOrderedBlueprintEdits(sourceText: string, edits: readonly Bluepr
   catch (error) { return failure(error instanceof JsonSpanError && error.code !== "JSON_PARSE_ERROR" ? error.code : "SOURCE_REJECTED", "Source cannot be indexed safely"); }
   const initial = readBlueprintDocument(sourceText, registry);
   if (initial.status !== "read") return failure("SOURCE_REJECTED", "Source does not satisfy Blueprint v2", initial.diagnostics);
-  let state: OrderedState = {
-    text: sourceText,
-    read: initial,
-    nodeTokens: initial.nodes.map((_, sourceIndex) => `n${sourceIndex}`),
-    tokenCounter: initial.nodes.length,
-    touchedScalarTargets: new Set<string>(),
-  };
+  let state: OrderedState = { text: sourceText, read: initial };
   let index: JsonValueSpan | undefined = initialIndex;
-  for (const edit of edits) {
+  const isScalarEdit = (e: BlueprintEdit) => e?.kind === "project-name" || e?.kind === "node-property" || e?.kind === "port-name";
+  for (let i = 0; i < edits.length;) {
+    const edit = edits[i++];
     if (!edit || typeof edit !== "object") return failure("INVALID_EDIT", "Edit must be an object");
+    // Structural edits establish a new source-index space. Within each scalar
+    // segment reuse the original overlap and property-schema checks.
+    if (isScalarEdit(edit)) {
+      const start = i - 1;
+      while (i < edits.length && isScalarEdit(edits[i])) ++i;
+      const prepared = prepareScalarEdits(state.text, edits.slice(start, i) as BlueprintScalarEdit[], registry);
+      if (prepared.status === "failed") return prepared;
+      state = { text: prepared.sourceText, read: prepared.readResult };
+      index = undefined;
+      continue;
+    }
     if (!index) {
       try { index = indexJsonValueSpans(state.text); }
       catch (error) { return failure(error instanceof JsonSpanError && error.code !== "JSON_PARSE_ERROR" ? error.code : "SOURCE_REJECTED", "Source cannot be indexed safely"); }
     }
     let result: StepResult;
-    if (edit.kind === "project-name" || edit.kind === "node-property" || edit.kind === "port-name") {
-      result = applyOrderedScalarStep(state, index, edit, registry);
-    } else if (edit.kind === "add-node") result = applyAddNodeStep(state, index, edit, registry);
+    if (edit.kind === "add-node") result = applyAddNodeStep(state, index, edit, registry);
     else if (edit.kind === "remove-node") result = applyRemoveNodeStep(state, index, edit, registry);
     else if (edit.kind === "add-edge") result = applyAddEdgeStep(state, index, edit, registry);
     else if (edit.kind === "remove-edge") result = applyRemoveEdgeStep(state, index, edit, registry);
     else return failure("INVALID_EDIT", "Unsupported edit kind");
     if (!result.ok) return result.failure;
-    state = {
-      text: result.text,
-      read: result.read,
-      nodeTokens: result.nodeTokens,
-      tokenCounter: result.tokenCounter,
-      touchedScalarTargets: state.touchedScalarTargets,
-    };
+    state = { text: result.text, read: result.read };
     index = undefined;
   }
   if (registry.snapshot() !== snapshot) return failure("REGISTRY_CHANGED", "Registry authority changed during preparation");

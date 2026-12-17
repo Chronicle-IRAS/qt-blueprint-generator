@@ -408,6 +408,7 @@ it("replays mixed edits in order, updates sourceIndex by step, and rolls back fa
   const built = prepared(prepareBlueprintEdits(source, [
     { kind: "add-node", nodeId: "gone", typeId: "org.blueprint.qt/start", unitId: "main" },
     { kind: "add-node", nodeId: "keep", typeId: "org.blueprint.qt/logic-module", unitId: "main" },
+    { kind: "node-property", sourceIndex: 1, property: "description", value: "before removal" },
     { kind: "remove-node", nodeId: "gone", edgeIds: [] },
     // sourceIndex 0 now refers to "keep" after removal.
     { kind: "node-property", sourceIndex: 0, property: "description", value: "after removal" },
