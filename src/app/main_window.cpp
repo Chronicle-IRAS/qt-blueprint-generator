@@ -1,6 +1,7 @@
 #include "app/main_window.h"
 #include "app/workspace_browser_widget.h"
 #include "app/blueprint_v2_layout.h"
+#include "app/blueprint_v2_project_dialog.h"
 #include "app/blueprint_v2_reader.h"
 #include "app/blueprint_v2_view.h"
 #include "app/blueprint_v2_edit_dialog.h"
@@ -29,6 +30,7 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDockWidget>
@@ -42,6 +44,7 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QSet>
+#include <QStandardPaths>
 #include <QStackedWidget>
 #include <QStringDecoder>
 #include <QTimer>
@@ -720,14 +723,23 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_v2View = new BlueprintV2View(this); m_canvasStack->addWidget(m_v2View);
     setCentralWidget(m_canvasStack);
     m_v2LayoutStore = std::make_unique<BlueprintV2LayoutStore>();
+    m_v2NodeExecutable = QStandardPaths::findExecutable(QStringLiteral("node"));
+    m_v2ReaderEntry = QDir(QCoreApplication::applicationDirPath())
+                          .filePath(QStringLiteral("v2-reader/tools/schema-contracts/blueprint-reader-cli.js"));
     m_v2Reader = new BlueprintV2Reader(this);
     m_v2Compiler = new BlueprintV2Reader(this);
+    m_v2CatalogReader = new BlueprintV2Reader(this);
     m_v2BlueprintWatcher = new QFileSystemWatcher(this);
     connect(m_v2Reader,&BlueprintV2Reader::finished,this,&MainWindow::finishV2Operation);
     connect(m_v2Compiler,&BlueprintV2Reader::finished,this,&MainWindow::finishV2Compile);
+    connect(m_v2CatalogReader,&BlueprintV2Reader::finished,this,&MainWindow::finishV2Catalog);
     connect(m_v2BlueprintWatcher,&QFileSystemWatcher::fileChanged,this,&MainWindow::onV2BlueprintDiskChanged);
     connect(m_v2BlueprintWatcher,&QFileSystemWatcher::directoryChanged,this,&MainWindow::onV2BlueprintDiskChanged);
     connect(m_v2View,&BlueprintV2View::editRequested,this,&MainWindow::editV2Values);
+    connect(m_v2View,&BlueprintV2View::editPropertiesRequested,this,&MainWindow::editV2Values);
+    connect(m_v2View,&BlueprintV2View::topologyRequested,this,&MainWindow::requestV2TopologyEdits);
+    connect(m_v2View,&BlueprintV2View::undoRequested,this,&MainWindow::undoV2);
+    connect(m_v2View,&BlueprintV2View::redoRequested,this,&MainWindow::redoV2);
     connect(m_v2View,&BlueprintV2View::saveLayoutRequested,this,[this]{ saveV2Layout(); });
     connect(m_v2View,&BlueprintV2View::selectionChanged,this,[this]{
         if (!m_v2Mode) return;
@@ -757,9 +769,11 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     };
     m_newProjectAction = addFileAction(tr("New"), QStringLiteral("newProjectAction"), QKeySequence::New);
     m_openProjectAction = addFileAction(tr("Open..."), QStringLiteral("openProjectAction"), QKeySequence::Open);
+    m_newV2Action = m_fileMenu->addAction(tr("New Blueprint v2...")); m_newV2Action->setObjectName(QStringLiteral("newV2ProjectAction"));
     m_openV2Action = m_fileMenu->addAction(tr("Open Blueprint v2...")); m_openV2Action->setObjectName("openV2ProjectAction");
     m_saveV2LayoutAction = m_fileMenu->addAction(tr("Save Blueprint v2 layout")); m_saveV2LayoutAction->setObjectName(QStringLiteral("saveV2LayoutAction")); m_saveV2LayoutAction->setEnabled(false);
     m_exitV2Action = m_fileMenu->addAction(tr("Return to Schema 1 project")); m_exitV2Action->setObjectName("exitV2ModeAction"); m_exitV2Action->setEnabled(false);
+    connect(m_newV2Action, &QAction::triggered, this, &MainWindow::chooseNewV2Project);
     connect(m_openV2Action, &QAction::triggered, this, &MainWindow::chooseOpenV2Project);
     connect(m_saveV2LayoutAction, &QAction::triggered, this, [this] { saveV2Layout(); });
     connect(m_exitV2Action, &QAction::triggered, this, &MainWindow::exitV2Mode);
@@ -803,7 +817,9 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_blueprintToolbar->addAction(m_cancelConnectionAction);
     m_blueprintToolbar->addSeparator();
     m_toolbarUndoAction = m_blueprintToolbar->addAction(tr("Undo"));
+    m_toolbarUndoAction->setObjectName(QStringLiteral("toolbarUndoAction"));
     m_toolbarRedoAction = m_blueprintToolbar->addAction(tr("Redo"));
+    m_toolbarRedoAction->setObjectName(QStringLiteral("toolbarRedoAction"));
     m_blueprintToolbar->addSeparator();
     m_toolbarBuildAction = m_blueprintToolbar->addAction(tr("Build"));
     m_toolbarBuildAction->setObjectName(QStringLiteral("toolbarBuildAction"));
@@ -813,7 +829,9 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_editMenu = menuBar()->addMenu(tr("Edit"));
     m_editMenu->setObjectName(QStringLiteral("editMenu"));
     m_menuUndoAction = m_editMenu->addAction(tr("Undo"));
+    m_menuUndoAction->setObjectName(QStringLiteral("menuUndoAction"));
     m_menuRedoAction = m_editMenu->addAction(tr("Redo"));
+    m_menuRedoAction->setObjectName(QStringLiteral("menuRedoAction"));
 
     m_viewMenu = menuBar()->addMenu(tr("View"));
     m_viewMenu->setObjectName(QStringLiteral("viewMenu"));
@@ -1169,20 +1187,30 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_scene->setDragConnectionLabel(m_connectionLabelEdit->text());
     connect(m_cancelConnectionAction, &QAction::triggered, this, [this] { cancelConnection(); });
     for (QAction *action : {m_toolbarUndoAction, m_menuUndoAction}) {
-        connect(action, &QAction::triggered, this, [this] { if (!m_v2Mode) m_scene->undoStack()->undo(); });
+        connect(action, &QAction::triggered, this, [this] {
+            if (m_v2Mode) undoV2();
+            else m_scene->undoStack()->undo();
+        });
         action->setEnabled(m_scene->undoStack()->canUndo());
     }
     for (QAction *action : {m_toolbarRedoAction, m_menuRedoAction}) {
-        connect(action, &QAction::triggered, this, [this] { if (!m_v2Mode) m_scene->undoStack()->redo(); });
+        connect(action, &QAction::triggered, this, [this] {
+            if (m_v2Mode) redoV2();
+            else m_scene->undoStack()->redo();
+        });
         action->setEnabled(m_scene->undoStack()->canRedo());
     }
     connect(m_scene->undoStack(), &QUndoStack::canUndoChanged, this, [this](bool enabled) {
-        m_toolbarUndoAction->setEnabled(enabled && !m_v2Mode);
-        m_menuUndoAction->setEnabled(enabled && !m_v2Mode);
+        if (!m_v2Mode) {
+            m_toolbarUndoAction->setEnabled(enabled);
+            m_menuUndoAction->setEnabled(enabled);
+        }
     });
     connect(m_scene->undoStack(), &QUndoStack::canRedoChanged, this, [this](bool enabled) {
-        m_toolbarRedoAction->setEnabled(enabled && !m_v2Mode);
-        m_menuRedoAction->setEnabled(enabled && !m_v2Mode);
+        if (!m_v2Mode) {
+            m_toolbarRedoAction->setEnabled(enabled);
+            m_menuRedoAction->setEnabled(enabled);
+        }
     });
     connect(m_scene->undoStack(), &QUndoStack::indexChanged, this, [this] {
         if (!m_replacingProject) updateProjectTitle();
@@ -1257,6 +1285,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
 MainWindow::~MainWindow()
 {
     clearV2BlueprintWatcher();
+    cancelV2Catalog();
     cancelV2Compile();
     cancelV2Load();
     if (m_externalCodeDialog)
@@ -1280,12 +1309,195 @@ QString v2FailureDetail(const QJsonObject &reply,const QString &error) {
     if(result["cleanupFailed"].toBool())text+="\n"+MainWindow::tr("Cleanup failed; inspect retained staging file: %1").arg(result["retainedTempPath"].toString());
     return text.trimmed();
 }
+struct SingleV2UnitInfo {
+    QString unitId;
+    QString targetId;
+};
+SingleV2UnitInfo singleV2UnitInfo(const QJsonObject &readResult) {
+    const QJsonArray units = readResult.value(QStringLiteral("document")).toObject()
+                                 .value(QStringLiteral("units")).toArray();
+    if (units.size() != 1)
+        return {};
+    const QJsonObject unit = units.at(0).toObject();
+    return {unit.value(QStringLiteral("id")).toString(),
+            unit.value(QStringLiteral("targetId")).toString()};
 }
-void MainWindow::cancelV2Load() { if(m_v2Operation=="save")return;++m_v2LoadSerial; m_pendingV2Directory.clear();m_v2Operation.clear(); if (m_v2Reader) m_v2Reader->cancel(); }
+QString singleV2UnitId(const QJsonObject &readResult) {
+    return singleV2UnitInfo(readResult).unitId;
+}
+QJsonArray filterV2CatalogNodesForTarget(const QJsonArray &nodes, const QString &targetId) {
+    if (targetId.isEmpty())
+        return {};
+    QJsonArray filtered;
+    for (const QJsonValue &entry : nodes) {
+        const QJsonObject node = entry.toObject();
+        const QJsonArray targets = node.value(QStringLiteral("supportedTargets")).toArray();
+        for (const QJsonValue &supported : targets) {
+            if (supported.toString() == targetId) {
+                filtered.append(node);
+                break;
+            }
+        }
+    }
+    return filtered;
+}
+}
+bool MainWindow::isV2WriteInFlight() const {
+    return m_v2Operation == QLatin1String("save")
+        || m_v2Operation == QLatin1String("save-as")
+        || m_v2Operation == QLatin1String("create");
+}
+void MainWindow::cancelV2Load() {
+    if (isV2WriteInFlight()) return;
+    ++m_v2LoadSerial;
+    m_pendingV2Directory.clear();
+    m_pendingV2SaveSourceText.clear();
+    m_pendingV2SaveExpectedSha256.clear();
+    m_pendingV2SaveAsDirectory.clear();
+    m_pendingV2SaveAsSourceText.clear();
+    m_pendingV2SaveAsExpectedSha256.clear();
+    m_v2PendingPreview = {};
+    m_v2Operation.clear();
+    if (m_v2Reader) m_v2Reader->cancel();
+}
 void MainWindow::cancelV2Compile() {
     ++m_v2CompileSerial;
     m_v2PendingCompile.reset();
     if (m_v2Compiler) m_v2Compiler->cancel();
+}
+void MainWindow::cancelV2Catalog() {
+    ++m_v2CatalogSerial;
+    m_v2PendingCatalog.reset();
+    if (m_v2CatalogReader) m_v2CatalogReader->cancel();
+}
+void MainWindow::startV2Catalog() {
+    if (!m_v2Mode || !m_v2CatalogReader)
+        return;
+    cancelV2Catalog();
+    const SingleV2UnitInfo unit = singleV2UnitInfo(m_v2Accepted.value(QStringLiteral("readResult")).toObject());
+    if (unit.unitId.isEmpty() || unit.targetId.isEmpty()) {
+        m_v2CatalogNodes = {};
+        if (m_v2View) m_v2View->setEditorCatalog({}, {});
+        return;
+    }
+    PendingV2Catalog pending;
+    pending.catalogSerial = ++m_v2CatalogSerial;
+    pending.projectEpoch = m_projectEpoch;
+    pending.documentEpoch = m_v2DocumentEpoch;
+    pending.directory = m_v2Directory;
+    pending.unitId = unit.unitId;
+    pending.targetId = unit.targetId;
+    pending.registry = m_v2Registry;
+    m_v2PendingCatalog = pending;
+    m_v2CatalogReader->catalog(pending.registry);
+}
+void MainWindow::finishV2Catalog(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome) {
+    const auto pending = std::move(m_v2PendingCatalog);
+    m_v2PendingCatalog.reset();
+    if (!pending)
+        return;
+    const SingleV2UnitInfo currentUnit = singleV2UnitInfo(m_v2Accepted.value(QStringLiteral("readResult")).toObject());
+    if (!m_v2Mode
+        || pending->catalogSerial != m_v2CatalogSerial
+        || pending->projectEpoch != m_projectEpoch
+        || pending->documentEpoch != m_v2DocumentEpoch
+        || pending->directory != m_v2Directory
+        || pending->registry != m_v2Registry
+        || pending->unitId != currentUnit.unitId
+        || pending->targetId != currentUnit.targetId) {
+        return;
+    }
+    if (error.isEmpty() && outcome == BlueprintV2TransportOutcome::Reply) {
+        const QJsonObject result = reply.value(QStringLiteral("result")).toObject();
+        if (result.value(QStringLiteral("status")).toString() == QLatin1String("catalog")
+            && result.value(QStringLiteral("nodes")).isArray()
+            && !currentUnit.unitId.isEmpty() && !currentUnit.targetId.isEmpty()) {
+            m_v2CatalogNodes = filterV2CatalogNodesForTarget(
+                result.value(QStringLiteral("nodes")).toArray(), currentUnit.targetId);
+            if (m_v2View) m_v2View->setEditorCatalog(m_v2CatalogNodes, currentUnit.unitId);
+            emit v2CatalogFinished(true);
+            return;
+        }
+    }
+    m_v2CatalogNodes = {};
+    if (m_v2View) m_v2View->setEditorCatalog({}, currentUnit.unitId);
+    emit v2CatalogFinished(false);
+}
+bool MainWindow::canUndoV2() const {
+    return m_v2Mode
+        && m_v2Baseline.value(QStringLiteral("writable")).toBool()
+        && !m_v2Uncertain
+        && m_v2Operation.isEmpty()
+        && !m_v2Dialog
+        && m_v2History.canUndo();
+}
+bool MainWindow::canRedoV2() const {
+    return m_v2Mode
+        && m_v2Baseline.value(QStringLiteral("writable")).toBool()
+        && !m_v2Uncertain
+        && m_v2Operation.isEmpty()
+        && !m_v2Dialog
+        && m_v2History.canRedo();
+}
+QString MainWindow::v2AcceptedSourceText() const {
+    if (!m_v2Mode)
+        return {};
+    return m_v2Accepted.value(QStringLiteral("readResult")).toObject()
+        .value(QStringLiteral("sourceText")).toString();
+}
+void MainWindow::applyV2HistoryState(const QJsonObject &reply, const QJsonArray &edits) {
+    m_v2Accepted = reply;
+    m_v2Edits = edits;
+    m_v2EditorError.clear();
+    invalidateV2GenerationContext({}, /*clearCompiledPlan=*/true, /*showFeedback=*/false);
+    {
+        const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
+        if (m_v2View) {
+            m_v2View->setReply(reply.value(QStringLiteral("readResult")).toObject());
+            m_v2View->setOperationStatus({});
+        }
+    }
+    updateModePermissions();
+    updateProjectTitle();
+    if (m_v2Mode && !isV2SemanticModified() && !m_v2Uncertain
+        && m_v2Operation.isEmpty() && !m_v2Dialog && m_v2CompileState == V2CompileState::None) {
+        startV2Compile();
+    }
+}
+void MainWindow::undoV2() {
+    if (!canUndoV2())
+        return;
+    ++m_v2InteractionEpoch;
+    const auto snapshot = m_v2History.undo();
+    applyV2HistoryState(snapshot.acceptedReply, snapshot.editsFromBaseline);
+}
+void MainWindow::redoV2() {
+    if (!canRedoV2())
+        return;
+    ++m_v2InteractionEpoch;
+    const auto snapshot = m_v2History.redo();
+    applyV2HistoryState(snapshot.acceptedReply, snapshot.editsFromBaseline);
+}
+void MainWindow::requestV2TopologyEdits(const QJsonArray &edits) {
+    if (!m_v2Mode || !m_v2Operation.isEmpty() || m_v2Dialog || m_v2Uncertain
+        || !m_v2Baseline.value(QStringLiteral("writable")).toBool() || edits.isEmpty()) {
+        return;
+    }
+    if (singleV2UnitId(m_v2Accepted.value(QStringLiteral("readResult")).toObject()).isEmpty()) {
+        m_v2EditorError = tr("Topology editing is only supported for single-unit Blueprint v2 projects.");
+        statusBar()->showMessage(m_v2EditorError);
+        if (m_v2View) m_v2View->setOperationStatus(m_v2EditorError);
+        updateModePermissions();
+        emit v2PreviewFinished(false);
+        return;
+    }
+    ++m_v2InteractionEpoch;
+    const QJsonArray candidate = BlueprintV2History::appendEdits(
+        m_v2Edits, edits, m_v2Baseline.value(QStringLiteral("editTargets")).toObject());
+    m_v2PendingPreview = {V2PreviewSource::Topology, candidate};
+    m_v2Operation = QStringLiteral("preview");
+    updateModePermissions();
+    m_v2Reader->preview(m_v2BaselineSourceText, candidate, m_v2Registry);
 }
 bool MainWindow::isV2GenerationAvailable() const {
     return canUseV2BuildExport();
@@ -1441,19 +1653,24 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
     emit v2CompileFinished(true);
 }
 void MainWindow::setV2ReaderConfiguration(const QString &node, const QString &entry, int timeout) {
-    if (m_v2Operation == "save" || m_v2Operation == "preview") return;
+    if (isV2WriteInFlight() || m_v2Operation == QLatin1String("preview")) return;
     cancelV2Load();
+    cancelV2Catalog();
     cancelV2Compile();
     if (m_v2Mode) {
         invalidateV2GenerationContext({}, /*clearCompiledPlan=*/true, /*showFeedback=*/false);
     }
+    m_v2NodeExecutable = node;
+    m_v2ReaderEntry = entry;
+    m_v2TimeoutMs = timeout;
     m_v2Reader->setConfiguration(node, entry, timeout);
     if (m_v2Compiler) m_v2Compiler->setConfiguration(node, entry, timeout);
+    if (m_v2CatalogReader) m_v2CatalogReader->setConfiguration(node, entry, timeout);
 }
 void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome) {
     const auto operation = m_v2Operation;
     m_v2Operation.clear();
-    if (operation == "load") {
+    if (operation == QLatin1String("load")) {
         if (m_pendingV2Directory.isEmpty()) return;
         const auto directory = m_pendingV2Directory;
         const auto registry = m_pendingV2Registry;
@@ -1467,35 +1684,208 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         const auto reloadTarget = [this,directory,registry] {
             m_pendingV2Directory = directory;
             m_pendingV2Registry = registry;
-            m_v2Operation = "load";
+            m_v2Operation = QStringLiteral("load");
             m_v2Reader->load(directory,registry);
         };
         if (m_v2Mode && !confirmV2Transition(reloadTarget)) { emit v2LoadFinished(false); return; }
         acceptV2Load(reply,directory,registry);
         return;
     }
-    if (operation == "preview") {
+    if (operation == QLatin1String("create")) {
+        const auto directory = m_pendingV2Directory;
+        const auto registry = m_pendingV2Registry;
+        m_pendingV2Directory.clear();
+        const auto result = reply.value(QStringLiteral("result")).toObject();
+        const bool success = !directory.isEmpty()
+            && error.isEmpty()
+            && outcome == BlueprintV2TransportOutcome::Reply
+            && result.value(QStringLiteral("status")).toString() != QLatin1String("failed")
+            && reply.value(QStringLiteral("readResult")).toObject().value(QStringLiteral("status")).toString() == QLatin1String("read")
+            && reply.value(QStringLiteral("writable")).toBool()
+            && !m_buildService->isRunning();
+        if (!success) {
+            const QString msg = tr("Cannot create Blueprint v2: %1").arg(v2FailureDetail(reply, error));
+            statusBar()->showMessage(msg);
+            if (m_v2Mode && m_v2View) m_v2View->setOperationStatus(msg);
+            updateModePermissions();
+            emit v2CreateFinished(false);
+            return;
+        }
+        const QPointer<MainWindow> guard(this);
+        acceptV2Load(reply, directory, registry, /*alreadyConfirmed=*/true);
+        if (guard) emit v2CreateFinished(true);
+        return;
+    }
+    if (operation == QLatin1String("preview")) {
+        const PendingV2Preview pending = std::move(m_v2PendingPreview);
+        m_v2PendingPreview = {};
         const bool success = error.isEmpty() && reply["result"].toObject()["status"] == "prepared";
         if (success) {
+            m_v2History.push(reply, pending.candidateEdits);
             m_v2Accepted = reply;
-            m_v2Edits = m_v2CandidateEdits;
+            m_v2Edits = pending.candidateEdits;
+            m_v2EditorError.clear();
             invalidateV2GenerationContext({}, /*clearCompiledPlan=*/true, /*showFeedback=*/false);
             {
                 const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
                 m_v2View->setReply(reply["readResult"].toObject());
+                if (pending.source == V2PreviewSource::Topology) {
+                    m_v2View->setOperationStatus({});
+                }
             }
             updateProjectTitle();
-            if (m_v2Dialog) m_v2Dialog->accept();
-        } else if (m_v2Dialog) {
-            m_v2Dialog->showError(tr("Preview rejected. Check the field and location below.\n%1").arg(v2FailureDetail(reply,error)));
+            if (pending.source == V2PreviewSource::EditDialog && m_v2Dialog) m_v2Dialog->accept();
+        } else {
+            const QString detail = v2FailureDetail(reply, error);
+            if (pending.source == V2PreviewSource::EditDialog && m_v2Dialog) {
+                m_v2Dialog->showError(tr("Preview rejected. Check the field and location below.\n%1").arg(detail));
+            } else {
+                m_v2EditorError = tr("Topology edit rejected.\n%1").arg(detail);
+                statusBar()->showMessage(m_v2EditorError);
+                if (m_v2View) m_v2View->setOperationStatus(m_v2EditorError);
+            }
         }
         updateModePermissions();
         emit v2PreviewFinished(success);
         return;
     }
-    if (operation == "save") {
+    if (operation == QLatin1String("save-as")) {
+        const QString targetDir = m_pendingV2SaveAsDirectory;
+        const QString expectedSource = m_pendingV2SaveAsSourceText;
+        const QString expectedSha = m_pendingV2SaveAsExpectedSha256;
+        const bool hadDirtyLayout = m_pendingV2SaveAsLayoutDirty;
+        const BlueprintV2Layout capturedLayout = m_pendingV2SaveAsLayout;
+        m_pendingV2SaveAsDirectory.clear();
+        m_pendingV2SaveAsSourceText.clear();
+        m_pendingV2SaveAsExpectedSha256.clear();
+        m_pendingV2SaveAsLayoutDirty = false;
+        m_pendingV2SaveAsLayout = {};
+        const auto result = reply.value(QStringLiteral("result")).toObject();
+        const QString returnedSource = reply.value(QStringLiteral("readResult")).toObject()
+                                           .value(QStringLiteral("sourceText")).toString();
+        const QString returnedSourceSha = WorkspaceIo::sha256(returnedSource.toUtf8());
+        const QString returnedResultSha = result.value(QStringLiteral("sha256")).toString();
+        const bool transportOk = !targetDir.isEmpty()
+            && error.isEmpty()
+            && outcome == BlueprintV2TransportOutcome::Reply
+            && result.value(QStringLiteral("status")).toString() != QLatin1String("failed")
+            && reply.value(QStringLiteral("readResult")).toObject().value(QStringLiteral("status")).toString() == QLatin1String("read")
+            && reply.value(QStringLiteral("writable")).toBool();
+        const bool payloadMatches = !expectedSource.isEmpty()
+            && returnedSource == expectedSource
+            && returnedSourceSha == expectedSha
+            && returnedResultSha == expectedSha;
+        const bool success = transportOk && payloadMatches;
+        if (success) {
+            resetProjectGenerationContext();
+            cancelV2Catalog();
+            ++m_v2InteractionEpoch;
+            ++m_v2DocumentEpoch;
+            ++m_v2SemanticEpoch;
+            clearV2Resume();
+            m_v2Directory = targetDir;
+            m_v2CanonicalDirectory = resolveCanonicalPath(targetDir);
+            m_v2Baseline = reply;
+            m_v2Baseline["writable"] = true;
+            m_v2Accepted = m_v2Baseline;
+            m_v2Edits = {};
+            m_v2Uncertain = false;
+            m_v2EditorError.clear();
+            m_v2BaselineSourceText = returnedSource;
+            m_v2BaselineSha256 = returnedSourceSha;
+            m_v2History.reset(m_v2Baseline);
+            m_v2CompileContext.reset();
+            m_v2CompileError.clear();
+            m_v2CompileErrorCode.clear();
+            m_v2LastGenerationError.clear();
+            m_v2CompileState = V2CompileState::None;
+            BlueprintV2Layout existingLayout;
+            bool foundLayout = false;
+            QString layoutError;
+            const QString blueprintFile = QDir(targetDir).filePath(QStringLiteral("blueprint.json"));
+            const bool layoutOpened = m_v2LayoutStore->open(blueprintFile, existingLayout, foundLayout, layoutError);
+            m_v2LayoutWritable = layoutOpened;
+            if (layoutOpened && hadDirtyLayout) {
+                if (m_v2LayoutStore->save(capturedLayout, layoutError)) {
+                    m_v2LayoutDirty = false;
+                    m_v2LayoutNotice = V2LayoutNotice::None;
+                    m_v2LayoutErrorDetail.clear();
+                } else {
+                    m_v2LayoutWritable = false;
+                    m_v2LayoutDirty = true;
+                    m_v2LayoutNotice = V2LayoutNotice::SaveFailed;
+                    m_v2LayoutErrorDetail = layoutError;
+                }
+            } else if (!layoutOpened) {
+                m_v2LayoutDirty = hadDirtyLayout;
+                m_v2LayoutNotice = V2LayoutNotice::OpenFailed;
+                m_v2LayoutErrorDetail = layoutError;
+            } else {
+                m_v2LayoutDirty = false;
+                m_v2LayoutNotice = V2LayoutNotice::None;
+                m_v2LayoutErrorDetail.clear();
+            }
+            {
+                const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
+                if (m_v2View) m_v2View->setReply(reply["readResult"].toObject());
+            }
+            statusBar()->showMessage(tr("Blueprint v2 saved to new directory."));
+            if (m_v2View) m_v2View->setOperationStatus(statusBar()->currentMessage());
+            updateModePermissions();
+            updateProjectTitle();
+            const quint64 savedEpoch = m_projectEpoch;
+            const quint64 savedDocumentEpoch = m_v2DocumentEpoch;
+            const quint64 savedSemanticEpoch = m_v2SemanticEpoch;
+            const QString savedDirectory = m_v2Directory;
+            const QPointer<MainWindow> guard(this);
+            emit v2SaveAsFinished(true);
+            if (!guard) return;
+            emit v2SaveFinished(true);
+            if (!guard) return;
+            if (m_v2Mode && savedEpoch == m_projectEpoch && savedDocumentEpoch == m_v2DocumentEpoch
+                && savedSemanticEpoch == m_v2SemanticEpoch && savedDirectory == m_v2Directory
+                && m_v2Operation.isEmpty() && !m_v2Dialog && !isV2SemanticModified() && !m_v2Uncertain) {
+                startV2Catalog();
+                if (m_v2CompileState == V2CompileState::None) {
+                    startV2Compile();
+                }
+            }
+            return;
+        }
+        const QString message = (transportOk && !payloadMatches)
+            ? tr("Blueprint v2 Save As verification failed: saved bytes or SHA-256 did not match accepted draft; original project retained.")
+            : outcome == BlueprintV2TransportOutcome::Unknown
+                ? tr("Blueprint v2 Save As outcome unknown for the target directory; original project retained.")
+                : tr("Blueprint v2 Save As failed; original project retained.");
+        const QString detail = v2FailureDetail(reply, error);
+        statusBar()->showMessage(detail.isEmpty() ? message : (message + "\n" + detail));
+        if (m_v2View) m_v2View->setOperationStatus(statusBar()->currentMessage());
+        updateModePermissions();
+        updateProjectTitle();
+        const QPointer<MainWindow> guard(this);
+        emit v2SaveAsFinished(false);
+        if (guard) emit v2SaveFinished(false);
+        return;
+    }
+    if (operation == QLatin1String("save")) {
+        const QString expectedSource = m_pendingV2SaveSourceText;
+        const QString expectedSha = m_pendingV2SaveExpectedSha256;
+        m_pendingV2SaveSourceText.clear();
+        m_pendingV2SaveExpectedSha256.clear();
         const auto result = reply["result"].toObject();
-        const bool success = error.isEmpty() && result["status"] == "saved" && result["writeState"] == "verified";
+        const QString returnedSource = reply.value(QStringLiteral("readResult")).toObject()
+                                           .value(QStringLiteral("sourceText")).toString();
+        const QString returnedSourceSha = WorkspaceIo::sha256(returnedSource.toUtf8());
+        const QString returnedResultSha = result.value(QStringLiteral("sha256")).toString();
+        const bool transportVerified = error.isEmpty()
+            && outcome == BlueprintV2TransportOutcome::Reply
+            && result["status"] == "saved"
+            && result["writeState"] == "verified";
+        const bool payloadMatches = !expectedSource.isEmpty()
+            && returnedSource == expectedSource
+            && returnedSourceSha == expectedSha
+            && returnedResultSha == expectedSha;
+        const bool success = transportVerified && payloadMatches;
         const auto epoch = m_v2ResumeEpoch;
         const auto serial = m_v2ResumeSerial;
         const auto interaction = m_v2ResumeInteractionEpoch;
@@ -1508,28 +1898,31 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             m_v2Accepted = m_v2Baseline;
             m_v2Edits = {};
             m_v2Uncertain = false;
-            m_v2BaselineSourceText = reply["readResult"].toObject()["sourceText"].toString();
-            m_v2BaselineSha256 = WorkspaceIo::sha256(m_v2BaselineSourceText.toUtf8());
+            m_v2EditorError.clear();
+            m_v2BaselineSourceText = returnedSource;
+            m_v2BaselineSha256 = returnedSourceSha;
+            m_v2History.reset(m_v2Baseline);
             invalidateV2GenerationContext({}, /*clearCompiledPlan=*/true, /*showFeedback=*/false);
-            if (result["sha256"].toString() != m_v2BaselineSha256) {
-                m_v2CompileState = V2CompileState::Failed;
-                m_v2CompileErrorCode = QStringLiteral("SOURCE_DIGEST_MISMATCH");
-                m_v2CompileError = tr("Saved Blueprint v2 hash does not match source text.");
-            }
             {
                 const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
                 m_v2View->setReply(reply["readResult"].toObject());
             }
             statusBar()->showMessage(tr("Blueprint v2 saved and verified."));
         } else {
-            m_v2Uncertain = outcome == BlueprintV2TransportOutcome::Unknown || result["writeState"] == "committed-unverified";
+            const bool digestMismatch = transportVerified && !payloadMatches;
+            m_v2Uncertain = outcome == BlueprintV2TransportOutcome::Unknown
+                || result["writeState"] == "committed-unverified"
+                || digestMismatch;
             invalidateV2GenerationContext({}, /*clearCompiledPlan=*/true, /*showFeedback=*/false);
-            const auto message = m_v2Uncertain
-                ? tr("Save outcome unknown. Inspect the file and explicitly reload before saving again.")
-                : outcome == BlueprintV2TransportOutcome::NotDispatched
-                    ? tr("Blueprint v2 was not written; draft retained and saving can be retried.")
-                    : tr("Blueprint v2 save failed; draft retained.");
-            statusBar()->showMessage(message + "\n" + v2FailureDetail(reply,error));
+            const auto message = digestMismatch
+                ? tr("Save outcome unknown: saved bytes or SHA-256 did not match accepted draft. Inspect the file and explicitly reload before saving again.")
+                : m_v2Uncertain
+                    ? tr("Save outcome unknown. Inspect the file and explicitly reload before saving again.")
+                    : outcome == BlueprintV2TransportOutcome::NotDispatched
+                        ? tr("Blueprint v2 was not written; draft retained and saving can be retried.")
+                        : tr("Blueprint v2 save failed; draft retained.");
+            const QString detail = v2FailureDetail(reply, error);
+            statusBar()->showMessage(detail.isEmpty() ? message : (message + "\n" + detail));
         }
         m_v2View->setOperationStatus(statusBar()->currentMessage());
         updateModePermissions();
@@ -1555,17 +1948,23 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         }
     }
 }
-void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,const QJsonObject &registry) {
+void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,const QJsonObject &registry,bool alreadyConfirmed) {
     const auto serial=m_v2LoadSerial;
-    if(!confirmProjectTransition()||serial!=m_v2LoadSerial||!m_workspaceBrowser->requestCanDiscardChanges()||serial!=m_v2LoadSerial){emit v2LoadFinished(false);return;}
+    if(!alreadyConfirmed){
+        if(!confirmProjectTransition()||serial!=m_v2LoadSerial||!m_workspaceBrowser->requestCanDiscardChanges()||serial!=m_v2LoadSerial){emit v2LoadFinished(false);return;}
+    }
     if(!m_v2Mode&&isModified()){const QScopedValueRollback<bool> replacing(m_replacingProject,true);QString error;if(!m_scene->resetDocument(m_savedDocument,m_savedLayout,&error)){emit v2LoadFinished(false);return;}}
     resetProjectGenerationContext();m_scene->cancelConnection();
+    cancelV2Catalog();
     ++m_v2InteractionEpoch;
     ++m_v2DocumentEpoch;
     ++m_v2SemanticEpoch;
     clearV2Resume();
     if(!m_v2Mode){m_legacyPropertiesVisible=!m_propertiesDock->isHidden();m_legacyBuildVisible=!m_buildDock->isHidden();}
     m_propertiesDock->hide();m_buildDock->hide();m_v2Mode=true;m_v2Directory=directory;m_v2CanonicalDirectory=resolveCanonicalPath(directory);m_v2Registry=registry;m_v2Baseline=reply;m_v2Accepted=reply;m_v2Edits={};m_v2Uncertain=false;
+    m_v2EditorError.clear();
+    m_v2CatalogNodes = {};
+    m_v2History.reset(reply);
     m_v2BaselineSourceText = reply["readResult"].toObject()["sourceText"].toString();
     m_v2BaselineSha256 = WorkspaceIo::sha256(m_v2BaselineSourceText.toUtf8());
     m_v2CompileContext.reset();
@@ -1574,8 +1973,8 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     m_v2LastGenerationError.clear();
     m_v2CompileState = V2CompileState::None;
     const auto loadResult = reply["result"].toObject();
-    if (loadResult["status"].toString() == QLatin1String("loaded")
-        && loadResult["sha256"].toString() != m_v2BaselineSha256) {
+    if (loadResult.value(QStringLiteral("sha256")).isString()
+        && loadResult.value(QStringLiteral("sha256")).toString() != m_v2BaselineSha256) {
         m_v2CompileState = V2CompileState::Failed;
         m_v2CompileErrorCode = QStringLiteral("SOURCE_DIGEST_MISMATCH");
         m_v2CompileError = tr("Loaded Blueprint v2 hash does not match source text.");
@@ -1600,6 +1999,7 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
         const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
         m_v2View->setOperationStatus({});
         m_v2View->setGenerationCapability(false);
+        m_v2View->setEditorCatalog({}, singleV2UnitId(reply["readResult"].toObject()));
         m_canvasStack->setCurrentWidget(m_v2View);
         m_view->setEnabled(false);
         updateModePermissions();
@@ -1625,8 +2025,11 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     emit v2LoadFinished(true);
     if (guard && m_v2Mode && loadedEpoch == m_projectEpoch && loadedDocumentEpoch == m_v2DocumentEpoch
         && loadedSemanticEpoch == m_v2SemanticEpoch && !isV2SemanticModified() && !m_v2Uncertain
-        && m_v2Operation.isEmpty() && !m_v2Dialog && m_v2CompileState == V2CompileState::None) {
-        startV2Compile();
+        && m_v2Operation.isEmpty() && !m_v2Dialog) {
+        startV2Catalog();
+        if (m_v2CompileState == V2CompileState::None) {
+            startV2Compile();
+        }
     }
 }
 
@@ -1705,16 +2108,23 @@ void MainWindow::updateV2LayoutUi()
     m_v2View->setLayoutSaveState(canSaveLayout, m_v2Mode && m_v2LayoutDirty, notice);
 }
 void MainWindow::editV2Values() {
-    if(!m_v2Mode||!m_v2Operation.isEmpty()||m_v2Uncertain||!m_v2Baseline["writable"].toBool())return;
+    if(!m_v2Mode||!m_v2Operation.isEmpty()||m_v2Dialog||m_v2Uncertain||!m_v2Baseline["writable"].toBool())return;
     ++m_v2InteractionEpoch;
     BlueprintV2EditDialog dialog(m_v2Accepted["editTargets"].toObject(),m_v2View->selectedSourceIndex(),m_v2Baseline["editTargets"].toObject(),m_v2Edits,this);m_v2Dialog=&dialog;
     const auto epoch=m_projectEpoch;
     connect(&dialog,&BlueprintV2EditDialog::previewRequested,this,[this,&dialog,epoch]{
         if(epoch!=m_projectEpoch||!m_v2Operation.isEmpty())return;
-        m_v2CandidateEdits=dialog.edits();
-        if(m_v2CandidateEdits.isEmpty()){
+        const QJsonArray delta = dialog.deltaEdits();
+        const QJsonArray candidate = dialog.edits();
+        if (delta.isEmpty()) {
+            dialog.accept();
+            emit v2PreviewFinished(true);
+            return;
+        }
+        if(candidate.isEmpty()){
             const bool wasSemanticDirty = !m_v2Edits.isEmpty();
-            m_v2Accepted=m_v2Baseline;m_v2Edits={};
+            m_v2History.push(m_v2Baseline, {});
+            m_v2Accepted=m_v2Baseline;m_v2Edits={};m_v2EditorError.clear();
             if (wasSemanticDirty) {
                 invalidateV2GenerationContext({}, /*clearCompiledPlan=*/true, /*showFeedback=*/false);
             }
@@ -1724,12 +2134,14 @@ void MainWindow::editV2Values() {
             }
             updateModePermissions();updateProjectTitle();dialog.accept();emit v2PreviewFinished(true);return;
         }
-        dialog.setPending(true);m_v2Operation="preview";updateModePermissions();m_v2Reader->preview(m_v2Baseline["readResult"].toObject()["sourceText"].toString(),m_v2CandidateEdits,m_v2Registry);
+        m_v2PendingPreview = {V2PreviewSource::EditDialog, candidate};
+        dialog.setPending(true);m_v2Operation=QStringLiteral("preview");updateModePermissions();m_v2Reader->preview(m_v2BaselineSourceText,candidate,m_v2Registry);
     });
     const QPointer<MainWindow> guard(this);
     dialog.exec();
     if (!guard) return;
     m_v2Dialog=nullptr;
+    updateModePermissions();
     if (m_v2Mode && epoch == m_projectEpoch && !isV2SemanticModified() && !m_v2Uncertain
         && m_v2Operation.isEmpty() && m_v2CompileState == V2CompileState::None) {
         startV2Compile();
@@ -1795,8 +2207,61 @@ bool MainWindow::confirmV2Transition(std::function<void()> resume) {
     }
     return prompt.clickedButton() == discard;
 }
+void MainWindow::createV2Project(const QString &directory,
+                                 const QString &projectId,
+                                 const QString &projectName,
+                                 const QString &targetId,
+                                 const QJsonObject &registry) {
+    if (isV2WriteInFlight() || m_v2Operation == QLatin1String("preview") || m_v2Dialog) return;
+    const auto failed = [this](const QString &error) {
+        statusBar()->showMessage(tr("Cannot create Blueprint v2: %1").arg(error));
+        if (m_v2Mode && m_v2View) m_v2View->setOperationStatus(statusBar()->currentMessage());
+        emit v2CreateFinished(false);
+    };
+    if (m_buildService->isRunning()) { failed(tr("Finish the active build before creating Blueprint v2.")); return; }
+    if (directory.trimmed().isEmpty() || projectId.trimmed().isEmpty()
+        || projectName.trimmed().isEmpty() || targetId.trimmed().isEmpty()
+        || !registry.contains(QStringLiteral("descriptors"))
+        || !registry.contains(QStringLiteral("trustedLocks"))) {
+        failed(tr("Directory, project ID, project name, target ID, and trusted registry are required."));
+        return;
+    }
+    if (m_v2Mode) {
+        if (!confirmV2Transition([this, directory, projectId, projectName, targetId, registry] {
+                createV2Project(directory, projectId, projectName, targetId, registry);
+            })) {
+            if (m_v2Operation != QLatin1String("save"))
+                emit v2CreateFinished(false);
+            return;
+        }
+    } else {
+        const quint64 epoch = m_projectEpoch;
+        if (!confirmProjectTransition() || m_v2Mode || m_projectEpoch != epoch
+            || !m_workspaceBrowser->requestCanDiscardChanges() || m_v2Mode || m_projectEpoch != epoch) {
+            emit v2CreateFinished(false);
+            return;
+        }
+    }
+    cancelV2Load();
+    m_pendingV2Directory = normalizedProjectDirectory(directory);
+    m_pendingV2Registry = registry;
+    m_v2Operation = QStringLiteral("create");
+    updateModePermissions();
+    statusBar()->showMessage(tr("Creating Blueprint v2 project…"));
+    if (m_v2Mode && m_v2View) m_v2View->setOperationStatus(statusBar()->currentMessage());
+    m_v2Reader->createProject(m_pendingV2Directory, projectId, projectName, targetId, registry);
+}
+void MainWindow::chooseNewV2Project() {
+    if (isV2WriteInFlight() || m_v2Operation == QLatin1String("preview") || m_v2Dialog) return;
+    if (m_v2Mode) ++m_v2InteractionEpoch;
+    BlueprintV2ProjectDialog dialog(this);
+    dialog.setConfiguration(m_v2NodeExecutable, m_v2ReaderEntry);
+    if (dialog.exec() == QDialog::Accepted) {
+        createV2Project(dialog.directory(), dialog.projectId(), dialog.projectName(), dialog.targetId(), dialog.registry());
+    }
+}
 void MainWindow::openV2Project(const QString &directory, const QString &bundlePath) {
-    if(m_v2Operation=="save"||m_v2Operation=="preview"||m_v2Dialog)return;
+    if(isV2WriteInFlight()||m_v2Operation=="preview"||m_v2Dialog)return;
     cancelV2Load();
     const auto failed = [this](const QString &error) { statusBar()->showMessage(tr("Cannot open Blueprint v2: %1").arg(error)); emit v2LoadFinished(false); };
     if (m_buildService->isRunning()) { failed(tr("Finish the active build before opening Blueprint v2.")); return; }
@@ -1851,6 +2316,7 @@ void MainWindow::leaveV2Mode() {
         ++m_v2SemanticEpoch;
         clearV2Resume();
     }
+    cancelV2Catalog();
     cancelV2Compile();
     cancelV2Load();
     m_v2Mode = false;
@@ -1859,6 +2325,10 @@ void MainWindow::leaveV2Mode() {
     m_v2BaselineSourceText.clear();
     m_v2BaselineSha256.clear();
     m_v2Edits = {};
+    m_v2CatalogNodes = {};
+    m_v2History.clear();
+    m_v2PendingPreview = {};
+    m_v2EditorError.clear();
     m_v2Uncertain = false;
     m_v2CompileContext.reset();
     m_v2CompileState = V2CompileState::None;
@@ -1872,7 +2342,11 @@ void MainWindow::leaveV2Mode() {
     m_v2LayoutErrorDetail.clear();
     {
         const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
-        if (m_v2View) m_v2View->clearDocument();
+        if (m_v2View) {
+            m_v2View->setEditorCatalog({}, {});
+            m_v2View->setEditorState(false, false, false, {});
+            m_v2View->clearDocument();
+        }
     }
     m_canvasStack->setCurrentWidget(m_view); m_view->setEnabled(true);
     if (wasV2) { m_propertiesDock->setVisible(m_legacyPropertiesVisible); m_buildDock->setVisible(m_legacyBuildVisible); }
@@ -1886,8 +2360,10 @@ void MainWindow::updateModePermissions() {
     m_addNodeButton->setEnabled(writable); m_connectionLabelEdit->setEnabled(writable);
     m_exitV2Action->setEnabled(m_v2Mode);
     m_propertiesDockAction->setEnabled(writable); m_buildDockAction->setEnabled(buildExportAvailable);
-    m_toolbarUndoAction->setEnabled(writable && m_scene->undoStack()->canUndo()); m_menuUndoAction->setEnabled(m_toolbarUndoAction->isEnabled());
-    m_toolbarRedoAction->setEnabled(writable && m_scene->undoStack()->canRedo()); m_menuRedoAction->setEnabled(m_toolbarRedoAction->isEnabled());
+    m_toolbarUndoAction->setEnabled(writable ? m_scene->undoStack()->canUndo() : canUndoV2());
+    m_menuUndoAction->setEnabled(m_toolbarUndoAction->isEnabled());
+    m_toolbarRedoAction->setEnabled(writable ? m_scene->undoStack()->canRedo() : canRedoV2());
+    m_menuRedoAction->setEnabled(m_toolbarRedoAction->isEnabled());
     m_toolbarBuildAction->setEnabled(buildExportAvailable && !m_buildService->isRunning());
     m_buildProjectButton->setEnabled(buildExportAvailable && !m_buildService->isRunning());
     m_toolbarExportAction->setEnabled(buildExportAvailable);
@@ -1897,15 +2373,21 @@ void MainWindow::updateModePermissions() {
     if(m_v2Mode){const bool busy=!m_v2Operation.isEmpty();const bool editable=m_v2Baseline["writable"].toBool()&&!m_v2Uncertain;
         const QString policy=m_v2Baseline["readOnlyReason"].toString();
         m_saveProjectAction->setEnabled(editable&&!busy&&isV2SemanticModified());
+        m_saveProjectAsAction->setEnabled(editable&&!busy&&!m_v2Dialog&&!m_buildService->isRunning());
         m_v2View->setEditState(editable,busy,m_v2Uncertain?tr("Save outcome unknown; explicit reload required"):policy.isEmpty()?QString():tr("Directory protection prevents editing (%1)").arg(policy));
+        m_v2View->setEditorState(editable&&!busy&&!m_v2Dialog, canUndoV2(), canRedoV2(), m_v2EditorError);
         m_v2View->setGenerationCapability(canUseV2BuildExport(), m_v2CompileError);
-        for(auto *action:{m_newProjectAction,m_openProjectAction,m_openV2Action,m_exitV2Action})action->setEnabled(!busy);
-    }else for(auto *action:{m_newProjectAction,m_openProjectAction,m_openV2Action})action->setEnabled(true);
+        for(auto *action:{m_newProjectAction,m_newV2Action,m_openProjectAction,m_openV2Action,m_exitV2Action})action->setEnabled(!busy);
+    }else{
+        const bool v2WriteBusy = isV2WriteInFlight();
+        for(auto *action:{m_newProjectAction,m_newV2Action,m_openProjectAction,m_openV2Action})action->setEnabled(!v2WriteBusy);
+    }
     updateV2LayoutUi();
 }
 
 bool MainWindow::newProject()
 {
+    if(isV2WriteInFlight()||m_v2Operation=="preview"||m_v2Dialog)return false;
     if(m_v2Mode&&!confirmV2Transition([this]{newProject();}))return false;
     if (!confirmProjectTransition()) return false;
     const QScopedValueRollback<bool> replacing(m_replacingProject, true);
@@ -1923,7 +2405,7 @@ bool MainWindow::newProject()
 
 bool MainWindow::openProject(const QString &directory)
 {
-    if(m_v2Operation=="save"||m_v2Operation=="preview"||m_v2Dialog)return false;
+    if(isV2WriteInFlight()||m_v2Operation=="preview"||m_v2Dialog)return false;
     QString error;
     auto project = BlueprintProjectStore::load(directory, &error);
     if (!project) {
@@ -1960,17 +2442,45 @@ bool MainWindow::saveProject()
 {
     if (m_v2Mode) {
         if(!m_v2Operation.isEmpty()||m_v2Dialog||m_v2Uncertain||!m_v2Baseline["writable"].toBool()||m_v2Edits.isEmpty())return false;
+        const QString acceptedSource = v2AcceptedSourceText();
+        if (acceptedSource.isEmpty()) return false;
+        m_pendingV2SaveSourceText = acceptedSource;
+        m_pendingV2SaveExpectedSha256 = WorkspaceIo::sha256(acceptedSource.toUtf8());
         invalidateV2GenerationContext({}, /*clearCompiledPlan=*/true, /*showFeedback=*/false);
         m_v2Operation="save";updateModePermissions();statusBar()->showMessage(tr("Saving Blueprint v2…"));m_v2View->setOperationStatus(statusBar()->currentMessage());
         m_v2Reader->save(m_v2Directory,m_v2Baseline["readResult"].toObject()["sourceText"].toString(),m_v2Baseline["result"].toObject()["sha256"].toString(),m_v2Edits,m_v2Registry);return true;
     }
+    if (isV2WriteInFlight()) return false;
     return m_projectDirectory.isEmpty() ? chooseSaveProjectDirectory()
                                        : saveProjectAs(m_projectDirectory);
 }
 
 bool MainWindow::saveProjectAs(const QString &directory)
 {
-    if (m_v2Mode) return false;
+    if (m_v2Mode) {
+        if (!m_v2Operation.isEmpty() || m_v2Dialog || m_v2Uncertain
+            || !m_v2Baseline.value(QStringLiteral("writable")).toBool()
+            || m_buildService->isRunning()) {
+            return false;
+        }
+        const QString trimmed = directory.trimmed();
+        const QString acceptedSource = v2AcceptedSourceText();
+        if (trimmed.isEmpty() || acceptedSource.isEmpty())
+            return false;
+        ++m_v2InteractionEpoch;
+        m_pendingV2SaveAsDirectory = normalizedProjectDirectory(trimmed);
+        m_pendingV2SaveAsSourceText = acceptedSource;
+        m_pendingV2SaveAsExpectedSha256 = WorkspaceIo::sha256(acceptedSource.toUtf8());
+        m_pendingV2SaveAsLayoutDirty = m_v2LayoutDirty;
+        m_pendingV2SaveAsLayout = m_v2View ? m_v2View->exportLayout() : BlueprintV2Layout{};
+        m_v2Operation = QStringLiteral("save-as");
+        updateModePermissions();
+        statusBar()->showMessage(tr("Saving Blueprint v2 as…"));
+        if (m_v2View) m_v2View->setOperationStatus(statusBar()->currentMessage());
+        m_v2Reader->saveAs(m_pendingV2SaveAsDirectory, acceptedSource, m_v2Registry);
+        return true;
+    }
+    if (isV2WriteInFlight()) return false;
     if (directory.isEmpty()) return false;
     const quint64 epoch = m_projectEpoch;
     const QString normalized = normalizedProjectDirectory(directory);
@@ -2055,9 +2565,10 @@ bool MainWindow::confirmProjectTransition()
 
 bool MainWindow::chooseSaveProjectDirectory()
 {
+    const QString initial = m_v2Mode ? m_v2Directory : m_projectDirectory;
     const QString directory = QFileDialog::getExistingDirectory(
         this, tr("Save blueprint project as"),
-        m_projectDirectory.isEmpty() ? QDir::currentPath() : m_projectDirectory);
+        initial.isEmpty() ? QDir::currentPath() : initial);
     return !directory.isEmpty() && saveProjectAs(directory);
 }
 
@@ -2071,6 +2582,7 @@ void MainWindow::chooseOpenProjectDirectory()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    if (isV2WriteInFlight()) { event->ignore(); return; }
     if(m_v2Mode&&!confirmV2Transition([this]{close();})){event->ignore();return;}
     if (!confirmProjectTransition()) {
         event->ignore();
@@ -2083,6 +2595,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         return;
     }
     resetProjectGenerationContext();
+    cancelV2Catalog();
     cancelV2Compile();
     cancelV2Load();
     event->accept();
@@ -2240,7 +2753,7 @@ void MainWindow::updateThemeActions()
 
 void MainWindow::retranslateUi()
 {
-    m_openV2Action->setText(tr("Open Blueprint v2...")); m_saveV2LayoutAction->setText(tr("Save Blueprint v2 layout")); m_exitV2Action->setText(tr("Return to Schema 1 project"));
+    m_newV2Action->setText(tr("New Blueprint v2...")); m_openV2Action->setText(tr("Open Blueprint v2...")); m_saveV2LayoutAction->setText(tr("Save Blueprint v2 layout")); m_exitV2Action->setText(tr("Return to Schema 1 project"));
     updateV2LayoutUi();
     updateProjectTitle();
     m_fileMenu->setTitle(tr("File"));

@@ -53,6 +53,7 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/generation_controller.h
     src/app/main_window.cpp
     src/app/main_window.h
+    src/app/blueprint_v2_history.h
     src/app/blueprint_v2_reader.cpp
     src/app/blueprint_v2_reader.h
     src/app/blueprint_v2_view.cpp

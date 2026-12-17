@@ -504,6 +504,26 @@
         <translation>导出失败：%1
 </translation>
     </message>
+    <message><source>New Blueprint v2...</source><translation>新建蓝图 v2…</translation></message>
+    <message><source>Cannot undo the previous Blueprint v2 edit.</source><translation>无法撤销上一次蓝图 v2 编辑。</translation></message>
+    <message><source>Cannot redo the next Blueprint v2 edit.</source><translation>无法重做下一次蓝图 v2 编辑。</translation></message>
+    <message><source>Topology editing is only supported for single-unit Blueprint v2 projects.</source><translation>仅支持编辑单个构建单元的蓝图 v2 拓扑。</translation></message>
+    <message><source>Cannot create Blueprint v2: %1</source><translation>无法创建蓝图 v2：%1</translation></message>
+    <message><source>Topology edit rejected.
+%1</source><translation>拓扑修改被拒绝。
+%1</translation></message>
+    <message><source>History step rejected.
+%1</source><translation>历史操作被拒绝。
+%1</translation></message>
+    <message><source>Blueprint v2 saved to new directory.</source><translation>已将蓝图 v2 保存到新目录。</translation></message>
+    <message><source>Blueprint v2 Save As outcome unknown for the target directory; original project retained.</source><translation>无法确认蓝图 v2 另存结果，已保留原工程。请检查目标目录。</translation></message>
+    <message><source>Blueprint v2 Save As failed; original project retained.</source><translation>蓝图 v2 另存失败，已保留原工程。</translation></message>
+    <message><source>Finish the active build before creating Blueprint v2.</source><translation>请等待当前构建完成后再创建蓝图 v2。</translation></message>
+    <message><source>Directory, project ID, project name, target ID, and trusted registry are required.</source><translation>请提供目录、工程 ID、工程名称、目标 ID 和可信注册表。</translation></message>
+    <message><source>Creating Blueprint v2 project…</source><translation>正在创建蓝图 v2 工程…</translation></message>
+    <message><source>Saving Blueprint v2 as…</source><translation>正在另存蓝图 v2…</translation></message>
+    <message><source>Blueprint v2 Save As verification failed: saved bytes or SHA-256 did not match accepted draft; original project retained.</source><translation>蓝图 v2 另存验证失败，保存字节或 SHA-256 与草稿不匹配。已保留原工程。</translation></message>
+    <message><source>Save outcome unknown: saved bytes or SHA-256 did not match accepted draft. Inspect the file and explicitly reload before saving again.</source><translation>保存结果未知，保存字节或 SHA-256 与草稿不匹配。请检查文件并显式重新加载后再保存。</translation></message>
 </context>
 <context>
     <name>NodePropertiesEditor</name>

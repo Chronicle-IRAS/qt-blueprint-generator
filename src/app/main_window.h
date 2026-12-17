@@ -10,6 +10,8 @@
 #include <QVector>
 
 #include "blueprint/blueprint_document.h"
+#include "app/blueprint_v2_history.h"
+#include "app/blueprint_v2_layout.h"
 #include "app/generation_controller.h"
 #include "generation/review_store.h"
 #include "ui/theme.h"
@@ -66,6 +68,11 @@ public:
     QGraphicsView *graphicsView() const;
     bool newProject();
     bool openProject(const QString &projectDirectory);
+    void createV2Project(const QString &directory,
+                         const QString &projectId,
+                         const QString &projectName,
+                         const QString &targetId,
+                         const QJsonObject &registry);
     void openV2Project(const QString &directory, const QString &trustedBundlePath = {});
     bool isV2Mode() const { return m_v2Mode; }
     void exitV2Mode();
@@ -73,6 +80,12 @@ public:
     bool isV2SemanticModified() const { return m_v2Mode && !m_v2Edits.isEmpty(); }
     bool isV2LayoutModified() const { return m_v2Mode && m_v2LayoutDirty; }
     bool isV2LayoutWritable() const { return m_v2Mode && m_v2LayoutWritable; }
+    bool canUndoV2() const;
+    bool canRedoV2() const;
+    void undoV2();
+    void redoV2();
+    QJsonArray v2CatalogNodes() const { return m_v2CatalogNodes; }
+    QString v2AcceptedSourceText() const;
     bool isV2GenerationAvailable() const;
     QString v2CompileError() const { return m_v2CompileError; }
     void recompileV2Project();
@@ -91,10 +104,13 @@ public:
 
 signals:
     void v2LoadFinished(bool success);
+    void v2CreateFinished(bool success);
     void v2PreviewFinished(bool success);
     void v2SaveFinished(bool success);
+    void v2SaveAsFinished(bool success);
     void v2LayoutSaveFinished(bool success);
     void v2CompileFinished(bool success);
+    void v2CatalogFinished(bool success);
 
 protected:
     void changeEvent(QEvent *event) override;
@@ -102,15 +118,22 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    void chooseNewV2Project();
     void chooseOpenV2Project();
     void updateModePermissions();
+    bool isV2WriteInFlight() const;
     void cancelV2Load();
     void cancelV2Compile();
+    void cancelV2Catalog();
     void startV2Compile();
+    void startV2Catalog();
     void finishV2Compile(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
+    void finishV2Catalog(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
     void finishV2Operation(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
-    void acceptV2Load(const QJsonObject &reply, const QString &directory, const QJsonObject &registry);
+    void acceptV2Load(const QJsonObject &reply, const QString &directory, const QJsonObject &registry, bool alreadyConfirmed = false);
     void editV2Values();
+    void requestV2TopologyEdits(const QJsonArray &edits);
+    void applyV2HistoryState(const QJsonObject &reply, const QJsonArray &edits);
     bool saveV2LayoutInternal(bool bumpInteractionEpoch);
     void clearV2Resume();
     void updateV2LayoutUi();
@@ -125,6 +148,20 @@ private:
     void onV2BlueprintDiskChanged();
     enum class V2LayoutNotice { None, OpenFailed, Saved, SaveFailed };
     enum class V2CompileState { None, UnsavedDraft, Uncertain, Compiling, Compiled, Failed };
+    enum class V2PreviewSource { None, EditDialog, Topology };
+    struct PendingV2Preview {
+        V2PreviewSource source = V2PreviewSource::None;
+        QJsonArray candidateEdits;
+    };
+    struct PendingV2Catalog {
+        quint64 catalogSerial = 0;
+        quint64 projectEpoch = 0;
+        quint64 documentEpoch = 0;
+        QString directory;
+        QString unitId;
+        QString targetId;
+        QJsonObject registry;
+    };
     struct PendingV2Compile {
         quint64 compileSerial = 0;
         quint64 projectEpoch = 0;
@@ -169,8 +206,14 @@ private:
     };
     bool verifyV2SessionContext(const V2GenerationSession &session, QString *error, bool invalidateOnFailure);
     QJsonObject m_v2Registry, m_pendingV2Registry, m_v2Baseline, m_v2Accepted;
-    QJsonArray m_v2Edits, m_v2CandidateEdits;
+    QJsonArray m_v2Edits, m_v2CatalogNodes;
+    BlueprintV2History m_v2History;
+    PendingV2Preview m_v2PendingPreview;
     QString m_v2Operation;
+    QString m_v2EditorError;
+    QString m_v2NodeExecutable;
+    QString m_v2ReaderEntry;
+    int m_v2TimeoutMs = 15000;
     bool m_v2Uncertain = false;
     QPointer<BlueprintV2EditDialog> m_v2Dialog;
     std::function<void()> m_v2Resume;
@@ -182,6 +225,7 @@ private:
     quint64 m_v2DocumentEpoch = 0;
     quint64 m_v2SemanticEpoch = 0;
     quint64 m_v2CompileSerial = 0;
+    quint64 m_v2CatalogSerial = 0;
     std::unique_ptr<BlueprintV2LayoutStore> m_v2LayoutStore;
     bool m_v2LayoutWritable = false;
     bool m_v2LayoutDirty = false;
@@ -190,19 +234,25 @@ private:
     QString m_v2LayoutErrorDetail;
     BlueprintV2Reader *m_v2Reader = nullptr;
     BlueprintV2Reader *m_v2Compiler = nullptr;
+    BlueprintV2Reader *m_v2CatalogReader = nullptr;
     QFileSystemWatcher *m_v2BlueprintWatcher = nullptr;
     BlueprintV2View *m_v2View = nullptr;
     QStackedWidget *m_canvasStack = nullptr;
-    QAction *m_openV2Action = nullptr, *m_exitV2Action = nullptr, *m_saveV2LayoutAction = nullptr;
+    QAction *m_newV2Action = nullptr, *m_openV2Action = nullptr, *m_exitV2Action = nullptr, *m_saveV2LayoutAction = nullptr;
     bool m_v2Mode = false;
     bool m_legacyPropertiesVisible = true, m_legacyBuildVisible = true;
     QString m_v2Directory, m_v2CanonicalDirectory, m_pendingV2Directory;
+    QString m_pendingV2SaveSourceText, m_pendingV2SaveExpectedSha256;
+    QString m_pendingV2SaveAsDirectory, m_pendingV2SaveAsSourceText, m_pendingV2SaveAsExpectedSha256;
+    bool m_pendingV2SaveAsLayoutDirty = false;
+    BlueprintV2Layout m_pendingV2SaveAsLayout;
     QString m_v2BaselineSourceText, m_v2BaselineSha256;
     quint64 m_v2LoadSerial = 0;
     V2CompileState m_v2CompileState = V2CompileState::None;
     QString m_v2CompileError;
     QString m_v2CompileErrorCode;
     QString m_v2LastGenerationError;
+    std::optional<PendingV2Catalog> m_v2PendingCatalog;
     std::optional<PendingV2Compile> m_v2PendingCompile;
     std::optional<V2CompileContext> m_v2CompileContext;
     std::optional<V2GenerationSession> m_v2ActiveGeneration;
