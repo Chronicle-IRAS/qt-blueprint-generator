@@ -1773,8 +1773,11 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         const QString targetDir = m_pendingV2SaveAsDirectory;
         const QString expectedSource = m_pendingV2SaveAsSourceText;
         const QString expectedSha = m_pendingV2SaveAsExpectedSha256;
-        const bool hadDirtyLayout = m_v2LayoutDirty;
-        const BlueprintV2Layout capturedLayout = m_v2View->exportLayout();
+        // Busy-state UI changes can resize the viewport without a user edit.
+        // Use the original view for a clean layout, but keep in-flight moves.
+        const BlueprintV2Layout capturedLayout = m_v2LayoutDirty
+            ? m_v2View->exportLayout() : m_pendingV2SaveAsLayout;
+        m_pendingV2SaveAsLayout = {};
         m_pendingV2SaveAsDirectory.clear();
         m_pendingV2SaveAsSourceText.clear();
         m_pendingV2SaveAsExpectedSha256.clear();
@@ -1822,32 +1825,23 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             QString layoutError;
             const QString blueprintFile = QDir(targetDir).filePath(QStringLiteral("blueprint.json"));
             const bool layoutOpened = m_v2LayoutStore->open(blueprintFile, existingLayout, foundLayout, layoutError);
-            m_v2LayoutWritable = layoutOpened;
-            if (layoutOpened && hadDirtyLayout) {
-                if (m_v2LayoutStore->save(capturedLayout, layoutError)) {
-                    m_v2LayoutDirty = false;
-                    m_v2LayoutNotice = V2LayoutNotice::None;
-                    m_v2LayoutErrorDetail.clear();
-                } else {
-                    m_v2LayoutWritable = false;
-                    m_v2LayoutDirty = true;
-                    m_v2LayoutNotice = V2LayoutNotice::SaveFailed;
-                    m_v2LayoutErrorDetail = layoutError;
-                }
-            } else if (!layoutOpened) {
-                m_v2LayoutDirty = hadDirtyLayout;
-                m_v2LayoutNotice = V2LayoutNotice::OpenFailed;
-                m_v2LayoutErrorDetail = layoutError;
-            } else {
-                m_v2LayoutDirty = false;
-                m_v2LayoutNotice = V2LayoutNotice::None;
-                m_v2LayoutErrorDetail.clear();
-            }
+            // A clean source layout still needs its own copy at the new identity.
+            // Never adopt an existing target layout as our overwrite baseline.
+            if (foundLayout)
+                layoutError = tr("The destination already has a layout. Its file was not replaced.");
+            const bool copied = layoutOpened && !foundLayout
+                && m_v2LayoutStore->save(capturedLayout, layoutError);
+            m_v2LayoutWritable = copied;
+            m_v2LayoutDirty = !copied;
+            m_v2LayoutNotice = !layoutOpened ? V2LayoutNotice::OpenFailed
+                : copied ? V2LayoutNotice::None : V2LayoutNotice::SaveFailed;
+            m_v2LayoutErrorDetail = layoutError;
             {
                 const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
                 if (m_v2View) m_v2View->setReply(reply["readResult"].toObject());
             }
-            statusBar()->showMessage(tr("Blueprint v2 saved to new directory."));
+            statusBar()->showMessage(copied ? tr("Blueprint v2 saved to new directory.")
+                : tr("Blueprint saved, but its layout was not copied. %1").arg(layoutError));
             if (m_v2View) m_v2View->setOperationStatus(statusBar()->currentMessage());
             updateModePermissions();
             updateProjectTitle();
@@ -2487,6 +2481,7 @@ bool MainWindow::saveProjectAs(const QString &directory)
         m_pendingV2SaveAsDirectory = normalizedProjectDirectory(trimmed);
         m_pendingV2SaveAsSourceText = acceptedSource;
         m_pendingV2SaveAsExpectedSha256 = WorkspaceIo::sha256(acceptedSource.toUtf8());
+        m_pendingV2SaveAsLayout = m_v2View->exportLayout();
         m_v2Operation = QStringLiteral("save-as");
         updateModePermissions();
         statusBar()->showMessage(tr("Saving Blueprint v2 as…"));

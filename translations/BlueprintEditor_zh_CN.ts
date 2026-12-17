@@ -545,6 +545,8 @@
     <message><source>Directory, project ID, project name, target ID, and trusted registry are required.</source><translation>请提供目录、工程 ID、工程名称、目标 ID 和可信注册表。</translation></message>
     <message><source>Project created, but the current draft changed. Open the new project separately.</source><translation>工程已创建。当前草稿有新修改，已保留在原工程中。请另行打开新工程。</translation></message>
     <message><source>Creating Blueprint v2 project…</source><translation>正在创建蓝图 v2 工程…</translation></message>
+    <message><source>The destination already has a layout. Its file was not replaced.</source><translation>目标路径已有布局，原布局文件未被覆盖。</translation></message>
+    <message><source>Blueprint saved, but its layout was not copied. %1</source><translation>蓝图已保存，布局未复制。%1</translation></message>
     <message><source>Saving Blueprint v2 as…</source><translation>正在另存蓝图 v2…</translation></message>
     <message><source>Blueprint v2 Save As verification failed: saved bytes or SHA-256 did not match accepted draft; original project retained.</source><translation>蓝图 v2 另存验证失败，保存字节或 SHA-256 与草稿不匹配。已保留原工程。</translation></message>
     <message><source>Save outcome unknown: saved bytes or SHA-256 did not match accepted draft. Inspect the file and explicitly reload before saving again.</source><translation>保存结果未知，保存字节或 SHA-256 与草稿不匹配。请检查文件并显式重新加载后再保存。</translation></message>

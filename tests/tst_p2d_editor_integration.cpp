@@ -1220,6 +1220,85 @@ private slots:
         QCOMPARE(w.scene()->nodePosition(nodeId), movedPos);
     }
 
+    void saveAsCopiesCleanLayoutAndProtectsExistingTarget_data()
+    {
+        QTest::addColumn<bool>("conflict");
+        QTest::newRow("clean-layout") << false;
+        QTest::newRow("target-layout-conflict") << true;
+    }
+
+    void saveAsCopiesCleanLayoutAndProtectsExistingTarget()
+    {
+        QFETCH(bool, conflict);
+        QTemporaryDir source, target;
+        QVERIFY(source.isValid() && target.isValid());
+        copyQtProject(source);
+        const QString sourceFile = source.filePath("blueprint.json");
+        const QString targetFile = target.filePath("blueprint.json");
+        const QString sourceLayout = BlueprintV2LayoutStore::pathForBlueprint(sourceFile);
+        const QString targetLayout = BlueprintV2LayoutStore::pathForBlueprint(targetFile);
+        const auto original = readBytes(sourceFile);
+        BlueprintV2Layout expected;
+        {
+            MainWindow w;
+            configure(w);
+            w.resize(1100, 700);
+            w.show();
+            QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+            w.openV2Project(source.path(), editorTrustPath());
+            QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+            QVERIFY(loaded.first().first().toBool());
+            QVERIFY(dragNode(w, 0, QPoint(80, 50)));
+            w.v2View()->setViewportState(QPointF(300, 175), 0.75);
+            QVERIFY(w.saveV2Layout());
+            QVERIFY(!w.isV2LayoutModified());
+            expected = w.v2View()->exportLayout();
+            const auto saved = readBytes(sourceLayout);
+            QVERIFY(!saved.isEmpty());
+            QVERIFY(!QFileInfo::exists(targetLayout));
+            QSignalSpy savedAs(&w, &MainWindow::v2SaveAsFinished);
+            QVERIFY(w.saveProjectAs(target.path()));
+            if (conflict)
+                writeBytes(targetLayout, R"({"schemaVersion":1,"center":{"x":0,"y":0},"zoom":1,"positions":[]})");
+            const auto other = conflict ? readBytes(targetLayout) : QByteArray{};
+            QTRY_COMPARE_WITH_TIMEOUT(savedAs.size(), 1, 25000);
+            QVERIFY(savedAs.first().first().toBool());
+            QCOMPARE(readBytes(sourceFile), original);
+            QCOMPARE(readBytes(targetFile), original);
+            QCOMPARE(readBytes(sourceLayout), saved);
+            if (conflict) {
+                QVERIFY(w.isV2LayoutModified());
+                QVERIFY(!w.saveV2Layout());
+                QCOMPARE(readBytes(targetLayout), other);
+                return;
+            }
+            QVERIFY(!w.isV2LayoutModified());
+            BlueprintV2LayoutStore store;
+            BlueprintV2Layout copied;
+            QString error;
+            bool found = false;
+            QVERIFY2(store.open(targetFile, copied, found, error), qPrintable(error));
+            QVERIFY(found);
+            QCOMPARE(copied.positions, expected.positions);
+            QCOMPARE(copied.zoom, expected.zoom);
+            // Fractional zoom can change the last bit of the mapped viewport center.
+            QVERIFY(QLineF(copied.center, expected.center).length() < 1e-6);
+            QVERIFY(w.close());
+        }
+        MainWindow reopened;
+        configure(reopened);
+        reopened.resize(1100, 700);
+        reopened.show();
+        QSignalSpy loaded(&reopened, &MainWindow::v2LoadFinished);
+        reopened.openV2Project(target.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+        QVERIFY(loaded.first().first().toBool());
+        const auto restored = reopened.v2View()->exportLayout();
+        QCOMPARE(restored.positions, expected.positions);
+        QCOMPARE(restored.zoom, expected.zoom);
+        QVERIFY(QLineF(restored.center, expected.center).length() < 3.0);
+    }
+
     void saveAsPreservesLatestLayoutMovedDuringInFlightWriteAndRestoresOnReopen()
     {
         QTemporaryDir projectDir, targetDir;
