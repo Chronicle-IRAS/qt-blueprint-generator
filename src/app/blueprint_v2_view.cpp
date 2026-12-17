@@ -1841,7 +1841,9 @@ void BlueprintV2View::setEditorState(bool editable, bool canUndo, bool canRedo, 
     if (!isTopologyEditable()) {
         cancelPortDrag();
     }
-    if (!m_editorError.isEmpty()) {
+    // While a preview is busy the host may still display the previous error.
+    // Only discard reservations once editing resumes with a rejection.
+    if (editable && !m_editorError.isEmpty()) {
         m_pendingNodePositions.clear();
         m_pendingNodeIds.clear();
         m_pendingEdgeIds.clear();

@@ -1,6 +1,10 @@
 #include "app/blueprint_v2_canvas_helpers.h"
 #include "app/blueprint_v2_layout.h"
 #include "app/blueprint_v2_view.h"
+#include "app/blueprint_v2_reader.h"
+#include <QFile>
+#include <QJsonDocument>
+#include <QTemporaryDir>
 #include "ui/theme.h"
 
 #include <QAction>
@@ -385,6 +389,97 @@ class BlueprintV2CanvasTest final : public QObject
     Q_OBJECT
 
 private slots:
+    void trustedCatalogAndRejectedBatchLeaveCanvasReadyForRetry()
+    {
+#ifndef V2_READER_ENTRY
+        QSKIP("Reader unavailable");
+#else
+        QFile bundle(V2_EDITOR_TRUST_FILE);
+        QVERIFY(bundle.open(QIODevice::ReadOnly));
+        const auto registry = QJsonDocument::fromJson(bundle.readAll()).object();
+        BlueprintV2Reader reader;
+        reader.setConfiguration(V2_NODE_EXECUTABLE, V2_READER_ENTRY);
+        QSignalSpy done(&reader, &BlueprintV2Reader::finished);
+        reader.catalog(registry);
+        QVERIFY(done.wait(20000));
+        const auto catalog = done.takeFirst().first().toJsonObject()["result"].toObject()["nodes"].toArray();
+        QCOMPARE(catalog.size(), 4);
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        reader.createProject(project.path(), "canvas", "Canvas", "org.blueprint.qt/widgets", registry);
+        QVERIFY(done.wait(20000));
+        const auto initial = done.takeFirst().first().toJsonObject()["readResult"].toObject();
+        const auto source = initial["sourceText"].toString();
+        QVERIFY(!source.isEmpty());
+        BlueprintV2View view;
+        view.openDocument(initial);
+        view.setEditorCatalog(catalog, "main");
+        view.setEditorState(true, false, false, {});
+        auto *tree = view.findChild<QTreeWidget *>("v2NodeLibraryTree");
+        auto *add = view.findChild<QPushButton *>("v2AddNodeButton");
+        QVERIFY(tree && add);
+        QSignalSpy requests(&view, &BlueprintV2View::topologyRequested);
+        for (const auto &type : {"org.blueprint.qt/start", "org.blueprint.qt/ui-page"}) {
+            auto *leaf = findLeafByTypeId(tree, type);
+            QVERIFY(leaf);
+            tree->setCurrentItem(leaf);
+            add->click();
+        }
+        QCOMPARE(requests.size(), 2);
+        QJsonArray batch{requests.takeFirst().first().toJsonArray().first().toObject(),
+                         requests.takeFirst().first().toJsonArray().first().toObject()};
+        reader.preview(source, batch, registry);
+        QVERIFY(done.wait(20000));
+        const auto accepted = done.takeFirst().first().toJsonObject()["readResult"].toObject();
+        view.setReply(accepted);
+        const auto positions = view.exportLayout().positions;
+        QVERIFY(positions.contains("start") && positions.contains("ui-page"));
+
+        tree->setCurrentItem(findLeafByTypeId(tree, "org.blueprint.qt/start"));
+        add->click();
+        QCOMPARE(requests.size(), 1);
+        const auto next = requests.takeFirst().first().toJsonArray().first().toObject();
+        QCOMPARE(next["nodeId"].toString(), QStringLiteral("start-2"));
+        batch.append(next);
+        batch.append(BlueprintV2CanvasHelpers::makeAddEdgeEdit(
+            "edge-1", "start", "flow-out", "ui-page", "message-in"));
+        view.setEditorState(false, false, false, {});
+        reader.preview(source, batch, registry);
+        add->click();
+        QVERIFY(requests.isEmpty());
+        QVERIFY(done.wait(20000));
+        const auto rejected = done.takeFirst().first().toJsonObject();
+        QCOMPARE(rejected["result"].toObject()["status"].toString(), QStringLiteral("failed"));
+        QVERIFY(!rejected.contains("readResult"));
+        QVERIFY(QJsonDocument(rejected).toJson().contains("EDGE_KIND"));
+        const auto error = rejected["result"].toObject()["code"].toString();
+        QVERIFY(!error.isEmpty());
+        view.setEditorState(true, true, false, error);
+        QCOMPARE(view.exportLayout().positions, positions);
+        // A second rejection may have the exact same diagnostic.
+        add->click();
+        QCOMPARE(requests.size(), 1);
+        QCOMPARE(requests.takeFirst().first().toJsonArray().first().toObject(), next);
+        view.setEditorState(false, false, false, error);
+        view.setEditorState(true, true, false, error);
+        add->click();
+        QCOMPARE(requests.size(), 1);
+        QCOMPARE(requests.first().first().toJsonArray().first().toObject(), next);
+        // The busy notification still carries the previous attempt's error.
+        view.setEditorState(false, false, false, error);
+        batch.replace(batch.size() - 1, BlueprintV2CanvasHelpers::makeAddEdgeEdit(
+            "edge-1", "start", "flow-out", "ui-page", "flow-in"));
+        reader.preview(source, batch, registry);
+        QVERIFY(done.wait(20000));
+        const auto retried = done.takeFirst().first().toJsonObject();
+        QCOMPARE(retried["result"].toObject()["status"].toString(), QStringLiteral("prepared"));
+        view.setReply(retried["readResult"].toObject());
+        view.setEditorState(true, true, false, {});
+        QCOMPARE(view.selectedSourceIndex(), 2);
+        QVERIFY(view.exportLayout().positions.contains("start-2"));
+#endif
+    }
+
     void helpersCatalogFilterIdAndOrderedDeletePlan()
     {
         const auto parsed = BlueprintV2CanvasHelpers::parseCatalogNodes(makeSampleCatalog());
