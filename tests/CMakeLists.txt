@@ -657,6 +657,12 @@ foreach(runtime_test IN ITEMS runtime_assembly runtime_end_to_end)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endforeach()
+qt_add_executable(tst_blueprint_v2_canvas tst_blueprint_v2_canvas.cpp)
+target_link_libraries(tst_blueprint_v2_canvas PRIVATE BlueprintEditorCore Qt6::Test)
+add_test(NAME blueprint_v2_canvas COMMAND tst_blueprint_v2_canvas -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_v2_canvas-qt.txt,txt")
+set_tests_properties(blueprint_v2_canvas PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 qt_add_executable(tst_blueprint_v2_layout tst_blueprint_v2_layout.cpp)
 target_link_libraries(tst_blueprint_v2_layout PRIVATE BlueprintEditorCore Qt6::Test)
 add_test(NAME blueprint_v2_layout COMMAND tst_blueprint_v2_layout)

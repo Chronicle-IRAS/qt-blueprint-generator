@@ -1,23 +1,33 @@
 #pragma once
 
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QPointF>
+#include <QSet>
+#include <QStringList>
 #include <QVector>
 #include <QWidget>
 #include <memory>
 
+#include "app/blueprint_v2_canvas_helpers.h"
 #include "app/blueprint_v2_layout.h"
 
 class QCheckBox;
+class QComboBox;
+class QGraphicsPathItem;
 class QGraphicsScene;
 class QGraphicsView;
 class QLabel;
+class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QResizeEvent;
 class QShowEvent;
+class QSplitter;
+class QTreeWidget;
 struct BlueprintV2GroupDragState;
+struct BlueprintV2PortDragState;
 
 class BlueprintV2View final : public QWidget {
     Q_OBJECT
@@ -35,7 +45,7 @@ public:
     void openDocument(const QJsonObject &reply, const BlueprintV2Layout *savedLayout = nullptr);
 
     // Refreshes the active document in-place (e.g. after B2 preview or verified save),
-    // preserving per-sourceIndex positions, multi-selection, and viewport state.
+    // preserving per-node positions, multi-selection, and viewport state.
     void setReply(const QJsonObject &reply);
 
     // Refreshes visuals for theme or language changes without losing positions, selection, or viewport.
@@ -47,6 +57,7 @@ public:
     QGraphicsView *graphicsView() const { return m_view; }
     int selectedSourceIndex() const;
     QVector<int> selectedSourceIndices() const;
+    QStringList selectedEdgeIds() const;
 
     // Layout and viewport inspection / controls.
     BlueprintV2Layout exportLayout() const;
@@ -71,11 +82,19 @@ public:
     void setOperationStatus(const QString &text);
     void setLayoutStatus(const QString &text);
 
+    // P2D canvas editor state & catalog contract.
+    void setEditorCatalog(const QJsonArray &nodes, const QString &unitId);
+    void setEditorState(bool editable, bool canUndo, bool canRedo, const QString &error = {});
+
 signals:
     void editRequested();
     void saveLayoutRequested();
     void layoutChanged();
     void selectionChanged();
+    void topologyRequested(const QJsonArray &edits);
+    void undoRequested();
+    void redoRequested();
+    void editPropertiesRequested();
 
 protected:
     void changeEvent(QEvent *event) override;
@@ -83,39 +102,85 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
+    bool isTopologyEditable() const;
+    bool canEditProperties() const;
     void rebuildScene(bool preservePositions, bool preserveSelection, bool preserveViewport,
                       const BlueprintV2Layout *savedLayout);
     void clearSceneItems();
     void showSelection();
     void updateBannerAndButtons();
+    void retranslateUi();
+    void rebuildNodeLibraryCategories();
+    void rebuildNodeLibraryTree();
+    void updateNodeLibraryVisibilityAndState();
+    QString selectedLibraryTypeId() const;
+    void requestCreateNodeAt(const QString &typeId, const QPointF &scenePos);
+    void requestCreateNodeAtViewportCenter(const QString &typeId);
+    void requestDeleteSelection();
+    void requestUndo();
+    void requestRedo();
+    void requestEditPropertiesForNode(int sourceIndex);
+    void beginPortDrag(int sourceNodeIndex, int sourcePortIndex);
+    void updatePortDrag(const QPointF &scenePos);
+    void finishPortDrag(const QPointF &scenePos);
+    void cancelPortDrag();
     void expandSceneRect(const QPointF *extraPoint = nullptr, double zoomHint = 0.0);
     QRectF nodesBoundingRect() const;
     void applyFitToNodes(bool markUserChanged);
     void applyViewportTransform(const QPointF &center, double zoom, bool markUserChanged);
     void handleNodeMoved(int sourceIndex, const QPointF &position);
     void handleUserViewportChanged();
-    void showCanvasContextMenu(const QPoint &globalPos);
+    void showCanvasContextMenu(const QPoint &globalPos, const QPoint &viewportPos);
 
     std::shared_ptr<BlueprintV2GroupDragState> m_groupDrag;
+    std::unique_ptr<BlueprintV2PortDragState> m_portDrag;
 
     QJsonObject m_reply;
     bool m_hasDocument = false;
 
+    QSplitter *m_mainSplitter = nullptr;
+    QWidget *m_nodeLibraryPanel = nullptr;
+    QLabel *m_libraryTitle = nullptr;
+    QComboBox *m_libraryCategoryCombo = nullptr;
+    QLineEdit *m_librarySearchEdit = nullptr;
+    QTreeWidget *m_libraryTree = nullptr;
+    QPushButton *m_addNodeButton = nullptr;
+
     QGraphicsScene *m_scene = nullptr;
     QGraphicsView *m_view = nullptr;
+    QLabel *m_propertiesTitle = nullptr;
+    QPushButton *m_editPropertiesButton = nullptr;
     QPlainTextEdit *m_properties = nullptr;
     QPlainTextEdit *m_diagnostics = nullptr;
     QLabel *m_banner = nullptr;
     QLabel *m_status = nullptr;
     QLabel *m_layoutStatus = nullptr;
+    QLabel *m_editorErrorLabel = nullptr;
     QPushButton *m_editButton = nullptr;
     QPushButton *m_saveLayoutButton = nullptr;
+    QPushButton *m_undoButton = nullptr;
+    QPushButton *m_redoButton = nullptr;
     QCheckBox *m_gridSnapCheck = nullptr;
 
     QHash<int, QPointF> m_sessionPositions;
+    QHash<QString, QPointF> m_sessionPositionsById;
+    QHash<QString, QPointF> m_pendingNodePositions;
+    QSet<QString> m_pendingNodeIds;
+    QSet<QString> m_pendingEdgeIds;
+    QString m_pendingSelectNodeId;
+
+    QVector<BlueprintV2CatalogNode> m_catalogNodes;
+    QString m_catalogUnitId;
+    bool m_librarySplitterInitialized = false;
+
     bool m_writable = false;
     bool m_busy = false;
     QString m_readOnlyReason;
+    bool m_hasEditorState = false;
+    bool m_topologyEditable = false;
+    bool m_canUndo = false;
+    bool m_canRedo = false;
+    QString m_editorError;
     bool m_generationAvailable = false;
     QString m_generationHint;
 
