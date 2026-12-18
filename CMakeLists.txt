@@ -115,6 +115,14 @@ target_link_libraries(BlueprintEditorCore PUBLIC
 qt_add_executable(BlueprintEditor
     src/main.cpp
 )
+qt_add_resources(BlueprintEditor "editor_icons"
+    PREFIX "/"
+    FILES resources/BlueprintEditor.png
+)
+if(WIN32)
+    enable_language(RC)
+    target_sources(BlueprintEditor PRIVATE resources/BlueprintEditor.rc)
+endif()
 
 target_link_libraries(BlueprintEditor PRIVATE
     BlueprintEditorCore
