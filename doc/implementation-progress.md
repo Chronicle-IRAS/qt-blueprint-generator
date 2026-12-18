@@ -1,16 +1,28 @@
 # 实现进度
 
-更新时间：2026-12-17（Asia/Shanghai）
+更新时间：2026-12-18（Asia/Shanghai）
 
 ## 当前状态
 
-- P2D 从 `293469a` 启动，分为拓扑服务、工程生命周期、画布与编辑器集成四项。各项先向 `feature/p2d-blueprint-editor` 提交审核，整体验收后再向 main 提交。
+### P2D 集成验收
+
+从 main 的 `293469a` 到 `feature/p2d-blueprint-editor` 的 `c8180f6`，四个功能 PR 已合入。集成提交和 #73 验收版本 `e74a3a2` 的 Git 树均为 `9cfa7e9115d6dc3a7f7488dc2860cac868d5cbbe`。后续只更新三份文档，等待主分支人工审核。
+
+| 功能 PR | 合入提交 | 功能分支验收记录 |
+| --- | --- | --- |
+| [#70 工程生命周期](https://github.com/Chronicle-IRAS/qt-blueprint-generator/pull/70) | `8a3a91c` | 可信目录、新建及安全另存。CTest 专项 2/2，Vitest 553/553 |
+| [#71 拓扑事务](https://github.com/Chronicle-IRAS/qt-blueprint-generator/pull/71) | `1ba87ba` | 依赖锁、端口校验、原文保留与失败回滚。Vitest 569/569 |
+| [#72 Qt 画布](https://github.com/Chronicle-IRAS/qt-blueprint-generator/pull/72) | `96f3979` | 画布 10/10，布局 35/35，CTest 40/40，Vitest 580/580 |
+| [#73 编辑器集成](https://github.com/Chronicle-IRAS/qt-blueprint-generator/pull/73) | `c8180f6` | 首轮 CTest 41/41、Windows 原生集成 17/17。另存布局修复后专项 CTest 5/5、集成 19/19、原生另存 7/7 |
+
+**集成分支复验**（Windows 11，Qt 6.9.3，MinGW 13.1，Node 24.22.3）。独立目录完成 CMake/Ninja 全量构建，CTest 41/41 通过（307.62 秒），包含编辑器集成、Schema 1、P2C 审阅、Runtime 和导出回归。TypeScript 类型检查通过，Vitest 19 个文件共 580/580 通过。OMP 独立静态复核覆盖拓扑、工程切换、布局冲突、生成上下文失效、P2C 审阅和 Schema 1 兼容性，未发现阻塞项。
+
+**Windows 真实 AI 验收**（沿用 #73 记录，本次未重复调用）。Windows 原生验收使用临时 Qt 驱动，从空目录建立单 Unit 工程，经节点库和端口手势创建四个节点、三条控制边与两条数据边，编辑属性并保存重开。生产 AI 客户端通过本机 HTTPS 转发调用 `deepseek-flash[1M]`，共三次，生成逻辑模块和页面，再提交行级意见返工页面。经人工确认，在审阅窗口接受逻辑模块第一版和页面第二版。编辑器构建后首次导出因目标目录不存在而失败，创建空目录后导出成功，导出工程在独立构建目录通过 `scaffold_smoke`（1/1）。两个应用均显示 `P2D Reviewed` 窗口并正常退出。
+
+### P2C 审阅与返工
+
 - P2C 已通过 PR #69 合入 main，基线为 PR #65 合入后的 `d8c4b2d`。Qt 审阅支持原文和候选差异、按文件与行范围添加意见、保存草稿、按版本恢复，以及提交意见后生成下一版。编辑草稿会原子更新原评论。旧候选只能查阅，应用文件仍经过现有候选校验。
 - P2C 的 Windows 实测用 Qt 原生控件和生产 AI 客户端完成两轮返工。临时 HTTPS 转发调用 Claude Code 的 `deepseek-flash[1M]` 共 3 次。测试跨两个文件提交行级意见，关闭并重开编辑器后恢复草稿与历史，查阅旧版后提交第二轮意见，只接受最终版。
-
-P2D 的 #70、#71、#72 已合入集成分支。#73 同步至 `96f3979` 后通过类型检查和 580 个 Vitest 用例。Windows 原生 Qt 编辑器集成测试 17 项通过，覆盖节点库建图、端口拖线、撤销重做、保存重开、过期响应、异步创建期间的旧工程修改、另存期间的布局变化和打开时的摘要校验。
-
-Windows 原生验收使用临时 Qt 驱动，从空目录建立单 Unit 工程，经节点库和端口手势创建四个节点、三条控制边与两条数据边，编辑属性并保存重开。生产 AI 客户端通过本机 HTTPS 转发调用 `deepseek-flash[1M]`，生成逻辑模块和页面，再提交行级意见返工页面。经人工确认，在审阅窗口接受逻辑模块第一版和页面第二版。编辑器构建后导出到已创建的空目录，导出工程在独立构建目录通过冒烟测试。两个应用均显示 `P2D Reviewed` 窗口并正常退出。
 - 最终版在 Qt 编辑器构建和导出成功。工作区应用和独立重建的导出应用均显示 `P2C Review Round Three` 并以 0 退出。导出工程 `scaffold_smoke` 通过，最终候选、正式文件和导出文件的 SHA-256 一致，源蓝图在应用与导出过程中保持原始字节。Runtime v2 生成清单仍为六字段。
 - TypeScript 类型检查通过，Vitest 542/542（15 文件）。Windows Qt 6.9.3 / MinGW 的全量构建通过，CTest 38/38（409.00 秒），包含真实 ReviewStore、重新生成和审阅 UI。Blueprint v2 GUI 套件 123 通过，0 失败，0 跳过。
 - 画布重建时先向 QGraphicsView 发出场景范围变更，再恢复保存的视口。P2B 记录的离屏视口恢复用例在 P2C 全量回归中通过。

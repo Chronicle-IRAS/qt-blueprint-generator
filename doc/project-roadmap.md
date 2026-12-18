@@ -8,7 +8,7 @@ Qt Desktop Editor 承担毕业设计要求的 Qt 图形界面、画布和本地�
 
 ## P1.2E · Blueprint v2 交互画布与布局
 
-KnownNode 和 UnknownNode 都可在 Qt 画布上移动。用户可框选多个节点、平移和缩放视图，并通过“保存布局”记录位置、视图中心与缩放倍率。布局按蓝图路径保存在当前用户的应用数据目录，B1/B2 的独立工程目录仍只包含 `blueprint.json`。复制或移动工程到新路径后会使用该路径自己的布局。
+KnownNode 和 UnknownNode 都可在 Qt 画布上移动。用户可框选多个节点、平移和缩放视图，并通过“保存布局”记录位置、视图中心与缩放倍率。布局按蓝图路径保存在当前用户的应用数据目录，B1/B2 的独立工程目录仍只包含 `blueprint.json`。手动复制或移动工程时，新路径使用独立布局。通过 P2D 另存为时，编辑器会复制当前布局并保留目标已有布局。
 
 重复 ID 的节点在当前会话中按源索引区分，保存时跳过这些有歧义的位置。布局文件损坏或与打开时的内容冲突时，编辑器报告错误并保留磁盘内容。修复文件后重新打开蓝图可重新读取布局。交互步骤见[示例说明](../examples/blueprint-v2-readonly/README.md)。
 
@@ -16,7 +16,7 @@ KnownNode 和 UnknownNode 都可在 Qt 画布上移动。用户可框选多个�
 
 默认运行时生成使用 `startRuntime()` / `createRuntime()`，创建 generation manifest v2 工程。确定性生成器负责受保护的 `main.cpp`、WorkflowController、CMake 和公共契约，AI 负责当前节点 `implementation/` 与 `tests/`，必须定义契约声明的固定 `createModule_HASH` factory，返回保护契约类的 `std::unique_ptr`；装配器不猜测 AI 的具体类名。manifest 严格保留 `version`、`blueprintSha256`、`modules`、`protectedFiles`、`files`、`batches` 六字段，只接受版本 1 或 2。
 
-AI 菜单和节点右键菜单保留明确的 legacy v1 模块生成动作，通过原 `create()` / `start()` 保留 module-only v1 原字节产物和占位入口；既有 v1 工程可继续生成候选及 Build / Export。两种模式不互迁，运行时失败不自动回退到旧版，新运行时使用新的空工作区。该 Runtime 路径的 C++ 蓝图读取器仍为 Schema 1、固定六类 NodeType；generation manifest v2 与独立 Blueprint v2 只读入口是不同协议。Candidate JSON、固定 factory 与 ExternalCode import manifest 本次均不变。
+AI 菜单和节点右键菜单保留明确的 legacy v1 模块生成动作，通过原 `create()` / `start()` 保留 module-only v1 原字节产物和占位入口；既有 v1 工程可继续生成候选及 Build / Export。两种模式不互迁，运行时失败不自动回退到旧版，新运行时使用新的空工作区。该 Runtime 路径的 C++ 蓝图读取器仍为 Schema 1、固定六类 NodeType；generation manifest v2 与Blueprint v2 文档是不同协议。Candidate JSON、固定 factory 与 ExternalCode import manifest 本次均不变。
 
 支持 `Start → 零个或多个 LogicModule → 可选的唯一末端 UiPage → End`，按 Flow 连线执行一次启动链。第一个模块的 Inputs 为空；后续仅从直接前驱 Outputs 绑定同名且声明类型相同的输入，没有重命名、默认值、转换或全局上下文。端口类型限定为 `bool`、`int`、`double`、`QString`、`QByteArray`、`QStringList`、`QVariantList`、`QVariantMap` 和 `QVariant`；输出键必须与声明一致，值必须有效，除接受任意有效值的 `QVariant` 外必须匹配精确 Qt 类型。末端 UiPage factory 接收 Inputs 并复制页面后续使用的数据；控制器显示并持续持有页面。End 只表示启动链终点，有页面时进入 Qt 事件循环，仅逻辑链执行后直接退出。
 
@@ -24,20 +24,20 @@ Phase 1 不支持 Decision、ExternalCode 运行时、连线标签、分支、�
 
 离线 `runtime-linear` fixture 已验证实际启动、顺序、传值、窗口及导出重建；fixture 自行退出，普通生成应用没有自动退出逻辑。新增真实验收使用 `Start → LogicModule → UiPage → End`：生产 DeepSeek `deepseek-flash` 两次调用均 HTTP 200，原始 C++ 未修改即经人工审核接受，首次完整构建通过；原工程和独立 Export 工程均实际执行、传值、显示 QLabel 并正常退出 0。生成工程测试仅各有 `scaffold_smoke` 1/1，不能称为 AI 模块专用测试。此样例不代表任意蓝图可靠性，详细 Token、完整 main 回归与中断记录见[最新实现进度](implementation-progress.md)。
 
-[使用指南](project-usage-guide.md)仍保留 Phase 1 首次交付时“等待 PR / 未做 v2 真实模型验收”的快照文字；PR 合并和真实验收状态以[最新实现进度](implementation-progress.md)为准。原 MVP 单个 LogicModule 的真实验收和 `manual_ai_integration` CLI 属于 legacy v1，不能与这次 v2 验收混用。
+操作步骤见[使用指南](project-usage-guide.md)，各阶段真实验收记录见[实现进度](implementation-progress.md)。原 MVP 单个 LogicModule 的真实验收和 `manual_ai_integration` CLI 属于 legacy v1，不能与这次 v2 验收混用。
 
 ## 后续阶段与进入条件
 
-P1.2C 的桌面查看入口已连接 TS Reader/Registry：可打开 v2 工程、查看已知/未知节点、端口、连接、属性与诊断；缺失插件和普通语义问题不丢弃结构合法的数据。P1.2D 接入工程名、KnownNode 既有声明标量及静态端口显示名的预览与安全保存，复用 B2/B1，并保留未经修改的原文片段。默认零插件，可信声明由用户独立选择；无安全存储基线的目录仅浏览。身份、连接、布局和生成/构建导出仍不开放，Schema 1 继续走原有路径。操作见[查看指南](project-usage-guide.md#510-只读查看-blueprint-v2)与[受限编辑](project-usage-guide.md#511-blueprint-v2-受限编辑与保存)。
+P1.2C 的桌面查看入口已连接 TS Reader/Registry：可打开 v2 工程、查看已知/未知节点、端口、连接、属性与诊断；缺失插件和普通语义问题不丢弃结构合法的数据。P1.2D 接入工程名、KnownNode 既有声明标量及静态端口显示名的预览与安全保存，复用 B2/B1，并保留未经修改的原文片段。默认零插件，可信声明由用户独立选择；无安全存储基线的目录仅浏览。此后 P1.2E 接入布局，P2B 接入生成与构建导出，P2D 开放单 Unit 拓扑编辑。见[工程操作](project-usage-guide.md#510-打开-blueprint-v2)和[保存与冲突处理](project-usage-guide.md#511-blueprint-v2-属性编辑与保存)。
 
 以下阶段是顺序收敛的 Draft 计划，各阶段需独立实现、验证和审核。参考[平台架构](architecture/plugin-platform.md)、[蓝图 Schema v2](architecture/blueprint-schema-v2.md)和[Plugin API v1](architecture/plugin-api-v1.md)。新核心服务、protocol、NodeRegistry、IRCompiler、AIProvider 优先评估 TS/Node；现有 C++/Qt 保留不迁移，Cordis 仍是候选，Python 仅按具体 SDK/tool 需求评估，不预设 Worker。新协议仍未冻结。
 
-1. **P0 契约基础**：P0.1 已完成 Blueprint v2 结构 Schema，P0.2 已完成独立只读语义校验。P0.3 增加 [Plugin Descriptor Contracts](architecture/plugin-descriptor-contracts.md) 与可信上下文装配，校验声明式 Manifest、精确依赖/版本、所有权、静态节点/属性/端口、类型、节点与 Target 双方支持及 Bridge 映射，见[API](../tools/schema-contracts/README.md)。协议仍 Draft；Host、动态 ID 历史、超出 B2 范围的编辑后未知片段保留和显式复制转换仍待实现。C++ 可写模型保持 Schema 1，P1.2C 通过 TS 读取 v2。
-2. **P1 最小插件注册与 Qt GUI 接入**：P1.1 已实现[独立 TS Registry](../tools/schema-contracts/README.md#minimal-plugin-registry)，复用 P0.3 做原子批量登记/注销、依赖与引用复验、节点/类型/Target/Bridge 发现与精确查询，提供不可变快照、零插件与只读图验证。P1.2A 新增[独立 v2 JSON 文本读取 API](../tools/schema-contracts/README.md#read-only-blueprint-document-reader)，复用现有结构/语义/声明校验，返回原文、不可变解析数据及带 sourceIndex 的 KnownNode/UnknownNode 展示信息。缺插件、缺定义或锁不可信时保留节点；普通属性/端口语义错误不等于定义未知。所有读取结果均关闭生成。P1.2C 提供 Qt 查看与一次性 Node 通信，P1.2D 接入 B2 字段的受限预览/保存；通用节点编辑与动态执行仍未实现。Cordis/完整 Sidecar Host 仍为候选，不预建通用调度框架。
-3. **P2 Qt Target 适配器**从可信 Blueprint v2 文档构造 CoreGraphIR，按 Unit 投影后生成 Qt TargetIR。验收覆盖规范化摘要、独立 Unit 摘要、完整线性控制流及直接前驱的同名同类型绑定。目标工程生成继续使用现有 Schema 1 入口。转换边界见[架构说明](architecture/blueprint-schema-v2.md#p2-的-qt-转换边界)。
+1. **P0 契约基础**：P0.1 已完成 Blueprint v2 结构 Schema，P0.2 已完成独立只读语义校验。P0.3 增加 [Plugin Descriptor Contracts](architecture/plugin-descriptor-contracts.md) 与可信上下文装配，校验声明式 Manifest、精确依赖/版本、所有权、静态节点/属性/端口、类型、节点与 Target 双方支持及 Bridge 映射，见[API](../tools/schema-contracts/README.md)。协议仍 Draft；Host、动态 ID 历史、显式复制转换仍待实现。C++ 可写模型保持 Schema 1，P1.2C 通过 TS 读取 v2。
+2. **P1 最小插件注册与 Qt GUI 接入**：P1.1 已实现[独立 TS Registry](../tools/schema-contracts/README.md#minimal-plugin-registry)，复用 P0.3 做原子批量登记/注销、依赖与引用复验、节点/类型/Target/Bridge 发现与精确查询，提供不可变快照、零插件与只读图验证。P1.2A 新增[独立 v2 JSON 文本读取 API](../tools/schema-contracts/README.md#read-only-blueprint-document-reader)，复用现有结构/语义/声明校验，返回原文、不可变解析数据及带 sourceIndex 的 KnownNode/UnknownNode 展示信息。缺插件、缺定义或锁不可信时保留节点；普通属性/端口语义错误不等于定义未知。所有读取结果均关闭生成。P1.2C 提供 Qt 查看与一次性 Node 通信，P1.2D 接入 B2 字段的受限预览/保存；静态节点编辑见 P2D，动态执行仍未实现。Cordis/完整 Sidecar Host 仍为候选，不预建通用调度框架。
+3. **P2 Qt Target 适配器**从可信 Blueprint v2 文档构造 CoreGraphIR，按 Unit 投影后生成 Qt TargetIR。验收覆盖规范化摘要、独立 Unit 摘要、完整线性控制流及直接前驱的同名同类型绑定。Schema 1 保留原生成入口，Blueprint v2 经 P2B 复用 Runtime v2 生成器。转换边界见[架构说明](architecture/blueprint-schema-v2.md#p2-的-qt-转换边界)。
    - **P2B Qt 生成闭环**将已保存的 v2 工程经 TargetIR 转换成 Runtime v2 内存输入。桌面端复用生成器、人工候选审阅、Build 和 Export。导出的工程可独立构建。见[使用说明](project-usage-guide.md#825-blueprint-v2-生成)。
    - **P2C AI 代码审阅**接入 Qt 行级 Diff 和评论，将一次提交的意见交给现有 AI Provider 返工。会话在工作区保存候选版本与评论锚点，每轮生成均需用户重新审阅。P2C 已在 PR #69 合入。
-   - **P2D 基础拓扑编辑**优先完成单 Build Unit 的新建、可信节点库、静态端口连线与撤销重做。验收从空目录出发，经 Qt 生成、人工审阅返工、构建和导出，最后独立构建导出工程。动态端口、跨 Unit 通信、完整 Plugin Host 和复杂分支运行时另行规划。
+   - **P2D 基础拓扑编辑（已集成，待主分支审核）**。#70–#73 已合入 `feature/p2d-blueprint-editor`。单 Build Unit 支持从空目录新建、通过可信节点库建图、静态端口连线、属性编辑、撤销重做和安全另存。Windows 已验证真实 AI 生成、行级返工、人工接受、构建、导出及独立重建运行。见[集成验收记录](implementation-progress.md#p2d-集成验收)。动态端口、跨 Unit 通信、完整 Plugin Host 和复杂分支运行时另行规划。
 4. **P3 首个 Embedded Target（暂缓）**：后续选择一套明确支持的芯片/SDK/工具链和首批节点，验证完整目标工程及可审查产物，目前不预定具体选型。用户驱动 Snapshot 拟复用当前导入器的复制及哈希机制，Reference 模式需另行设计；AI 只接收接口摘要。
 5. **P4 实际演示与产品验收**：在同一个 Qt 桌面编辑器选择 Qt 或 Embedded target，每份毕业演示蓝图执行一个 Build Unit，同 Unit 可包含多个与目标兼容的插件。分别实际验证 Qt 工程和首个 Embedded 完整工程的交叉编译；烧录、硬件运行及广泛芯片支持不作为毕业条件。P0.2 的 API/可读诊断只证明独立校验实现，不等于这些产品路径已验收。
 6. **后续多 Unit 生成与通信**：Core 长期保持多 Unit 和显式 Channel 合法；未来 generation capability 对尚不支持的 multi-Unit/channel 明确拒绝，该限制不放进当前 Core validator。独立工程、构建和物理通信另行实现与验收。
