@@ -53,10 +53,14 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/generation_controller.h
     src/app/main_window.cpp
     src/app/main_window.h
+    src/app/blueprint_v2_history.h
     src/app/blueprint_v2_reader.cpp
     src/app/blueprint_v2_reader.h
+    src/app/blueprint_v2_project_dialog.cpp
+    src/app/blueprint_v2_project_dialog.h
     src/app/blueprint_v2_view.cpp
     src/app/blueprint_v2_view.h
+    src/app/blueprint_v2_canvas_helpers.h
     src/app/blueprint_v2_layout.cpp
     src/app/blueprint_v2_layout.h
     src/app/blueprint_v2_edit_dialog.cpp

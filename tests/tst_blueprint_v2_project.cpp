@@ -1,0 +1,252 @@
+#include "app/blueprint_v2_project_dialog.h"
+#include "app/blueprint_v2_reader.h"
+
+#include <QtTest>
+#include <QComboBox>
+#include <QCryptographicHash>
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <functional>
+
+namespace {
+QByteArray read(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+void write(const QString &path, const QByteArray &bytes) {
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(bytes), bytes.size());
+}
+QJsonObject bundle() {
+    const QByteArray bytes = read(QDir(QStringLiteral(V2_GENERATION_FIXTURE_DIR)).filePath(QStringLiteral("trust.json")));
+    return QJsonDocument::fromJson(bytes).object();
+}
+QByteArray blueprintText() {
+    return read(QDir(QStringLiteral(V2_GENERATION_FIXTURE_DIR)).filePath(QStringLiteral("blueprint.json")));
+}
+void configure(BlueprintV2Reader &reader) {
+    reader.setConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY));
+}
+void configure(BlueprintV2ProjectDialog &dialog) {
+    dialog.setConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY));
+}
+QString sha256(const QByteArray &bytes) {
+    return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+}
+bool waitUntil(const std::function<bool()> &predicate, int timeout = 20000) {
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (!predicate() && elapsed.elapsed() < timeout) QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    return predicate();
+}
+bool waitForSignal(QSignalSpy &spy, int count, int timeout = 20000) {
+    return waitUntil([&] { return spy.size() >= count; }, timeout);
+}
+}
+
+class BlueprintV2ProjectTest : public QObject {
+    Q_OBJECT
+private slots:
+    void readerCatalogCreateAndSaveAsUseIndependentTrust() {
+        const QJsonObject registry = bundle();
+        QVERIFY(registry.value(QStringLiteral("descriptors")).isArray());
+        QVERIFY(registry.value(QStringLiteral("trustedLocks")).isArray());
+
+        BlueprintV2Reader reader;
+        configure(reader);
+        QSignalSpy done(&reader, &BlueprintV2Reader::finished);
+
+        reader.catalog(registry);
+        QVERIFY(waitForSignal(done, 1));
+        QVERIFY2(done.at(0).at(1).toString().isEmpty(), qPrintable(done.at(0).at(1).toString()));
+        const auto catalogReply = done.at(0).at(0).toJsonObject();
+        QCOMPARE(catalogReply.value(QStringLiteral("protocolVersion")).toInt(), 2);
+        QCOMPARE(catalogReply.value(QStringLiteral("operation")).toString(), QStringLiteral("catalog"));
+        QCOMPARE(catalogReply.value(QStringLiteral("canGenerate")).toBool(true), false);
+        const auto catalogResult = catalogReply.value(QStringLiteral("result")).toObject();
+        QCOMPARE(catalogResult.value(QStringLiteral("status")).toString(), QStringLiteral("catalog"));
+        const auto targets = catalogResult.value(QStringLiteral("targets")).toArray();
+        QCOMPARE(targets.size(), 1);
+        QCOMPARE(targets.at(0).toObject().value(QStringLiteral("targetId")).toString(), QStringLiteral("org.blueprint.qt/widgets"));
+        QCOMPARE(targets.at(0).toObject().value(QStringLiteral("pluginId")).toString(), QStringLiteral("org.blueprint.qt"));
+        const auto nodes = catalogResult.value(QStringLiteral("nodes")).toArray();
+        QCOMPARE(nodes.size(), 4);
+        bool foundStart = false;
+        for (const auto &value : nodes) {
+            const auto node = value.toObject();
+            QVERIFY(node.value(QStringLiteral("supportedTargets")).isArray());
+            QVERIFY(node.value(QStringLiteral("supportedTargets")).toArray().contains(QStringLiteral("org.blueprint.qt/widgets")));
+            QCOMPARE(node.value(QStringLiteral("category")).toString(), node.value(QStringLiteral("pluginId")).toString());
+            if (node.value(QStringLiteral("typeId")).toString() == QStringLiteral("org.blueprint.qt/start")) {
+                foundStart = true;
+                QCOMPARE(node.value(QStringLiteral("displayName")).toString(), QStringLiteral("Start"));
+                QCOMPARE(node.value(QStringLiteral("pluginId")).toString(), QStringLiteral("org.blueprint.qt"));
+            }
+        }
+        QVERIFY(foundStart);
+
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        reader.createProject(project.path(), QStringLiteral("qt-created"), QStringLiteral("Qt Created"),
+                             QStringLiteral("org.blueprint.qt/widgets"), registry);
+        QVERIFY(waitForSignal(done, 2));
+        QVERIFY2(done.at(1).at(1).toString().isEmpty(), qPrintable(done.at(1).at(1).toString()));
+        const auto created = done.at(1).at(0).toJsonObject();
+        QCOMPARE(created.value(QStringLiteral("operation")).toString(), QStringLiteral("create"));
+        QCOMPARE(created.value(QStringLiteral("writable")).toBool(), true);
+        const auto createResult = created.value(QStringLiteral("result")).toObject();
+        QCOMPARE(createResult.value(QStringLiteral("status")).toString(), QStringLiteral("loaded"));
+        const auto createdRead = created.value(QStringLiteral("readResult")).toObject();
+        QCOMPARE(createdRead.value(QStringLiteral("status")).toString(), QStringLiteral("read"));
+        QCOMPARE(createdRead.value(QStringLiteral("semanticValid")).toBool(), true);
+        QCOMPARE(created.value(QStringLiteral("editTargets")).toObject().value(QStringLiteral("projectName")).toString(), QStringLiteral("Qt Created"));
+        const auto createdDocument = createdRead.value(QStringLiteral("document")).toObject();
+        QCOMPARE(createdDocument.value(QStringLiteral("projectId")).toString(), QStringLiteral("qt-created"));
+        QCOMPARE(createdDocument.value(QStringLiteral("projectName")).toString(), QStringLiteral("Qt Created"));
+        const auto units = createdDocument.value(QStringLiteral("units")).toArray();
+        QCOMPARE(units.size(), 1);
+        QCOMPARE(units.at(0).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("main"));
+        QCOMPARE(units.at(0).toObject().value(QStringLiteral("targetId")).toString(), QStringLiteral("org.blueprint.qt/widgets"));
+        QCOMPARE(units.at(0).toObject().value(QStringLiteral("pluginId")).toString(), QStringLiteral("org.blueprint.qt"));
+        QVERIFY(units.at(0).toObject().value(QStringLiteral("settings")).toObject().isEmpty());
+        QVERIFY(createdDocument.value(QStringLiteral("nodes")).toArray().isEmpty());
+        QVERIFY(createdDocument.value(QStringLiteral("edges")).toArray().isEmpty());
+        QVERIFY(createdDocument.value(QStringLiteral("channels")).toArray().isEmpty());
+        QVERIFY(createdDocument.value(QStringLiteral("driverBindings")).toArray().isEmpty());
+        const QByteArray createdBytes = read(project.filePath(QStringLiteral("blueprint.json")));
+        QCOMPARE(createResult.value(QStringLiteral("sha256")).toString(), sha256(createdBytes));
+
+        // A second create into the same directory never overwrites the project.
+        reader.createProject(project.path(), QStringLiteral("other"), QStringLiteral("Other"),
+                             QStringLiteral("org.blueprint.qt/widgets"), registry);
+        QVERIFY(waitForSignal(done, 3));
+        const auto conflict = done.at(2).at(0).toJsonObject();
+        QCOMPARE(conflict.value(QStringLiteral("operation")).toString(), QStringLiteral("create"));
+        QCOMPARE(conflict.value(QStringLiteral("result")).toObject().value(QStringLiteral("status")).toString(), QStringLiteral("failed"));
+        QCOMPARE(conflict.value(QStringLiteral("result")).toObject().value(QStringLiteral("code")).toString(), QStringLiteral("CONFLICT"));
+        QCOMPARE(conflict.value(QStringLiteral("result")).toObject().value(QStringLiteral("writeState")).toString(), QStringLiteral("not-written"));
+        QCOMPARE(read(project.filePath(QStringLiteral("blueprint.json"))), createdBytes);
+
+        QTemporaryDir copy;
+        QVERIFY(copy.isValid());
+        const QByteArray sourceText = blueprintText();
+        reader.saveAs(copy.path(), QString::fromUtf8(sourceText), registry);
+        QVERIFY(waitForSignal(done, 4));
+        QVERIFY2(done.at(3).at(1).toString().isEmpty(), qPrintable(done.at(3).at(1).toString()));
+        const auto saved = done.at(3).at(0).toJsonObject();
+        QCOMPARE(saved.value(QStringLiteral("operation")).toString(), QStringLiteral("save-as"));
+        QCOMPARE(saved.value(QStringLiteral("writable")).toBool(), true);
+        QCOMPARE(saved.value(QStringLiteral("result")).toObject().value(QStringLiteral("status")).toString(), QStringLiteral("loaded"));
+        QCOMPARE(saved.value(QStringLiteral("readResult")).toObject().value(QStringLiteral("sourceText")).toString(), QString::fromUtf8(sourceText));
+        QCOMPARE(saved.value(QStringLiteral("editTargets")).toObject().value(QStringLiteral("projectName")).toString(), QStringLiteral("P2B Qt Runtime"));
+        QCOMPARE(read(copy.filePath(QStringLiteral("blueprint.json"))), sourceText);
+
+        reader.saveAs(copy.path(), QString::fromUtf8(sourceText), registry);
+        QVERIFY(waitForSignal(done, 5));
+        const auto saveConflict = done.at(4).at(0).toJsonObject();
+        QCOMPARE(saveConflict.value(QStringLiteral("operation")).toString(), QStringLiteral("save-as"));
+        QCOMPARE(saveConflict.value(QStringLiteral("result")).toObject().value(QStringLiteral("code")).toString(), QStringLiteral("CONFLICT"));
+        QCOMPARE(read(copy.filePath(QStringLiteral("blueprint.json"))), sourceText);
+    }
+
+    void readerRejectsMalformedLifecycleReplies() {
+        QTemporaryDir runtime;
+        QVERIFY(runtime.isValid());
+        const QByteArray script =
+            "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{"
+            "const r=JSON.parse(s);"
+            "if(r.operation==='catalog')process.stdout.write(JSON.stringify({protocolVersion:2,requestId:r.requestId,operation:'catalog',canGenerate:false,result:{status:'catalog',targets:[],nodes:[{typeId:'x/y',displayName:'Y',category:'x',pluginId:'x'}]}}));"
+            "else process.stdout.write(JSON.stringify({protocolVersion:2,requestId:r.requestId,operation:r.operation,canGenerate:false,writable:true,editTargets:{projectName:'',nodes:[]},readResult:{status:'read'},result:{status:'saved',canGenerate:false}}));"
+            "});";
+        write(runtime.filePath(QStringLiteral("malformed-lifecycle.cjs")), script);
+        BlueprintV2Reader reader;
+        reader.setConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), runtime.filePath(QStringLiteral("malformed-lifecycle.cjs")));
+        QSignalSpy done(&reader, &BlueprintV2Reader::finished);
+        const QJsonObject registry{{QStringLiteral("descriptors"), QJsonArray()}, {QStringLiteral("trustedLocks"), QJsonArray()}};
+        reader.catalog(registry);
+        QVERIFY(waitForSignal(done, 1, 4000));
+        QVERIFY(done.at(0).at(0).toJsonObject().isEmpty());
+        QVERIFY(!done.at(0).at(1).toString().isEmpty());
+        reader.createProject(runtime.path(), QStringLiteral("p"), QStringLiteral("P"), QStringLiteral("t"), registry);
+        QVERIFY(waitForSignal(done, 2, 4000));
+        QVERIFY(done.at(1).at(0).toJsonObject().isEmpty());
+        QVERIFY(!done.at(1).at(1).toString().isEmpty());
+        reader.saveAs(runtime.path(), QStringLiteral("{}"), registry);
+        QVERIFY(waitForSignal(done, 3, 4000));
+        QVERIFY(done.at(2).at(0).toJsonObject().isEmpty());
+        QVERIFY(!done.at(2).at(1).toString().isEmpty());
+    }
+
+    void projectDialogUsesOwnReaderCatalogAndBundle() {
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        BlueprintV2ProjectDialog dialog;
+        configure(dialog);
+        auto *directory = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectDirectoryEdit"));
+        auto *projectId = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectIdEdit"));
+        auto *projectName = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectNameEdit"));
+        auto *bundlePath = dialog.findChild<QLineEdit *>(QStringLiteral("v2TrustedBundleEdit"));
+        auto *targets = dialog.findChild<QComboBox *>(QStringLiteral("v2ProjectTargetCombo"));
+        auto *nodes = dialog.findChild<QListWidget *>(QStringLiteral("v2ProjectCatalogNodes"));
+        auto *status = dialog.findChild<QLabel *>(QStringLiteral("v2ProjectCatalogStatus"));
+        auto *accept = dialog.findChild<QPushButton *>(QStringLiteral("v2ProjectDialogAcceptButton"));
+        QVERIFY(directory && projectId && projectName && bundlePath && targets && nodes && status && accept);
+
+        // The default zero-plugin catalog is valid but exposes no targets.
+        QVERIFY(waitUntil([&] { return targets->count() == 0 && status->text().contains(QStringLiteral("No trusted targets")); }, 20000));
+        QVERIFY(!accept->isEnabled());
+
+        directory->setText(project.path());
+        projectId->setText(QStringLiteral("dialog-project"));
+        projectName->setText(QStringLiteral("Dialog Project"));
+        bundlePath->setText(QDir(QStringLiteral(V2_GENERATION_FIXTURE_DIR)).filePath(QStringLiteral("trust.json")));
+
+        QVERIFY(waitUntil([&] { return targets->count() == 1 && nodes->count() == 4; }, 20000));
+        QCOMPARE(dialog.directory(), project.path());
+        QCOMPARE(dialog.projectId(), QStringLiteral("dialog-project"));
+        QCOMPARE(dialog.projectName(), QStringLiteral("Dialog Project"));
+        QCOMPARE(dialog.targetId(), QStringLiteral("org.blueprint.qt/widgets"));
+        QCOMPARE(dialog.registry(), bundle());
+        QVERIFY(accept->isEnabled());
+        QCOMPARE(nodes->item(0)->data(Qt::UserRole).toString().isEmpty(), false);
+        bool foundStart = false;
+        for (int i = 0; i < nodes->count(); ++i) {
+            if (nodes->item(i)->data(Qt::UserRole).toString() == QStringLiteral("org.blueprint.qt/start")) {
+                foundStart = true;
+                QCOMPARE(nodes->item(i)->data(Qt::UserRole + 1).toString(), QStringLiteral("org.blueprint.qt"));
+                QVERIFY(nodes->item(i)->data(Qt::UserRole + 3).toStringList().contains(QStringLiteral("org.blueprint.qt/widgets")));
+            }
+        }
+        QVERIFY(foundStart);
+        dialog.accept();
+        QCOMPARE(dialog.result(), int(QDialog::Accepted));
+
+        // An unreadable/invalid bundle clears the catalog and keeps Create disabled.
+        const QString invalidBundle = project.filePath(QStringLiteral("invalid.json"));
+        write(invalidBundle, QByteArrayLiteral("{\"descriptors\":"));
+        bundlePath->setText(invalidBundle);
+        QVERIFY(!accept->isEnabled());
+        QVERIFY(dialog.targetId().isEmpty());
+        QCOMPARE(dialog.registry().value(QStringLiteral("trustedLocks")).toArray().size(), 0);
+        QVERIFY(waitUntil([&] {
+            return status->text().contains(QStringLiteral("Catalog unavailable")) && targets->count() == 0 && !accept->isEnabled();
+        }, 20000));
+        QCOMPARE(dialog.registry().value(QStringLiteral("descriptors")).toArray().size(), 0);
+        QCOMPARE(dialog.registry().value(QStringLiteral("trustedLocks")).toArray().size(), 0);
+    }
+};
+
+QTEST_MAIN(BlueprintV2ProjectTest)
+#include "tst_blueprint_v2_project.moc"

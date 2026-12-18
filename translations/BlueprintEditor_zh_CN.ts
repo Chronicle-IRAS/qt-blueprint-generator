@@ -2,6 +2,29 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="zh_CN" sourcelanguage="en">
 <context>
+    <name>BlueprintV2ProjectDialog</name>
+    <message><source>New Blueprint v2 project</source><translation>新建蓝图 v2 工程</translation></message>
+    <message><source>Browse...</source><translation>浏览…</translation></message>
+    <message><source>Project directory</source><translation>工程目录</translation></message>
+    <message><source>Project ID</source><translation>工程 ID</translation></message>
+    <message><source>Project name</source><translation>工程名称</translation></message>
+    <message><source>Trusted declaration bundle</source><translation>可信声明文件</translation></message>
+    <message><source>Target</source><translation>目标</translation></message>
+    <message><source>Available node types</source><translation>可用节点类型</translation></message>
+    <message><source>Select an independent trusted declaration bundle to list targets. No plugins are installed or executed.</source><translation>选择独立的可信声明文件以列出目标。不会安装或执行任何插件。</translation></message>
+    <message><source>Catalog</source><translation>节点库</translation></message>
+    <message><source>Create</source><translation>创建</translation></message>
+    <message><source>Cancel</source><translation>取消</translation></message>
+    <message><source>Cannot read the trusted declaration bundle.</source><translation>无法读取可信声明文件。</translation></message>
+    <message><source>Invalid trusted declaration bundle JSON.</source><translation>可信声明文件的 JSON 无效。</translation></message>
+    <message><source>Invalid trusted declaration bundle: descriptors and trustedLocks are required.</source><translation>可信声明文件必须包含 descriptors 和 trustedLocks。</translation></message>
+    <message><source>Catalog unavailable: %1</source><translation>节点库不可用：%1</translation></message>
+    <message><source>Loading catalog…</source><translation>正在加载节点库…</translation></message>
+    <message><source>Supported targets: %1</source><translation>支持的目标：%1</translation></message>
+    <message><source>No trusted targets are available. Select an independent trusted declaration bundle.</source><translation>没有可用的可信目标。请选择独立的可信声明文件。</translation></message>
+    <message><source>%1 target(s), %2 node type(s) available.</source><translation>有 %1 个目标和 %2 种节点可用。</translation></message>
+</context>
+<context>
     <name>CandidateReviewDialog</name>
     <message><source>Conflict: this file contains manual or newer changes. Accepting requires overwrite confirmation.</source><translation>冲突：此文件包含手工修改或较新的更改，接受前必须确认覆盖。</translation></message>
     <message><source>Review generated candidates</source><translation>审核生成的候选文件</translation></message>
@@ -504,6 +527,29 @@
         <translation>导出失败：%1
 </translation>
     </message>
+    <message><source>New Blueprint v2...</source><translation>新建蓝图 v2…</translation></message>
+    <message><source>Cannot undo the previous Blueprint v2 edit.</source><translation>无法撤销上一次蓝图 v2 编辑。</translation></message>
+    <message><source>Cannot redo the next Blueprint v2 edit.</source><translation>无法重做下一次蓝图 v2 编辑。</translation></message>
+    <message><source>Topology editing is only supported for single-unit Blueprint v2 projects.</source><translation>仅支持编辑单个构建单元的蓝图 v2 拓扑。</translation></message>
+    <message><source>Cannot create Blueprint v2: %1</source><translation>无法创建蓝图 v2：%1</translation></message>
+    <message><source>Topology edit rejected.
+%1</source><translation>拓扑修改被拒绝。
+%1</translation></message>
+    <message><source>History step rejected.
+%1</source><translation>历史操作被拒绝。
+%1</translation></message>
+    <message><source>Blueprint v2 saved to new directory.</source><translation>已将蓝图 v2 保存到新目录。</translation></message>
+    <message><source>Blueprint v2 Save As outcome unknown for the target directory; original project retained.</source><translation>无法确认蓝图 v2 另存结果，已保留原工程。请检查目标目录。</translation></message>
+    <message><source>Blueprint v2 Save As failed; original project retained.</source><translation>蓝图 v2 另存失败，已保留原工程。</translation></message>
+    <message><source>Finish the active build before creating Blueprint v2.</source><translation>请等待当前构建完成后再创建蓝图 v2。</translation></message>
+    <message><source>Directory, project ID, project name, target ID, and trusted registry are required.</source><translation>请提供目录、工程 ID、工程名称、目标 ID 和可信注册表。</translation></message>
+    <message><source>Project created, but the current draft changed. Open the new project separately.</source><translation>工程已创建。当前草稿有新修改，已保留在原工程中。请另行打开新工程。</translation></message>
+    <message><source>Creating Blueprint v2 project…</source><translation>正在创建蓝图 v2 工程…</translation></message>
+    <message><source>The destination already has a layout. Its file was not replaced.</source><translation>目标路径已有布局，原布局文件未被覆盖。</translation></message>
+    <message><source>Blueprint saved, but its layout was not copied. %1</source><translation>蓝图已保存，布局未复制。%1</translation></message>
+    <message><source>Saving Blueprint v2 as…</source><translation>正在另存蓝图 v2…</translation></message>
+    <message><source>Blueprint v2 Save As verification failed: saved bytes or SHA-256 did not match accepted draft; original project retained.</source><translation>蓝图 v2 另存验证失败，保存字节或 SHA-256 与草稿不匹配。已保留原工程。</translation></message>
+    <message><source>Save outcome unknown: saved bytes or SHA-256 did not match accepted draft. Inspect the file and explicitly reload before saving again.</source><translation>保存结果未知，保存字节或 SHA-256 与草稿不匹配。请检查文件并显式重新加载后再保存。</translation></message>
 </context>
 <context>
     <name>NodePropertiesEditor</name>
@@ -750,6 +796,32 @@ Read-only snapshot
     <message><source>%1 nodes selected (source indices: %2).
 Select a single node to inspect its full properties and port snapshot.</source><translation>已选中 %1 个节点（源索引：%2）。
 选择单个节点以查看完整属性和端口快照。</translation></message>
+    <message><source>Undo</source><translation>撤销</translation></message>
+    <message><source>Redo</source><translation>重做</translation></message>
+    <message><source>Node Library</source><translation>节点库</translation></message>
+    <message><source>Add to Canvas</source><translation>添加到画布</translation></message>
+    <message><source>Properties</source><translation>属性</translation></message>
+    <message><source>Edit Properties…</source><translation>编辑属性…</translation></message>
+    <message><source>General</source><translation>常规</translation></message>
+    <message><source>Search nodes…</source><translation>搜索节点…</translation></message>
+    <message><source>All Categories</source><translation>所有分类</translation></message>
+    <message><source>No node types available</source><translation>没有可用的节点类型</translation></message>
+    <message><source>No matching nodes</source><translation>没有匹配的节点</translation></message>
+    <message><source>Undo (Ctrl+Z)</source><translation>撤销 (Ctrl+Z)</translation></message>
+    <message><source>Redo (Ctrl+Y / Ctrl+Shift+Z)</source><translation>重做 (Ctrl+Y / Ctrl+Shift+Z)</translation></message>
+    <message><source>Edge: %1
+Read-only snapshot
+</source><translation>连线：%1
+只读快照
+</translation></message>
+    <message><source>%1 edges selected: %2</source><translation>已选择 %1 条连线：%2</translation></message>
+    <message><source>Confirm Node Deletion</source><translation>确认删除节点</translation></message>
+    <message numerus="yes"><source>Deleting %n selected node(s) will also remove %1 connected edge(s):</source><translation><numerusform>删除选中的 %n 个节点还会移除以下 %1 条关联边：</numerusform></translation></message>
+    <message><source>Delete</source><translation>删除</translation></message>
+    <message><source>Delete Selected</source><translation>删除选中项</translation></message>
+    <message><source>Delete Node</source><translation>删除节点</translation></message>
+    <message><source>Delete Edge</source><translation>删除连线</translation></message>
+    <message><source>Add Node</source><translation>添加节点</translation></message>
 </context>
 <context>
     <name>BlueprintV2Reader</name>

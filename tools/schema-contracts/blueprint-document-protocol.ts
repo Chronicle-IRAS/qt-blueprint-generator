@@ -6,6 +6,7 @@ import { loadBlueprintDocument, type BlueprintDocumentLoadResult } from "./bluep
 import { PluginRegistry } from "./plugin-registry.js";
 import { SOURCE_LIMIT } from "./blueprint-reader-protocol.js";
 import type { Diagnostic } from "./semantic-validator.js";
+import { copyTopologyJson, TopologyValueError } from "./blueprint-topology.js";
 export type BlueprintWireEdit = Exclude<BlueprintEdit, {kind:"node-property"}> | {kind:"node-property"; sourceIndex:number; property:string; valueLiteral:string};
 export type BlueprintDocumentRequest = {protocolVersion:2; requestId:string; registry:{descriptors:unknown;trustedLocks:unknown}} & (
   {operation:"load";directory:string} | {operation:"preview";sourceText:string;edits:readonly BlueprintWireEdit[]} |
@@ -55,6 +56,32 @@ export async function handleBlueprintDocumentRequest(input:unknown):Promise<Blue
       let scalar:unknown;try{scalar=JSON.parse(value.valueLiteral);}catch{return error("INVALID_EDIT",target+"invalid JSON scalar literal",location);}
       if(!(scalar===null||typeof scalar==="string"||typeof scalar==="boolean"||(typeof scalar==="number"&&Number.isFinite(scalar))))return error("INVALID_EDIT",target+"finite JSON scalar required",location);
       edits.push({...value,value:scalar} as BlueprintEdit);
+    }else if(value.kind==="add-node") {
+      const location=`/edits/${index}`;
+      if(typeof value.nodeId!=="string"||!value.nodeId||typeof value.typeId!=="string"||!value.typeId||typeof value.unitId!=="string"||!value.unitId)return error("INVALID_EDIT","Added node requires non-empty nodeId, typeId and unitId",location);
+      const edit:Record<string,unknown>={kind:"add-node",nodeId:value.nodeId,typeId:value.typeId,unitId:value.unitId};
+      if("properties" in value&&value.properties!==undefined) {
+        if(!object(value.properties))return error("INVALID_EDIT","Added node properties must be a JSON object",`${location}/properties`);
+        try {edit.properties=copyTopologyJson(value.properties);} catch(cause) {
+          return error(cause instanceof TopologyValueError?cause.code:"INVALID_EDIT",cause instanceof TopologyValueError?cause.message:"Added node properties must be JSON",`${location}/properties`);
+        }
+      }
+      edits.push(edit as unknown as BlueprintEdit);
+    }else if(value.kind==="remove-node") {
+      const location=`/edits/${index}`;
+      if(typeof value.nodeId!=="string"||!value.nodeId||!Array.isArray(value.edgeIds)||value.edgeIds.some(edgeId=>typeof edgeId!=="string"||!edgeId))return error("INVALID_EDIT","Removed node requires nodeId and string edgeIds",location);
+      if(new Set(value.edgeIds).size!==value.edgeIds.length)return error("INVALID_EDIT","Incident edge IDs must be duplicate-free",`${location}/edgeIds`);
+      edits.push({kind:"remove-node",nodeId:value.nodeId,edgeIds:[...value.edgeIds] as string[]});
+    }else if(value.kind==="add-edge") {
+      const location=`/edits/${index}`;
+      if(typeof value.edgeId!=="string"||!value.edgeId)return error("INVALID_EDIT","Added edge requires a non-empty edgeId",location);
+      if(!object(value.from)||!object(value.to))return error("INVALID_EDIT","Added edge requires from and to endpoints",location);
+      const from=value.from,to=value.to;
+      if(typeof from.nodeId!=="string"||!from.nodeId||typeof from.portId!=="string"||!from.portId||typeof to.nodeId!=="string"||!to.nodeId||typeof to.portId!=="string"||!to.portId)return error("INVALID_EDIT","Added edge endpoints require non-empty nodeId and portId",location);
+      edits.push({kind:"add-edge",edgeId:value.edgeId,from:{nodeId:from.nodeId,portId:from.portId},to:{nodeId:to.nodeId,portId:to.portId}});
+    }else if(value.kind==="remove-edge") {
+      if(typeof value.edgeId!=="string"||!value.edgeId)return error("INVALID_EDIT","Removed edge requires a non-empty edgeId",`/edits/${index}`);
+      edits.push({kind:"remove-edge",edgeId:value.edgeId});
     }else edits.push({...value} as BlueprintEdit);
   }
   const prepared=prepareBlueprintEdits(input.sourceText,edits,registry);
