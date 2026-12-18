@@ -7,7 +7,6 @@
 #include "app/blueprint_v2_view.h"
 #include "app/candidate_review_dialog.h"
 #include "app/main_window.h"
-#include "editor/blueprint_scene.h"
 #include "generation/workspace_io.h"
 #include "workspace/build_service.h"
 
@@ -594,20 +593,18 @@ private slots:
                      QStringLiteral("org.fresh/matching"));
         }
 
-        // 3) Stale async catalog must NOT populate state after exiting v2 mode.
+        // Closing the window must cancel a pending catalog request.
         {
             QFile::remove(runtime.filePath(QStringLiteral("catalog-count.txt")));
-            MainWindow w;
-            w.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), wrapperPath);
-            QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
-            QSignalSpy cataloged(&w, &MainWindow::v2CatalogFinished);
-            w.openV2Project(projectA.path(), editorTrustPath());
+            auto w = std::make_unique<MainWindow>();
+            w->setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), wrapperPath);
+            QSignalSpy loaded(w.get(), &MainWindow::v2LoadFinished);
+            QSignalSpy cataloged(w.get(), &MainWindow::v2CatalogFinished);
+            w->openV2Project(projectA.path(), editorTrustPath());
             QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
-            w.exitV2Mode();
-            QVERIFY(!w.isV2Mode());
+            w.reset();
             QTest::qWait(550);
             QCOMPARE(cataloged.size(), 0);
-            QVERIFY(w.v2CatalogNodes().isEmpty());
         }
     }
 
@@ -1184,40 +1181,56 @@ private slots:
         QVERIFY(w.findChild<QLabel *>(QStringLiteral("v2OperationStatus"))->text().contains(QStringLiteral("SHA-256")));
     }
 
-    void schema1EditDuringInFlightCreateBlocksSwitchAndPreservesChanges()
+    void projectRequestsBlockWorkspaceActions()
     {
-        QTemporaryDir dirA, dirB, legacyDir;
-        QVERIFY(dirA.isValid() && dirB.isValid() && legacyDir.isValid());
-        const QJsonObject registry = editorTrustRegistry();
-
+        QTemporaryDir source, target;
+        QVERIFY(source.isValid() && target.isValid());
+        copyQtProject(source);
         MainWindow w;
         configure(w);
+        w.show();
+        const auto busy = [&] {
+            for (auto name : {"newV2ProjectAction", "openV2ProjectAction", "saveProjectAsAction",
+                              "toolbarBuildAction", "toolbarExportAction"}) {
+                const auto *action = w.findChild<QAction *>(name);
+                if (!action || action->isEnabled()) return false;
+            }
+            return true;
+        };
         QSignalSpy created(&w, &MainWindow::v2CreateFinished);
-
-        // 1) Schema 1 document edit while async create is in flight must reject switch without losing edits.
-        w.createV2Project(dirA.path(), QStringLiteral("race-doc"), QStringLiteral("Race Doc"),
-                          QStringLiteral("org.blueprint.qt/widgets"), registry);
-        QVERIFY(w.addNodeOfType(NodeType::Start));
-        const BlueprintDocument expectedDoc = w.document();
+        w.createV2Project(target.path(), "busy", "Busy", "org.blueprint.qt/widgets", editorTrustRegistry());
+        QVERIFY(busy());
         QTRY_COMPARE_WITH_TIMEOUT(created.size(), 1, 25000);
-        QVERIFY(!created.constFirst().at(0).toBool());
-        QVERIFY(!w.isV2Mode());
-        QCOMPARE(w.document(), expectedDoc);
-        QVERIFY(w.isModified());
+        QVERIFY(created.first().first().toBool());
+        QVERIFY(w.findChild<QAction *>("openV2ProjectAction")->isEnabled());
+        w.openV2Project(source.path(), editorTrustPath());
+        QVERIFY(busy());
+        QVERIFY(w.close());
+        QVERIFY(!w.isVisible());
+    }
 
-        // 2) Schema 1 layout-only move while async create is in flight must also reject switch and keep position.
-        QVERIFY(w.saveProjectAs(legacyDir.path()));
-        QVERIFY(!w.isModified());
-        const QString nodeId = w.document().nodes.constFirst().id;
-        const QPointF movedPos = w.scene()->nodePosition(nodeId) + QPointF(120.0, 80.0);
-        w.createV2Project(dirB.path(), QStringLiteral("race-layout"), QStringLiteral("Race Layout"),
-                          QStringLiteral("org.blueprint.qt/widgets"), registry);
-        QVERIFY(w.scene()->moveNode(nodeId, movedPos));
-        QTRY_COMPARE_WITH_TIMEOUT(created.size(), 2, 25000);
-        QVERIFY(!created.at(1).at(0).toBool());
+    void emptyEditorRejectsLegacyProjectWithoutWriting()
+    {
+        QTemporaryDir old;
+        QVERIFY(old.isValid());
+        const auto file = old.filePath("blueprint.json");
+        const QByteArray bytes = R"({"schemaVersion":1,"nodes":[],"edges":[]})";
+        writeBytes(file, bytes);
+        writeBytes(old.filePath("layout.json"), "legacy-layout");
+        MainWindow w;
+        configure(w);
+        w.show();
         QVERIFY(!w.isV2Mode());
-        QVERIFY(w.isModified());
-        QCOMPARE(w.scene()->nodePosition(nodeId), movedPos);
+        QVERIFY(w.v2View()->isVisible());
+        QVERIFY(!w.findChild<QAction *>("generateLegacyModuleAction"));
+        QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+        w.openV2Project(old.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+        QVERIFY(!loaded.first().first().toBool());
+        QVERIFY(!w.isV2Mode());
+        QVERIFY(!w.saveProjectAs(old.path()));
+        QCOMPARE(readBytes(file), bytes);
+        QCOMPARE(readBytes(old.filePath("layout.json")), QByteArray("legacy-layout"));
     }
 
     void saveAsCopiesCleanLayoutAndProtectsExistingTarget_data()
@@ -1406,22 +1419,20 @@ private slots:
             QCOMPARE(w.v2AcceptedSourceText(), prevSource);
         }
 
-        // 2) Active Schema 1 project must also remain untouched when load returns a forged result.sha256.
+        // 2) Empty editor must also remain untouched when load returns a forged result.sha256.
         {
             MainWindow w;
-            QVERIFY(w.addNodeOfType(NodeType::Start));
-            const BlueprintDocument expectedDoc = w.document();
             w.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), forgedLoadPath);
             QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
             w.openV2Project(projectB.path(), editorTrustPath());
             QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
             QVERIFY(!loaded.constFirst().at(0).toBool());
             QVERIFY(!w.isV2Mode());
-            QCOMPARE(w.document(), expectedDoc);
+            QVERIFY(w.projectDirectory().isEmpty());
         }
     }
 
-    void multiUnitGuardAndSchema1Preserved()
+    void multiUnitGuardAndLegacyFilePreserved()
     {
         QTemporaryDir multiDir, legacyDir;
         QVERIFY(multiDir.isValid() && legacyDir.isValid());
@@ -1430,15 +1441,6 @@ private slots:
 
         MainWindow w;
         configure(w);
-        // Schema 1 editing, undo/redo, save/open remain intact.
-        QVERIFY(w.addNodeOfType(NodeType::Start));
-        QCOMPARE(w.document().nodes.size(), 1);
-        w.findChild<QAction *>(QStringLiteral("menuUndoAction"))->trigger();
-        QCOMPARE(w.document().nodes.size(), 0);
-        w.findChild<QAction *>(QStringLiteral("menuRedoAction"))->trigger();
-        QCOMPARE(w.document().nodes.size(), 1);
-        QVERIFY(w.saveProjectAs(legacyDir.path()));
-        QVERIFY(!w.isModified());
 
         // Multi-unit v2 project keeps P1.2D scalar editing working while blocking P2D topology edits.
         QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
@@ -1454,10 +1456,15 @@ private slots:
         }}));
         QVERIFY(!w.isV2SemanticModified());
 
-        // Return to Schema 1 restores legacy project cleanly.
-        w.exitV2Mode();
-        QVERIFY(!w.isV2Mode());
-        QCOMPARE(w.document().nodes.size(), 1);
+        const auto legacy = legacyDir.filePath("blueprint.json");
+        const QByteArray bytes = R"({"schemaVersion":1,"nodes":[],"edges":[]})";
+        writeBytes(legacy, bytes);
+        const auto original = w.projectDirectory();
+        w.openV2Project(legacyDir.path());
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 2, 25000);
+        QVERIFY(!loaded.last().first().toBool());
+        QCOMPARE(w.projectDirectory(), original);
+        QCOMPARE(readBytes(legacy), bytes);
     }
 };
 

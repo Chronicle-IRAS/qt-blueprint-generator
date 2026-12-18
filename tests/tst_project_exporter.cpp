@@ -32,6 +32,15 @@
 #endif
 
 namespace {
+bool showBuildPanel(MainWindow &window)
+{
+    window.show();
+    auto *toggle = window.findChild<QAction *>(QStringLiteral("buildExportDockAction"));
+    if (!toggle) return false;
+    if (!toggle->isChecked()) toggle->trigger();
+    return toggle->isChecked();
+}
+
 BlueprintDocument blueprint()
 {
     BlueprintDocument document;
@@ -438,7 +447,7 @@ void ProjectExporterTest::mainWindowClickBuildAfterCancelledWorkspaceEdit()
     QTest::keyClicks(editor, QStringLiteral(" local"));
     QVERIFY(browser->hasUnsavedChanges());
     window.resize(1800, 900);
-    window.show();
+    QVERIFY(showBuildPanel(window));
     QVERIFY(window.isVisible());
     QVERIFY(button->isVisible());
 
@@ -505,7 +514,7 @@ void ProjectExporterTest::mainWindowAbortedBuildClickAppliesWorkspaceEdit()
     QVERIFY(browser->setWorkspacePath(first));
     pathEdit->setText(first);
     buildEdit->setText(root.filePath(QStringLiteral("build")));
-    window.show();
+    QVERIFY(showBuildPanel(window));
     pathEdit->setFocus();
     QTRY_VERIFY(pathEdit->hasFocus());
     pathEdit->selectAll();
@@ -545,7 +554,7 @@ void ProjectExporterTest::mainWindowLostBuildMouseGrabAppliesWorkspaceEdit()
     QVERIFY(pathEdit && browser && button && log);
     QVERIFY(browser->setWorkspacePath(first));
     pathEdit->setText(first);
-    window.show();
+    QVERIFY(showBuildPanel(window));
     pathEdit->setFocus();
     QTRY_VERIFY(pathEdit->hasFocus());
     pathEdit->selectAll();
@@ -575,7 +584,7 @@ void ProjectExporterTest::mainWindowExportClickKeepsPathEditBehavior()
     QVERIFY(pathEdit && browser && exportButton);
     QVERIFY(browser->setWorkspacePath(first));
     pathEdit->setText(first);
-    window.show();
+    QVERIFY(showBuildPanel(window));
     QVERIFY(exportButton->isVisible());
     pathEdit->setFocus();
     QTRY_VERIFY(pathEdit->hasFocus());
@@ -825,7 +834,7 @@ void ProjectExporterTest::mainWindowClickExportAfterCancelledWorkspaceEdit()
     editor->selectAll();
     editor->insertPlainText(QStringLiteral("int value = 2;\n"));
     window.resize(1800, 900);
-    window.show();
+    QVERIFY(showBuildPanel(window));
     QVERIFY(button->isVisible());
     pathEdit->setFocus();
     QTRY_VERIFY(pathEdit->hasFocus());

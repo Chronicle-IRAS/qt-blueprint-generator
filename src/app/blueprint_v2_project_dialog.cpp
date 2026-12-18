@@ -55,7 +55,7 @@ QString failureDetail(const QJsonObject &reply, const QString &error) {
 BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     : QDialog(parent), m_reader(new BlueprintV2Reader(this)), m_registry(emptyRegistry()) {
     setObjectName(QStringLiteral("v2ProjectDialog"));
-    setWindowTitle(tr("New Blueprint v2 project"));
+    setWindowTitle(tr("New Blueprint project"));
     auto *form = new QFormLayout(this);
 
     auto *directoryRow = new QWidget(this);

@@ -356,7 +356,7 @@ void WorkspaceBrowserWidget::retranslateUi()
     case Status::DiskChanged: status = tr("File changed on disk."); break;
     case Status::Selected:
         switch (m_kind) {
-        case WorkspaceFilePolicy::Kind::OrdinaryFutureEditable: status = m_readOnly ? tr("Read-only while Blueprint v2 is open.") : tr("Editable project file."); break;
+        case WorkspaceFilePolicy::Kind::OrdinaryFutureEditable: status = m_readOnly ? tr("Read-only while Blueprint is open.") : tr("Editable project file."); break;
         case WorkspaceFilePolicy::Kind::ProtectedScaffold: status = tr("Read-only preview — protected scaffold / contract."); break;
         case WorkspaceFilePolicy::Kind::ExternalProtected: status = tr("Read-only preview — protected external code."); break;
         default: status = tr("Read-only preview — protection metadata is unavailable."); break;

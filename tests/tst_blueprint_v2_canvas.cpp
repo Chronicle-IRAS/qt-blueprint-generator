@@ -1003,18 +1003,17 @@ private slots:
         auto *errorLabel = view.findChild<QLabel *>(QStringLiteral("v2EditorError"));
         auto *undoBtn = view.findChild<QPushButton *>(QStringLiteral("v2UndoButton"));
         auto *redoBtn = view.findChild<QPushButton *>(QStringLiteral("v2RedoButton"));
-        auto *editPropsBtn = view.findChild<QPushButton *>(QStringLiteral("v2EditPropertiesButton"));
         auto *editValuesBtn = view.findChild<QPushButton *>(QStringLiteral("v2EditValuesButton"));
         QVERIFY(errorLabel && errorLabel->isVisible());
         QCOMPARE(errorLabel->text(), QStringLiteral("Sample core diagnostic error"));
         QVERIFY(undoBtn && undoBtn->isEnabled());
         QVERIFY(redoBtn && !redoBtn->isEnabled());
-        QVERIFY(editPropsBtn && editPropsBtn->isEnabled());
+        QVERIFY(editValuesBtn && editValuesBtn->isEnabled());
+        QVERIFY(!view.findChild<QPushButton *>("v2EditPropertiesButton"));
 
         QSignalSpy undoSpy(&view, &BlueprintV2View::undoRequested);
         QSignalSpy redoSpy(&view, &BlueprintV2View::redoRequested);
         QSignalSpy propsSpy(&view, &BlueprintV2View::editPropertiesRequested);
-        QSignalSpy legacyEditSpy(&view, &BlueprintV2View::editRequested);
 
         // Button & shortcut undo.
         undoBtn->click();
@@ -1051,13 +1050,8 @@ private slots:
         QVERIFY(redoMenuClicked);
         QCOMPARE(redoSpy.size(), 4);
 
-        // Properties via button, double-click, and node context menu (legacy editValuesButton stays separate).
-        editPropsBtn->click();
-        QCOMPARE(propsSpy.size(), 1);
-        QCOMPARE(legacyEditSpy.size(), 0);
-
+        // All three gestures share the same properties action.
         editValuesBtn->click();
-        QCOMPARE(legacyEditSpy.size(), 1);
         QCOMPARE(propsSpy.size(), 1);
 
         QGraphicsRectItem *node0 = nodeItemForIndex(gv->scene(), 0);

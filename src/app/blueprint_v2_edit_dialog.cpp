@@ -8,7 +8,7 @@
 #include <QJsonDocument>
 
 BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets,int sourceIndex,const QJsonObject &baseline,const QJsonArray &pending,QWidget *parent):QDialog(parent),m_pending(pending) {
-    setObjectName("v2EditValuesDialog");setWindowTitle(tr("Edit v2 values"));auto *form=new QFormLayout(this);
+    setObjectName("v2EditValuesDialog");setWindowTitle(tr("Edit properties"));auto *form=new QFormLayout(this);
     auto *note=new QLabel(tr("Only declared fields are editable. Property values are JSON scalar literals, for example: \"text\", true, 12, null. Preview does not save."),this);note->setWordWrap(true);form->addRow(note);
     const bool pureScalar = BlueprintV2History::lastTopologyIndex(m_pending) < 0;
     auto add=[&](const QString &label,const QString &name,const QString &value,const QString &original,bool hasOriginal,QJsonObject target,bool literal){

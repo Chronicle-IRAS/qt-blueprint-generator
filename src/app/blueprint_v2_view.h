@@ -87,7 +87,6 @@ public:
     void setEditorState(bool editable, bool canUndo, bool canRedo, const QString &error = {});
 
 signals:
-    void editRequested();
     void saveLayoutRequested();
     void layoutChanged();
     void selectionChanged();
@@ -149,7 +148,6 @@ private:
     QGraphicsScene *m_scene = nullptr;
     QGraphicsView *m_view = nullptr;
     QLabel *m_propertiesTitle = nullptr;
-    QPushButton *m_editPropertiesButton = nullptr;
     QPlainTextEdit *m_properties = nullptr;
     QPlainTextEdit *m_diagnostics = nullptr;
     QLabel *m_banner = nullptr;

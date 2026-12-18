@@ -28,8 +28,6 @@ find_package(Qt6 REQUIRED COMPONENTS LinguistTools Network Widgets)
 qt_standard_project_setup()
 
 qt_add_library(BlueprintEditorCore STATIC
-    src/ui/node_type_display.cpp
-    src/ui/node_type_display.h
     src/ui/theme.cpp
     src/ui/theme.h
     src/ai/ai_connection_tester.cpp
@@ -51,6 +49,8 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/review_diff_widget.h
     src/app/generation_controller.cpp
     src/app/generation_controller.h
+    src/app/validation_diagnostics_dialog.cpp
+    src/app/validation_diagnostics_dialog.h
     src/app/main_window.cpp
     src/app/main_window.h
     src/app/blueprint_v2_history.h
@@ -65,30 +65,16 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/blueprint_v2_layout.h
     src/app/blueprint_v2_edit_dialog.cpp
     src/app/blueprint_v2_edit_dialog.h
-    src/app/external_code_dialog.cpp
-    src/app/external_code_dialog.h
     src/app/workspace_browser_widget.cpp
     src/app/workspace_browser_widget.h
     src/workspace/workspace_file_policy.cpp
     src/workspace/workspace_file_policy.h
-    src/app/validation_diagnostics_dialog.cpp
-    src/app/validation_diagnostics_dialog.h
     src/blueprint/blueprint_document.cpp
     src/blueprint/blueprint_document.h
     src/blueprint/blueprint_serializer.cpp
     src/blueprint/blueprint_serializer.h
-    src/blueprint/blueprint_project_store.cpp
-    src/blueprint/blueprint_project_store.h
     src/blueprint/blueprint_validator.cpp
     src/blueprint/blueprint_validator.h
-    src/editor/blueprint_scene.cpp
-    src/editor/blueprint_scene.h
-    src/editor/edge_item.cpp
-    src/editor/edge_item.h
-    src/editor/node_properties_editor.cpp
-    src/editor/node_properties_editor.h
-    src/editor/node_item.cpp
-    src/editor/node_item.h
     src/generation/ir_compiler.cpp
     src/generation/ir_compiler.h
     src/generation/generation_service.cpp
@@ -156,7 +142,7 @@ endif()
 
 set(translation_targets BlueprintEditor)
 if(BUILD_TESTING)
-    list(APPEND translation_targets tst_language_switch tst_theme_switch tst_ai_settings_dialog tst_generation_workflow tst_candidate_review_dialog tst_p2c_review_ui tst_editor_theme tst_validation_diagnostics_dialog tst_blueprint_persistence tst_external_code_gui tst_workspace_browser tst_workspace_main_integration tst_blueprint_v2_gui)
+    list(APPEND translation_targets tst_language_switch tst_theme_switch tst_ai_settings_dialog tst_generation_workflow tst_candidate_review_dialog tst_p2c_review_ui tst_editor_theme tst_validation_diagnostics_dialog tst_blueprint_persistence tst_workspace_browser tst_workspace_main_integration tst_blueprint_v2_gui)
 endif()
 
 qt_add_translations(
