@@ -37,9 +37,19 @@
     <context>
         <name>BlueprintV2EditDialog</name>
         <message><source>Edit properties</source><translation>编辑属性</translation></message>
-        <message><source>Only declared fields are editable. Property values are JSON scalar literals, for example: "text", true, 12, null. Preview does not save.</source><translation>仅允许编辑已声明字段。属性值使用 JSON 标量字面量，例如："文字"、true、12、null。预览不会保存。</translation></message>
+        <message><source>Enter text without JSON quotes. Apply previews your changes. Save the project to write them to disk.</source><translation>输入文本时无需加 JSON 引号。点击“应用预览”可查看修改，保存工程后才会写入磁盘。</translation></message>
         <message><source>Project name</source><translation>工程名称</translation></message>
-        <message><source>Property %1 (JSON scalar)</source><translation>属性 %1（JSON 标量）</translation></message>
+        <message><source>Node name</source><translation>节点名称</translation></message>
+        <message><source>Description</source><translation>描述</translation></message>
+        <message><source>Property %1</source><translation>属性 %1</translation></message>
+        <message><source>Type of %1</source><translation>%1 的类型</translation></message>
+        <message><source>Text</source><translation>文本</translation></message>
+        <message><source>Number</source><translation>数字</translation></message>
+        <message><source>Boolean</source><translation>布尔值</translation></message>
+        <message><source>Null</source><translation>空值</translation></message>
+        <message><source>True</source><translation>真</translation></message>
+        <message><source>False</source><translation>假</translation></message>
+        <message><source>Enter a number for %1.</source><translation>请为“%1”输入有效数字。</translation></message>
         <message><source>Port %1 display name</source><translation>端口 %1 显示名称</translation></message>
         <message><source>Apply preview (not saved)</source><translation>应用预览（未保存）</translation></message>
         <message><source>Cancel</source><translation>取消</translation></message>
@@ -47,15 +57,18 @@
     </context>
     <context>
         <name>BlueprintV2ProjectDialog</name>
-        <message><source>New Blueprint project</source><translation>新建蓝图 工程</translation></message>
+        <message><source>New Blueprint project</source><translation>新建蓝图工程</translation></message>
         <message><source>Browse...</source><translation>浏览…</translation></message>
         <message><source>Project directory</source><translation>工程目录</translation></message>
+        <message><source>Choose an existing empty folder</source><translation>请选择已存在的空文件夹</translation></message>
         <message><source>Project ID</source><translation>工程 ID</translation></message>
+        <message><source>Suggested from the project name</source><translation>根据工程名称自动生成，可自行修改</translation></message>
         <message><source>Project name</source><translation>工程名称</translation></message>
         <message><source>Trusted declaration bundle</source><translation>可信声明文件</translation></message>
+        <message><source>Choose a trusted JSON file outside the project folder</source><translation>请选择工程目录外的可信 JSON 文件</translation></message>
         <message><source>Target</source><translation>目标</translation></message>
         <message><source>Available node types</source><translation>可用节点类型</translation></message>
-        <message><source>Select an independent trusted declaration bundle to list targets. No plugins are installed or executed.</source><translation>选择独立的可信声明文件以列出目标。不会安装或执行任何插件。</translation></message>
+        <message><source>For the Qt example, select examples/blueprint-v2-editor/trust.json. No plugins are installed or executed.</source><translation>Qt 示例请选择 examples/blueprint-v2-editor/trust.json。不会安装或执行任何插件。</translation></message>
         <message><source>Catalog</source><translation>节点库</translation></message>
         <message><source>Create</source><translation>创建</translation></message>
         <message><source>Cancel</source><translation>取消</translation></message>
@@ -83,6 +96,24 @@
     <context>
         <name>BlueprintV2View</name>
         <message><source>Duplicate node ID — movable in session via source index, omitted when saving layout.</source><translation>重复节点 ID — 可在当前会话中按源索引独立移动，保存布局时省略。</translation></message>
+        <message><source>Both nodes need trusted definitions.</source><translation>两个节点都需要可信定义。</translation></message>
+        <message><source>Port kinds differ. Match control, data or event ports.</source><translation>端口类别不匹配。请在同类端口之间连线（控制、数据或事件）。</translation></message>
+        <message><source>Port types differ. Check the input type.</source><translation>端口类型不匹配。请检查输入类型。</translation></message>
+        <message><source>This input already has a connection.</source><translation>该输入端口已有连线。</translation></message>
+        <message><source>Qt requires an input on a different node.</source><translation>请选择另一个节点上的输入端口，Qt 不支持节点自连。</translation></message>
+        <message><source>A Qt UI Page must connect directly to End.</source><translation>Qt 界面页必须直接连接结束节点。</translation></message>
+        <message><source>This connection would create a control flow cycle.</source><translation>这条连线会使控制流程形成环路。</translation></message>
+        <message><source>This Qt control output already has a connection.</source><translation>该 Qt 控制输出端口已有连线。</translation></message>
+        <message><source>Qt data ports must have matching names.</source><translation>Qt 数据端口名称必须相同。</translation></message>
+        <message><source>Qt data must come from the previous node in the control flow.</source><translation>Qt 数据必须来自控制流中的上一个节点。</translation></message>
+        <message><source>Release to check this connection.</source><translation>松开鼠标即可检查此连线。</translation></message>
+        <message><source>This is an output. Drag to an input on the left.</source><translation>这是输出端口。请拖到节点左侧的输入端口。</translation></message>
+        <message><source>Drag to a highlighted input. Esc cancels.</source><translation>请拖到高亮的输入端口，按 Esc 取消。</translation></message>
+        <message><source>No free inputs match this output. Esc cancels.</source><translation>没有匹配的空闲输入端口，按 Esc 取消。</translation></message>
+        <message><source>Locate input</source><translation>定位输入端口</translation></message>
+        <message><source>Connect ports</source><translation>连接端口</translation></message>
+        <message><source>Input %1.%2 is unconnected. Connect it to %3.%4.</source><translation>输入端口 %1.%2 尚未连接。请将其连接到 %3.%4。</translation></message>
+        <message><source>Input %1.%2 is unconnected. Check for a matching output on %3.</source><translation>输入端口 %1.%2 尚未连接。请检查 %3 上是否有匹配的输出端口。</translation></message>
         <message><source>Snap to grid</source><translation>吸附网格</translation></message>
         <message><source>Save layout</source><translation>保存布局</translation></message>
         <message><source>Undo</source><translation>撤销</translation></message>
@@ -239,6 +270,14 @@ Read-only snapshot
         <message><source>Reject all remaining candidates and close? Accepted files will be retained.</source><translation>拒绝所有剩余候选并关闭吗？已经接受的文件会保留。</translation></message>
     </context>
     <context>
+        <name>EditorExample</name>
+        <message><source>Choose a folder outside existing projects and workspaces.</source><translation>请选择现有工程和工作区以外的文件夹。</translation></message>
+        <message><source>Could not create the offline example. Choose a writable folder.</source><translation>无法创建离线示例。请选择有写入权限的文件夹。</translation></message>
+        <message><source>The offline example or its workspace changed. Create a fresh example.</source><translation>离线示例或其工作区已更改。请重新创建示例。</translation></message>
+        <message><source>Offline example code is unavailable.</source><translation>离线示例代码不可用。</translation></message>
+        <message><source>Offline example for %1</source><translation>%1 的离线示例</translation></message>
+    </context>
+    <context>
         <name>GenerationController</name>
         <message><source>Select a UI page, logic module, or decision node.</source><translation>请选择一个界面页面、逻辑模块或条件分支节点。</translation></message>
         <message><source>AI provider settings are invalid.</source><translation>AI 服务设置无效。</translation></message>
@@ -272,6 +311,18 @@ Read-only snapshot
     </context>
     <context>
         <name>MainWindow</name>
+        <message><source>Start a blueprint</source><translation>开始设计蓝图</translation></message>
+        <message><source>Try the offline example...</source><translation>体验离线示例…</translation></message>
+        <message><source>Explore four connected nodes and review sample code. No API key needed.</source><translation>查看四个节点如何连线，试着审阅示例代码。无需 API 密钥。</translation></message>
+        <message><source>Choose where to create a new example folder</source><translation>选择新建示例文件夹的位置</translation></message>
+        <message><source>The example needs Node.js and the Blueprint reader. See the setup guide.</source><translation>请按使用指南安装 Node.js 并构建蓝图读取器后再打开示例。</translation></message>
+        <message><source>Could not prepare the offline review. %1</source><translation>无法准备离线审阅。%1</translation></message>
+        <message><source>Offline example ready. Review Compute and Result below, accept each file, then build.</source><translation>离线示例已就绪。请在下方依次审阅计算模块和结果页，逐个接受文件后再构建。</translation></message>
+        <message><source>Offline example — choose another workspace to use AI</source><translation>离线示例 · 如需使用 AI，请切换工作区</translation></message>
+        <message><source>Review Compute</source><translation>审阅计算模块</translation></message>
+        <message><source>Review Result</source><translation>审阅结果页</translation></message>
+        <message><source>CMake options</source><translation>CMake 选项</translation></message>
+        <message><source>Open build folder</source><translation>打开构建目录</translation></message>
         <message><source>Opening project…</source><translation>正在打开工程…</translation></message>
         <message><source>%1 must be an absolute directory path.</source><translation>%1 必须是绝对目录路径。</translation></message>
         <message><source>%1 must not contain links or reparse points: %2</source><translation>%1 不能包含符号链接或重解析点：%2</translation></message>

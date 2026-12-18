@@ -1,5 +1,11 @@
 #include "editor_fixture.h"
+#include "app/candidate_review_dialog.h"
+#include "app/editor_example.h"
 #include <QAction>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
 #include <QSettings>
 #include <QToolBar>
 
@@ -45,6 +51,92 @@ private slots:
             QVERIFY(!w.findChild<QAction *>(id));
         QVERIFY(!w.findChild<QAction *>("saveProjectAction")->isEnabled());
         QVERIFY(!w.findChild<QAction *>("saveProjectAsAction")->isEnabled());
+    }
+
+    void welcomeAndBuildOptions()
+    {
+        MainWindow w;
+        w.show();
+        auto *example = w.findChild<QPushButton *>("tryExampleButton");
+        QVERIFY(example && example->isVisible());
+        for (auto id : {"newV2ProjectAction", "openV2ProjectAction"}) {
+            auto *button = w.findChild<QPushButton *>(QString::fromLatin1(id) + "Button");
+            QVERIFY(button && button->isVisible() && button->isEnabled());
+            QCOMPARE(button->text(), w.findChild<QAction *>(id)->text());
+        }
+        QVERIFY(w.setLanguage("en"));
+        const auto english = example->text();
+        QVERIFY(w.setLanguage("zh_CN"));
+        QVERIFY(!example->text().isEmpty() && example->text() != english);
+        auto *advanced = w.findChild<QPushButton *>("advancedBuildButton");
+        auto *cmake = w.findChild<QLineEdit *>("cmakeExecutableEdit");
+        auto *args = w.findChild<QLineEdit *>("cmakeConfigureArgumentsEdit");
+        QVERIFY(advanced && cmake && args);
+        QVERIFY(cmake->isHidden() && args->isHidden());
+        advanced->click();
+        QVERIFY(!cmake->isHidden() && !args->isHidden());
+        args->setText("-DCMAKE_BUILD_TYPE=Debug");
+        advanced->click();
+        QVERIFY(cmake->isHidden() && args->isHidden());
+        QCOMPARE(args->text(), "-DCMAKE_BUILD_TYPE=Debug");
+    }
+
+    void offlineExampleRequiresExplicitReview()
+    {
+        QTemporaryDir parent;
+        QVERIFY(parent.isValid());
+        int providerCalls = 0;
+        MainWindow w([&](const AiProviderSettings &, QObject *) -> IAiClient * {
+            ++providerCalls;
+            return nullptr;
+        });
+        w.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY), 25000);
+        w.show();
+        QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+        QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
+        w.openOfflineExample(parent.path());
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+        QVERIFY(loaded.first().first().toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+        QVERIFY2(compiled.first().first().toBool(), qPrintable(w.v2CompileError()));
+        QVERIFY(!w.findChild<QWidget *>("welcomePanel")->isVisible());
+        const QDir root(QFileInfo(w.projectDirectory()).absolutePath());
+        QCOMPARE(QFileInfo(root.path()).absolutePath(), parent.path());
+        QCOMPARE(EditorFixture::read(root.filePath("project/blueprint.json")),
+                 EditorFixture::read(EditorFixture::path("blueprint.json")));
+        QCOMPARE(w.findChild<QLineEdit *>("workspacePathEdit")->text(), root.filePath("workspace"));
+        QCOMPARE(w.findChild<QLineEdit *>("buildDirectoryEdit")->text(), root.filePath("build"));
+        QCOMPARE(w.findChild<QLineEdit *>("exportTargetEdit")->text(), root.filePath("export"));
+        QString error;
+        QVERIFY(!EditorExample::create(root.filePath("project"), &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(EditorFixture::selectNode(w, 1));
+        QVERIFY(!w.findChild<QAction *>("generateSelectedNodeAction")->isEnabled());
+        for (auto name : {QStringLiteral("Compute"), QStringLiteral("Result")}) {
+            const QString id = name.toLower();
+            const auto file = root.filePath("workspace/generated-project/src/modules/%1/implementation/%1.cpp").arg(id);
+            QVERIFY(!QFileInfo::exists(file));
+            auto *button = w.findChild<QPushButton *>("reviewExample" + name);
+            QVERIFY2(button && button->isVisible() && button->isEnabled(),
+                     qPrintable(w.findChild<QLabel *>("v2OperationStatus")->text()));
+            button->click();
+            auto *dialog = w.findChild<CandidateReviewDialog *>();
+            QVERIFY(dialog);
+            QVERIFY(dialog->findChild<QWidget *>("reviewCommentsPanel")->isHidden());
+            auto *files = dialog->findChild<QListWidget *>("candidateFiles");
+            auto *accept = dialog->findChild<QPushButton *>("acceptCandidateButton");
+            QVERIFY(files && accept);
+            QCOMPARE(files->count(), 1);
+            files->setCurrentRow(0);
+            QVERIFY(accept->isEnabled());
+            QVERIFY(!QFileInfo::exists(file));
+            accept->click();
+            dialog->reject();
+            QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+            QCOMPARE(EditorFixture::read(file), EditorFixture::read(EditorFixture::path("candidates/%1.cpp").arg(id)));
+        }
+        QCOMPARE(providerCalls, 0);
+        QVERIFY(!w.isModified());
     }
 
     void legacyFilesCannotBeReplaced()

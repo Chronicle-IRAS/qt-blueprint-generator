@@ -1862,6 +1862,10 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     centerSplitter->setStretchFactor(0, 3);
     centerSplitter->setStretchFactor(1, 1);
     centerSplitter->setSizes({760, 360});
+    if (!review.allowComments) {
+        d->commentsPanel->setEnabled(false);
+        d->commentsPanel->hide();
+    }
 
     d->conflict = new QLabel(this);
     d->conflict->setObjectName("conflictIndicator");

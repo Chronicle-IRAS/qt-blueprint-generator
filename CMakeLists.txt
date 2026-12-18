@@ -65,6 +65,8 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/blueprint_v2_layout.h
     src/app/blueprint_v2_edit_dialog.cpp
     src/app/blueprint_v2_edit_dialog.h
+    src/app/editor_example.cpp
+    src/app/editor_example.h
     src/app/workspace_browser_widget.cpp
     src/app/workspace_browser_widget.h
     src/workspace/workspace_file_policy.cpp
@@ -100,6 +102,22 @@ qt_add_library(BlueprintEditorCore STATIC
     src/workspace/project_exporter.cpp
     src/workspace/project_exporter.h
     src/workspace/project_exporter_recovery_p.h
+)
+
+set(editor_example_root "${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation")
+set(editor_example_candidates
+    "${editor_example_root}/candidates/compute.cpp"
+    "${editor_example_root}/candidates/result.cpp"
+)
+# The implementations are reviewable source text, never editor translation units.
+set_source_files_properties(${editor_example_candidates} PROPERTIES HEADER_FILE_ONLY TRUE SKIP_AUTOGEN TRUE)
+qt_add_resources(BlueprintEditorCore "offline_editor_example"
+    PREFIX "/editor-example"
+    BASE "${editor_example_root}"
+    FILES
+        "${editor_example_root}/blueprint.json"
+        "${editor_example_root}/trust.json"
+        ${editor_example_candidates}
 )
 
 target_include_directories(BlueprintEditorCore PUBLIC

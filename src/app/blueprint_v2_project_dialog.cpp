@@ -15,10 +15,21 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QStringDecoder>
 #include <QTimer>
+#include <QUuid>
 
 namespace {
+QString suggestProjectId(const QString &name, const QString &suffix) {
+    if (name.trimmed().isEmpty()) return {};
+    static const QRegularExpression separators(QStringLiteral("[^a-z0-9]+"));
+    QString stem = name.toLower().split(separators, Qt::SkipEmptyParts).join(QLatin1Char('-')).left(32);
+    if (stem.endsWith(QLatin1Char('-'))) stem.chop(1);
+    if (stem.isEmpty()) stem = QStringLiteral("project");
+    return stem + QLatin1Char('-') + suffix;
+}
+
 QJsonObject emptyRegistry() {
     return QJsonObject{{QStringLiteral("descriptors"), QJsonArray()}, {QStringLiteral("trustedLocks"), QJsonArray()}};
 }
@@ -57,36 +68,44 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     setObjectName(QStringLiteral("v2ProjectDialog"));
     setWindowTitle(tr("New Blueprint project"));
     auto *form = new QFormLayout(this);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+
+    m_projectName = new QLineEdit(this);
+    m_projectName->setObjectName(QStringLiteral("v2ProjectNameEdit"));
+    form->addRow(tr("Project name"), m_projectName);
+
+    m_projectId = new QLineEdit(this);
+    m_projectId->setObjectName(QStringLiteral("v2ProjectIdEdit"));
+    m_projectId->setPlaceholderText(tr("Suggested from the project name"));
+    form->addRow(tr("Project ID"), m_projectId);
 
     auto *directoryRow = new QWidget(this);
     auto *directoryLayout = new QHBoxLayout(directoryRow);
     directoryLayout->setContentsMargins(0, 0, 0, 0);
     m_directory = new QLineEdit(directoryRow);
     m_directory->setObjectName(QStringLiteral("v2ProjectDirectoryEdit"));
+    m_directory->setPlaceholderText(tr("Choose an existing empty folder"));
     auto *directoryBrowse = new QPushButton(tr("Browse..."), directoryRow);
     directoryBrowse->setObjectName(QStringLiteral("v2ProjectDirectoryBrowseButton"));
     directoryLayout->addWidget(m_directory);
     directoryLayout->addWidget(directoryBrowse);
     form->addRow(tr("Project directory"), directoryRow);
 
-    m_projectId = new QLineEdit(this);
-    m_projectId->setObjectName(QStringLiteral("v2ProjectIdEdit"));
-    form->addRow(tr("Project ID"), m_projectId);
-
-    m_projectName = new QLineEdit(this);
-    m_projectName->setObjectName(QStringLiteral("v2ProjectNameEdit"));
-    form->addRow(tr("Project name"), m_projectName);
-
     auto *bundleRow = new QWidget(this);
     auto *bundleLayout = new QHBoxLayout(bundleRow);
     bundleLayout->setContentsMargins(0, 0, 0, 0);
     m_bundle = new QLineEdit(bundleRow);
     m_bundle->setObjectName(QStringLiteral("v2TrustedBundleEdit"));
+    m_bundle->setPlaceholderText(tr("Choose a trusted JSON file outside the project folder"));
     auto *bundleBrowse = new QPushButton(tr("Browse..."), bundleRow);
     bundleBrowse->setObjectName(QStringLiteral("v2ProjectTrustBundleBrowseButton"));
     bundleLayout->addWidget(m_bundle);
     bundleLayout->addWidget(bundleBrowse);
     form->addRow(tr("Trusted declaration bundle"), bundleRow);
+
+    auto *note = new QLabel(tr("For the Qt example, select examples/blueprint-v2-editor/trust.json. No plugins are installed or executed."), this);
+    note->setWordWrap(true);
+    form->addRow(note);
 
     m_targets = new QComboBox(this);
     m_targets->setObjectName(QStringLiteral("v2ProjectTargetCombo"));
@@ -97,10 +116,6 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     m_nodes->setSelectionMode(QAbstractItemView::NoSelection);
     m_nodes->setMaximumHeight(150);
     form->addRow(tr("Available node types"), m_nodes);
-
-    auto *note = new QLabel(tr("Select an independent trusted declaration bundle to list targets. No plugins are installed or executed."), this);
-    note->setWordWrap(true);
-    form->addRow(note);
 
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("v2ProjectCatalogStatus"));
@@ -131,6 +146,15 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
         if (!path.isEmpty()) m_bundle->setText(path);
     });
     connect(m_directory, &QLineEdit::textChanged, this, &BlueprintV2ProjectDialog::updateAcceptState);
+    // Keep the suffix stable while typing, including for names with no ASCII letters.
+    const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(12);
+    connect(m_projectName, &QLineEdit::textChanged, this, [this, suffix](const QString &name) {
+        if (m_projectId->text().isEmpty() || m_projectId->text() == m_suggestedId) {
+            m_suggestedId = suggestProjectId(name, suffix);
+            m_projectId->setText(m_suggestedId);
+        }
+        updateAcceptState();
+    });
     connect(m_projectId, &QLineEdit::textChanged, this, &BlueprintV2ProjectDialog::updateAcceptState);
     connect(m_targets, qOverload<int>(&QComboBox::currentIndexChanged), this, &BlueprintV2ProjectDialog::updateAcceptState);
     connect(m_bundle, &QLineEdit::textChanged, this, &BlueprintV2ProjectDialog::scheduleCatalog);
@@ -159,9 +183,7 @@ void BlueprintV2ProjectDialog::setConfiguration(const QString &node, const QStri
 }
 
 void BlueprintV2ProjectDialog::accept() {
-    if (!m_bundleValid || m_catalogPending || m_directory->text().trimmed().isEmpty() ||
-        m_projectId->text().trimmed().isEmpty() || targetId().isEmpty()) return;
-    QDialog::accept();
+    if (canCreate()) QDialog::accept();
 }
 
 void BlueprintV2ProjectDialog::scheduleCatalog() {
@@ -281,11 +303,15 @@ void BlueprintV2ProjectDialog::handleReaderFinished(const QJsonObject &reply, co
     updateAcceptState();
 }
 
-void BlueprintV2ProjectDialog::updateAcceptState() {
-    if (!m_accept) return;
-    const bool ready = m_bundleValid && !m_catalogPending &&
+bool BlueprintV2ProjectDialog::canCreate() const {
+    return m_bundleValid && !m_catalogPending &&
         !m_directory->text().trimmed().isEmpty() &&
+        !m_projectName->text().trimmed().isEmpty() &&
         !m_projectId->text().trimmed().isEmpty() &&
         !targetId().isEmpty();
-    m_accept->setEnabled(ready);
+}
+
+void BlueprintV2ProjectDialog::updateAcceptState() {
+    m_targets->setEnabled(m_targets->count() > 0 && !m_catalogPending);
+    m_accept->setEnabled(canCreate());
 }

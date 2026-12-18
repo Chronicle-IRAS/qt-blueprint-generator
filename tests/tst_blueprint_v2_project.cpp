@@ -16,6 +16,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <functional>
 
@@ -189,6 +190,35 @@ private slots:
         QVERIFY(!done.at(2).at(1).toString().isEmpty());
     }
 
+    void projectDialogSuggestsPortableIdsAndKeepsManualEdits() {
+        BlueprintV2ProjectDialog dialog;
+        auto *name = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectNameEdit"));
+        auto *id = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectIdEdit"));
+        QVERIFY(name && id);
+        name->setText(QStringLiteral("  Serial / Monitor 2  "));
+        const QString suggestion = dialog.projectId();
+        QVERIFY(suggestion.startsWith(QStringLiteral("serial-monitor-2-")));
+        const QString suffix = suggestion.section(QLatin1Char('-'), -1);
+        QVERIFY(!suffix.isEmpty());
+
+        const auto chinese = QStringLiteral("\u6e29\u5ea6\u91c7\u96c6");
+        name->setText(chinese);
+        QCOMPARE(dialog.projectName(), chinese);
+        QVERIFY(QRegularExpression(QStringLiteral("^[a-z][a-z0-9-]*$")).match(dialog.projectId()).hasMatch());
+        QVERIFY(dialog.projectId().endsWith(suffix));
+        BlueprintV2ProjectDialog another;
+        auto *anotherName = another.findChild<QLineEdit *>(QStringLiteral("v2ProjectNameEdit"));
+        QVERIFY(anotherName);
+        anotherName->setText(chinese);
+        QVERIFY(another.projectId() != dialog.projectId());
+
+        id->selectAll();
+        QTest::keyClicks(id, "chosen-id");
+        name->clear();
+        name->setText(QStringLiteral("Renamed"));
+        QCOMPARE(dialog.projectId(), QStringLiteral("chosen-id"));
+    }
+
     void projectDialogUsesOwnReaderCatalogAndBundle() {
         QTemporaryDir project;
         QVERIFY(project.isValid());
@@ -210,10 +240,14 @@ private slots:
 
         directory->setText(project.path());
         projectId->setText(QStringLiteral("dialog-project"));
-        projectName->setText(QStringLiteral("Dialog Project"));
         bundlePath->setText(QDir(QStringLiteral(V2_GENERATION_FIXTURE_DIR)).filePath(QStringLiteral("trust.json")));
 
         QVERIFY(waitUntil([&] { return targets->count() == 1 && nodes->count() == 4; }, 20000));
+        projectName->setText(QStringLiteral("   "));
+        QVERIFY(!accept->isEnabled());
+        dialog.accept();
+        QCOMPARE(dialog.result(), int(QDialog::Rejected));
+        projectName->setText(QStringLiteral("Dialog Project"));
         QCOMPARE(dialog.directory(), project.path());
         QCOMPARE(dialog.projectId(), QStringLiteral("dialog-project"));
         QCOMPARE(dialog.projectName(), QStringLiteral("Dialog Project"));

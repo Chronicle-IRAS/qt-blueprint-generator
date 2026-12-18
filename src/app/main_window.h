@@ -55,6 +55,7 @@ public:
                          const QString &targetId,
                          const QJsonObject &registry);
     void openV2Project(const QString &directory, const QString &trustedBundlePath = {});
+    void openOfflineExample(const QString &parentDirectory);
     bool isV2Mode() const { return m_v2Mode; }
     bool saveV2Layout();
     bool isV2SemanticModified() const { return m_v2Mode && !m_v2Edits.isEmpty(); }
@@ -228,6 +229,7 @@ private:
     V2CompileState m_v2CompileState = V2CompileState::None;
     QString m_v2CompileError;
     QString m_v2CompileErrorCode;
+    QJsonObject m_v2CompileDiagnostic;
     QString m_v2LastGenerationError;
     std::optional<PendingV2Catalog> m_v2PendingCatalog;
     std::optional<PendingV2Compile> m_v2PendingCompile;
@@ -248,7 +250,7 @@ private:
     void resetWindowLayout();
     void appendBuildLog(const QString &text);
     void startGeneration();
-    void resumeReview();
+    void resumeReview(const QString &exampleNode = {});
     void openReviewDialog(const BlueprintDocument &snapshot,
                           const QString &workspace,
                           ProjectScaffolder::Mode mode,
@@ -261,6 +263,13 @@ private:
     bool chooseSaveProjectDirectory();
     void resetProjectGenerationContext();
     QMenu *m_fileMenu = nullptr;
+    QWidget *m_welcome = nullptr;
+    QLabel *m_welcomeTitle = nullptr;
+    QLabel *m_welcomeHint = nullptr;
+    QPushButton *m_exampleButton = nullptr;
+    QString m_exampleWorkspace;
+    QPushButton *m_reviewCompute = nullptr;
+    QPushButton *m_reviewResult = nullptr;
     QAction *m_saveProjectAction = nullptr;
     QAction *m_saveProjectAsAction = nullptr;
     BlueprintDocument m_generationSnapshot;
@@ -307,6 +316,11 @@ private:
     bool m_deferredWorkspaceEdit = false;
     QLineEdit *m_buildDirectoryEdit = nullptr;
     QLineEdit *m_exportTargetEdit = nullptr;
+    QPushButton *m_browseBuild = nullptr;
+    QPushButton *m_browseExport = nullptr;
+    QPushButton *m_advancedBuild = nullptr;
+    QPushButton *m_openBuildFolder = nullptr;
+    QString m_lastBuildDirectory;
     QLineEdit *m_cmakeExecutableEdit = nullptr;
     QLineEdit *m_configureArgumentsEdit = nullptr;
     QPushButton *m_buildProjectButton = nullptr;

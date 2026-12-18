@@ -22,6 +22,7 @@
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -33,6 +34,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
@@ -221,6 +223,18 @@ QGraphicsRectItem *nodeItemForIndex(QGraphicsScene *scene, int sourceIndex)
         }
     }
     return nullptr;
+}
+
+// Sample the centre of each input in scene units, independent of the screen DPI.
+QColor inputColour(QGraphicsRectItem *node, int index)
+{
+    QImage patch(8, 8, QImage::Format_ARGB32);
+    patch.fill(Qt::transparent);
+    QPainter painter(&patch);
+    const auto centre = node->mapToScene(0, 118 + index * 40);
+    node->scene()->render(&painter, QRectF(0, 0, 8, 8), QRectF(centre - QPointF(4, 4), QSizeF(8, 8)));
+    painter.end();
+    return patch.pixelColor(4, 4);
 }
 
 QGraphicsLineItem *edgeItemForId(QGraphicsScene *scene, const QString &edgeId)
@@ -765,21 +779,31 @@ private slots:
         QVERIFY2(preview != nullptr, "dragging from output port must show a visual preview curve");
         QVERIFY(!preview->data(0).isValid());
         QCOMPARE(preview->pen().style(), Qt::DashLine);
+        auto *hint = view.findChild<QLabel *>(QStringLiteral("v2PortDragHint"));
+        QVERIFY(hint && hint->isVisible());
+        QVERIFY(hint->testAttribute(Qt::WA_TransparentForMouseEvents));
 
         // Move through empty space -> still dashed.
         sendHeldMouseMove(gv, midVp, Qt::LeftButton);
         QVERIFY(portDragPreviewItem(gv->scene()) != nullptr);
         QCOMPARE(preview->pen().style(), Qt::DashLine);
 
+        auto *isolatedNode = nodeItemForIndex(gv->scene(), 3);
+        QVERIFY(isolatedNode);
+        sendHeldMouseMove(gv, gv->mapFromScene(isolatedNode->mapToScene(0, 118)), Qt::LeftButton);
+        QVERIFY(hint->text().contains("control output already has a connection"));
+
         // Hover over target input port -> neutral target-snap focus (solid accent, NOT portCompatible green).
         sendHeldMouseMove(gv, inVp, Qt::LeftButton);
         QCOMPARE(preview->pen().style(), Qt::SolidLine);
         QCOMPARE(preview->pen().color(), EditorTheme::colors().accent);
         QVERIFY(preview->pen().color() != EditorTheme::colors().portCompatible);
+        QVERIFY(hint->text().contains(QStringLiteral("Port kinds differ")));
 
         // Release on input port -> emits exact add-edge edit and cleans up preview.
         QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, inVp);
         QVERIFY(portDragPreviewItem(gv->scene()) == nullptr);
+        QVERIFY(hint->isHidden());
         QCOMPARE(topoSpy.size(), 1);
 
         const QJsonArray edits = topoSpy.at(0).at(0).toJsonArray();
@@ -809,6 +833,7 @@ private slots:
         QVERIFY(portDragPreviewItem(gv->scene()) != nullptr);
         QTest::keyClick(gv, Qt::Key_Escape);
         QVERIFY(portDragPreviewItem(gv->scene()) == nullptr);
+        QVERIFY(hint->isHidden());
         QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, inVp);
         QCOMPARE(topoSpy.size(), 2);
 
@@ -817,6 +842,209 @@ private slots:
         QVERIFY(portDragPreviewItem(gv->scene()) == nullptr);
         QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, outVp);
         QCOMPARE(topoSpy.size(), 2);
+    }
+
+    void portSuggestionsHighlightFreeMatchesAndExplainOtherPorts()
+    {
+        const auto nodes = QJsonArray{
+            makeNodeData("source", "main", "org.blueprint.qt/logic-module", {
+                makePort("out", "message", "out", "data", "org.blueprint.qt/QString@1"),
+            }),
+            makeNodeData("target", "main", "org.blueprint.qt/ui-page", {
+                makePort("in", "message", "in", "data", "org.blueprint.qt/QString@1"),
+                makePort("count", "count", "in", "data", "org.blueprint.qt/int@1"),
+                makePort("renamed", "text", "in", "data", "org.blueprint.qt/QString@1"),
+                makePort("flow-in", "Flow", "in", "control", "org.blueprint.core/control-flow@1"),
+            }),
+            makeNodeData("busy", "main", "org.blueprint.qt/logic-module", {
+                makePort("in", "message", "in", "data", "org.blueprint.qt/QString@1"),
+                makePort("out", "message", "out", "data", "org.blueprint.qt/QString@1"),
+                makePort("flow-out", "Flow", "out", "control", "org.blueprint.core/control-flow@1"),
+            }),
+        };
+        const QJsonObject edge{{"id", "used"}, {"kind", "data"},
+                               {"source", QJsonObject{{"nodeId", "source"}, {"portId", "out"}}},
+                               {"target", QJsonObject{{"nodeId", "busy"}, {"portId", "in"}}}};
+        BlueprintV2View view;
+        view.resize(1400, 850);
+        view.show();
+        BlueprintV2Layout layout;
+        layout.positions.insert("source", QPointF(0, 0));
+        layout.positions.insert("target", QPointF(450, 0));
+        layout.positions.insert("busy", QPointF(450, 270));
+        layout.center = QPointF(480, 240);
+        layout.zoom = 0.7;
+        view.openDocument(makeReadResult(nodes, {edge}), &layout);
+        view.setEditorCatalog(makeSampleCatalog(), QStringLiteral("main"));
+        view.setEditorState(true, false, false);
+        QCoreApplication::processEvents();
+
+        auto *gv = view.graphicsView();
+        auto *source = nodeItemForIndex(gv->scene(), 0);
+        auto *target = nodeItemForIndex(gv->scene(), 1);
+        auto *busy = nodeItemForIndex(gv->scene(), 2);
+        auto *hint = view.findChild<QLabel *>("v2PortDragHint");
+        QVERIFY(source && target && busy && hint);
+        QSignalSpy requests(&view, &BlueprintV2View::topologyRequested);
+        const auto port = [gv](QGraphicsRectItem *node, int index, bool output = false) {
+            return gv->mapFromScene(node->mapToScene(output ? node->rect().width() : 0, 118 + index * 40));
+        };
+        const QPoint start = port(source, 0, true);
+        QVERIFY(gv->viewport()->rect().contains(start));
+        QVERIFY(gv->viewport()->rect().contains(port(busy, 1, true)));
+        QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        QVERIFY(hint->isVisible());
+        QCOMPARE(inputColour(target, 0), EditorTheme::colors().accent);
+        QCOMPARE(inputColour(target, 1), EditorTheme::colors().disabledSurface);
+        QCOMPARE(inputColour(busy, 0), EditorTheme::colors().disabledSurface);
+        sendHeldMouseMove(gv, port(target, 1), Qt::LeftButton);
+        QVERIFY(hint->text().contains("Port types differ"));
+        sendHeldMouseMove(gv, port(target, 2), Qt::LeftButton);
+        QVERIFY(hint->text().contains("matching names"));
+        sendHeldMouseMove(gv, port(busy, 0), Qt::LeftButton);
+        QVERIFY(hint->text().contains("already has a connection"));
+        sendHeldMouseMove(gv, port(busy, 1, true), Qt::LeftButton);
+        QVERIFY(hint->text().contains("This is an output"));
+        QVERIFY(gv->viewport()->rect().contains(hint->geometry()));
+        sendHeldMouseMove(gv, port(target, 0), Qt::LeftButton);
+        QVERIFY(hint->text().contains("Release to check"));
+
+        // Switching to a busy or read-only state mid-gesture drops all drag feedback.
+        view.setEditorState(false, false, false);
+        QVERIFY(hint->isHidden());
+        QCOMPARE(inputColour(target, 0), EditorTheme::colors().portInput);
+        QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, port(target, 0));
+        QVERIFY(requests.isEmpty());
+        QVERIFY(!view.isLayoutModified());
+
+        // A new control edge changes the direct predecessor. Refresh suggestions
+        // from the new document and leave the final validation to Core.
+        const QJsonObject flow{{"id", "next"}, {"kind", "control"},
+                               {"source", QJsonObject{{"nodeId", "busy"}, {"portId", "flow-out"}}},
+                               {"target", QJsonObject{{"nodeId", "target"}, {"portId", "flow-in"}}}};
+        view.setReply(makeReadResult(nodes, {edge, flow}));
+        view.setEditorState(true, false, false);
+        target = nodeItemForIndex(gv->scene(), 1);
+        QVERIFY(target);
+        QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        QVERIFY(hint->text().contains("No free inputs"));
+        sendHeldMouseMove(gv, port(target, 0), Qt::LeftButton);
+        QVERIFY(hint->text().contains("previous node"));
+        QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, port(target, 0));
+        QCOMPARE(requests.size(), 1);
+        QVERIFY(hint->isHidden());
+    }
+
+    void qtControlSuggestionsAvoidCyclesAndKeepUiPageTerminal()
+    {
+        const auto input = makePort("in", "Flow", "in", "control", "org.blueprint.core/control-flow@1");
+        const auto output = makePort("out", "Flow", "out", "control", "org.blueprint.core/control-flow@1");
+        const QJsonArray nodes{
+            makeNodeData("a", "main", "org.blueprint.qt/logic-module", {input, output}),
+            makeNodeData("b", "main", "org.blueprint.qt/logic-module", {input, output}),
+            makeNodeData("page", "main", "org.blueprint.qt/ui-page", {input, output}),
+            makeNodeData("end", "main", "org.blueprint.qt/end", {input}),
+        };
+        const QJsonObject edge{{"id", "next"}, {"kind", "control"},
+                               {"source", QJsonObject{{"nodeId", "a"}, {"portId", "out"}}},
+                               {"target", QJsonObject{{"nodeId", "b"}, {"portId", "in"}}}};
+        BlueprintV2Layout layout;
+        layout.positions.insert("a", QPointF(0, 0));
+        layout.positions.insert("b", QPointF(450, 0));
+        layout.positions.insert("page", QPointF(0, 260));
+        layout.positions.insert("end", QPointF(450, 260));
+        layout.center = QPointF(390, 230);
+        layout.zoom = 0.6;
+        BlueprintV2View view;
+        view.resize(1400, 850);
+        view.show();
+        view.openDocument(makeReadResult(nodes, {edge}), &layout);
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false);
+        QCoreApplication::processEvents();
+
+        auto *gv = view.graphicsView();
+        auto *hint = view.findChild<QLabel *>("v2PortDragHint");
+        auto *a = nodeItemForIndex(gv->scene(), 0);
+        auto *end = nodeItemForIndex(gv->scene(), 3);
+        QVERIFY(hint && a && end);
+        const auto target = gv->mapFromScene(a->mapToScene(0, 118));
+        QSignalSpy requests(&view, &BlueprintV2View::topologyRequested);
+        for (int source : {1, 2}) {
+            auto *node = nodeItemForIndex(gv->scene(), source);
+            QVERIFY(node);
+            const auto start = gv->mapFromScene(node->mapToScene(node->rect().width(), 158));
+            QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+            QCOMPARE(inputColour(a, 0), EditorTheme::colors().disabledSurface);
+            QCOMPARE(inputColour(end, 0), EditorTheme::colors().accent);
+            sendHeldMouseMove(gv, target, Qt::LeftButton);
+            QVERIFY(hint->text().contains(source == 1 ? "cycle" : "directly to End"));
+            QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, target);
+        }
+        QCOMPARE(requests.size(), 2); // Core still validates both drops.
+    }
+
+    void missingInputUsesStructuredDiagnosticAndUniquePredecessorOutput()
+    {
+        const auto sample = makeSampleReadResult().value("document").toObject();
+        auto nodes = sample.value("nodes").toArray();
+        auto edges = sample.value("edges").toArray();
+        edges.removeLast(); // Remove compute.msg-out -> result.msg-in.
+        const QJsonObject diagnostic{{"code", "QT_DATA_INPUT_UNBOUND"}, {"nodeId", "result"}, {"portId", "msg-in"}};
+        BlueprintV2View view;
+        view.resize(1200, 760);
+        view.show();
+        view.openDocument(makeReadResult(nodes, edges));
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false);
+        auto *hint = view.findChild<QLabel *>("v2MissingInputHint");
+        auto *locate = view.findChild<QPushButton *>("v2LocateInputButton");
+        auto *repair = view.findChild<QPushButton *>("v2ConnectInputButton");
+        QVERIFY(hint && locate && repair);
+        QSignalSpy requests(&view, &BlueprintV2View::topologyRequested);
+
+        // A message alone cannot authorize an edit.
+        view.setGenerationCapability(false, "QT_DATA_INPUT_UNBOUND: result.msg-in");
+        QVERIFY(hint->isHidden() && repair->isHidden());
+        view.setGenerationCapability(false, "compile failed", diagnostic);
+        QCoreApplication::processEvents();
+        QVERIFY(hint->isVisible() && locate->isVisible() && repair->isVisible());
+        QVERIFY(hint->text().contains("result.msg-in"));
+        QVERIFY(hint->text().contains("compute.msg-out"));
+        view.setViewportState(QPointF(-5000, -5000), 1.0);
+        locate->click();
+        QCOMPARE(view.selectedSourceIndex(), 2);
+        QVERIFY(pointsNear(view.viewportCenter(), view.nodePosition(2) + QPointF(0, 158)));
+        QVERIFY(requests.isEmpty());
+
+        view.setEditorState(false, false, false);
+        QVERIFY(locate->isVisible() && repair->isHidden());
+        repair->click();
+        QVERIFY(requests.isEmpty());
+        view.setEditorState(true, false, false);
+        repair->click();
+        repair->click(); // Wait for the topology preview before offering another repair.
+        QCOMPARE(requests.size(), 1);
+        QCOMPARE(requests.takeFirst().first().toJsonArray(),
+                 QJsonArray{BlueprintV2CanvasHelpers::makeAddEdgeEdit("edge-1", "compute", "msg-out", "result", "msg-in")});
+
+        view.setReply(makeSampleReadResult());
+        QVERIFY(hint->isHidden() && locate->isHidden() && repair->isHidden());
+        view.setGenerationCapability(false, "stale", diagnostic);
+        QVERIFY(hint->isHidden() && repair->isHidden());
+
+        // Two matching outputs make a one-click repair ambiguous.
+        auto compute = nodes.at(1).toObject();
+        auto ports = compute.value("ports").toArray();
+        ports.append(makePort("other", "Message", "out", "data", "org.blueprint.qt/QString@1"));
+        compute["ports"] = ports;
+        nodes[1] = compute;
+        view.setReply(makeReadResult(nodes, edges));
+        view.setGenerationCapability(false, "compile failed", diagnostic);
+        QVERIFY(locate->isVisible() && repair->isHidden());
+        QVERIFY(hint->text().contains("matching output"));
+        view.setGenerationCapability(false);
+        QVERIFY(hint->isHidden() && locate->isHidden() && repair->isHidden());
     }
 
     void edgeSelectionAndDeletionAndChannelsNonDeletable()

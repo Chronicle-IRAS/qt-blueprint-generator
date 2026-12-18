@@ -23,6 +23,8 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QLineEdit>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QLabel>
 #include <QSettings>
 #include <QPointer>
@@ -370,16 +372,82 @@ private slots:
    QSignalSpy saved(&w,&MainWindow::v2SaveFinished);{Answers answers({QMessageBox::AcceptRole,QMessageBox::RejectRole});w.openV2Project(QStringLiteral(V2_FIXTURE_DIR));QTRY_COMPARE_WITH_TIMEOUT(saved.size(),1,30000);QTest::qWait(2000);}
    {QCOMPARE(w.projectDirectory(),project.path());QCOMPARE(w.isModified(),interaction=="nested-preview");if(interaction=="nested-preview")QVERIFY(w.windowTitle().contains("new interaction draft"));}QCOMPARE(loaded.size(),2);
  }
+ void typedFieldsRoundTripJsonWithoutTouchingOtherScalars() {
+   const QJsonArray properties{
+       QJsonObject{{"property", "name"}, {"valueLiteral", R"("A\u0020B")"}},
+       QJsonObject{{"property", "enabled"}, {"valueLiteral", "false"}},
+       QJsonObject{{"property", "count"}, {"valueLiteral", "-0"}},
+       QJsonObject{{"property", "note"}, {"valueLiteral", "null"}}
+   };
+   const QJsonObject node{{"sourceIndex", 2}, {"properties", properties}};
+   const QJsonObject targets{{"projectName", "Demo"}, {"nodes", QJsonArray{node}}};
+   BlueprintV2EditDialog dialog(targets, 2, targets, {});
+   auto *text = dialog.findChild<QLineEdit *>("v2Property_0");
+   auto *enabled = dialog.findChild<QCheckBox *>("v2PropertyBool_1");
+   auto *count = dialog.findChild<QLineEdit *>("v2Property_2");
+   auto *noteType = dialog.findChild<QComboBox *>("v2PropertyType_3");
+   auto *note = dialog.findChild<QLineEdit *>("v2Property_3");
+   QVERIFY(text && enabled && count && noteType && note);
+   QCOMPARE(text->text(), QString("A B"));
+   QVERIFY(!enabled->isChecked());
+   QCOMPARE(count->text(), QString("-0"));
+   QVERIFY(note->isHidden());
+   QVERIFY(dialog.edits().isEmpty());
+
+   text->setText(QStringLiteral("温度 \"A\" \\ B\nline"));
+   enabled->click();
+   noteType->setCurrentIndex(0);
+   note->setText("null");
+   const QJsonArray edits = dialog.edits();
+   QCOMPARE(edits.size(), 3);
+   QCOMPARE(edits.at(0).toObject()["valueLiteral"].toString(),
+            QStringLiteral("\"温度 \\\"A\\\" \\\\ B\\nline\""));
+   QCOMPARE(edits.at(1).toObject()["valueLiteral"].toString(), QString("true"));
+   QCOMPARE(edits.at(2).toObject()["valueLiteral"].toString(), QString("\"null\""));
+   text->setText("A B");
+   enabled->click();
+   noteType->setCurrentIndex(3);
+   QVERIFY(dialog.deltaEdits().isEmpty());
+
+   QSignalSpy previews(&dialog, &BlueprintV2EditDialog::previewRequested);
+   auto *apply = dialog.findChild<QPushButton *>("v2ApplyPreviewButton");
+   count->setText("1e");
+   apply->click();
+   QCOMPARE(previews.size(), 0);
+   QVERIFY(!dialog.findChild<QLabel *>("v2EditError")->text().isEmpty());
+   count->setText("1.25e-3");
+   apply->click();
+   QCOMPARE(previews.size(), 1);
+   QCOMPARE(dialog.edits().first().toObject()["valueLiteral"].toString(), QString("1.25e-3"));
+   dialog.setPending(true);
+   QVERIFY(!enabled->isEnabled() && !noteType->isEnabled() && !text->isEnabled());
+ }
+ void unchangedTypedFieldsKeepPendingOperationsAndResetToOriginal() {
+   const auto targets = [](const QString &literal) {
+       const QJsonObject prop{{"property", "name"}, {"valueLiteral", literal}};
+       const QJsonObject node{{"sourceIndex", 0}, {"properties", QJsonArray{prop}}};
+       return QJsonObject{{"projectName", "Demo"}, {"nodes", QJsonArray{node}}};
+   };
+   const QJsonObject property{{"kind", "node-property"}, {"sourceIndex", 0},
+                              {"property", "name"}, {"valueLiteral", R"("A\u0020B")"}};
+   const QJsonArray pending{property};
+   BlueprintV2EditDialog dialog(targets("\"A B\""), 0, targets("\"Original\""), pending);
+   QCOMPARE(dialog.edits(), pending);
+   auto *name = dialog.findChild<QLineEdit *>("v2Property_0");
+   name->setText("Original");
+   QCOMPARE(dialog.deltaEdits().size(), 1);
+   QVERIFY(dialog.edits().isEmpty());
+ }
  void longExistingScalarsAreNotSilentlyTruncatedIntoPendingEdits() {
    const QString literal="\""+QString(40000,'x')+"\"";QJsonObject targets{{"projectName","old"},{"nodes",QJsonArray{QJsonObject{{"sourceIndex",0},{"properties",QJsonArray{QJsonObject{{"property","long"},{"valueLiteral",literal}}}},{"ports",QJsonArray()}}}}};
-   BlueprintV2EditDialog dialog(targets,0,targets,{},nullptr);QCOMPARE(dialog.findChild<QLineEdit *>("v2Property_0")->text(),literal);dialog.findChild<QLineEdit *>("v2ProjectNameEdit")->setText("new");QCOMPARE(dialog.edits(),QJsonArray({QJsonObject{{"kind","project-name"},{"value","new"}}}));
+   BlueprintV2EditDialog dialog(targets,0,targets,{},nullptr);QCOMPARE(dialog.findChild<QLineEdit *>("v2Property_0")->text(),QString(40000, 'x'));dialog.findChild<QLineEdit *>("v2ProjectNameEdit")->setText("new");QCOMPARE(dialog.edits(),QJsonArray({QJsonObject{{"kind","project-name"},{"value","new"}}}));
  }
  void editingPreviewsWithoutWritingAndSavesTwice() {
    QTemporaryDir project, trust; const auto original=read(fixture("blueprint.json"));write(project.filePath("blueprint.json"),original);
    MainWindow w;configure(w);QSignalSpy loaded(&w,&MainWindow::v2LoadFinished);w.openV2Project(project.path(),bundle(trust));QTRY_COMPARE_WITH_TIMEOUT(loaded.size(),1,20000);QVERIFY(loaded[0][0].toBool());
    auto *button=w.findChild<QPushButton *>("v2EditValuesButton");QVERIFY2(button,"v2 restricted editor is available");
    auto *view=w.findChild<QGraphicsView *>("v2GraphicsView");for(auto *item:view->scene()->items())if(item->data(0).isValid()&&item->data(0).toInt()==0)item->setSelected(true);
-   QTimer::singleShot(0,&w,[&]{auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");QVERIFY(dialog);dialog->findChild<QLineEdit *>("v2ProjectNameEdit")->setText("first edit");dialog->findChild<QLineEdit *>("v2Property_0")->setText("\"new label\"");dialog->findChild<QLineEdit *>("v2Port_0")->setText("output");dialog->findChild<QPushButton *>("v2ApplyPreviewButton")->click();});
+   QTimer::singleShot(0,&w,[&]{auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");QVERIFY(dialog);dialog->findChild<QLineEdit *>("v2ProjectNameEdit")->setText("first edit");dialog->findChild<QLineEdit *>("v2Property_0")->setText("new label");dialog->findChild<QLineEdit *>("v2Port_0")->setText("output");dialog->findChild<QPushButton *>("v2ApplyPreviewButton")->click();});
    button->click();QVERIFY(w.isModified());QCOMPARE(read(project.filePath("blueprint.json")),original);QVERIFY(w.windowTitle().contains('*'));QVERIFY(w.findChild<QPlainTextEdit *>("v2Properties")->toPlainText().contains("new label"));
    bool portVisible=false;for(auto *item:view->scene()->items())if(auto *text=dynamic_cast<QGraphicsTextItem *>(item))portVisible|=text->toPlainText().contains("output");QVERIFY(portVisible);QCOMPARE(w.findChild<QAction *>("saveProjectAction")->shortcut(),QKeySequence(QKeySequence::Save));
    QVERIFY(w.saveProject());QTRY_VERIFY_WITH_TIMEOUT(!w.isModified(),30000);const auto first=read(project.filePath("blueprint.json"));QCOMPARE(first,QByteArray(original).replace("Reading pipeline","first edit").replace("温度","new label").replace("可编辑显示名","output"));
@@ -397,7 +465,7 @@ private slots:
    QTemporaryDir project,trust;const auto original=read(fixture("blueprint.json"));write(project.filePath("blueprint.json"),original);MainWindow w;configure(w);QSignalSpy loaded(&w,&MainWindow::v2LoadFinished);w.openV2Project(project.path(),bundle(trust));QTRY_COMPARE_WITH_TIMEOUT(loaded.size(),1,20000);
    auto *view=w.findChild<QGraphicsView *>("v2GraphicsView");for(auto *item:view->scene()->items())if(item->data(0).isValid()&&item->data(0).toInt()==0)item->setSelected(true);
    const auto snapshot=w.findChild<QPlainTextEdit *>("v2Properties")->toPlainText();QSignalSpy preview(&w,&MainWindow::v2PreviewFinished);
-   QTimer::singleShot(0,&w,[&]{auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");auto *input=dialog->findChild<QLineEdit *>("v2Property_0");QVERIFY(input);input->setText("17");dialog->findChild<QPushButton *>("v2ApplyPreviewButton")->click();});
+   QTimer::singleShot(0,&w,[&]{auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");auto *input=dialog->findChild<QLineEdit *>("v2Property_0");QVERIFY(input);dialog->findChild<QComboBox *>("v2PropertyType_0")->setCurrentIndex(1);input->setText("17");dialog->findChild<QPushButton *>("v2ApplyPreviewButton")->click();});
    QTimer timer;timer.setInterval(10);connect(&timer,&QTimer::timeout,&w,[&]{if(preview.size()!=1)return;auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");QVERIFY(dialog);QCOMPARE(dialog->findChild<QLineEdit *>("v2Property_0")->text(),QString("17"));QVERIFY(dialog->findChild<QLabel *>("v2EditError")->text().contains("PROPERTY_CONTRACT"));QCOMPARE(w.findChild<QPlainTextEdit *>("v2Properties")->toPlainText(),snapshot);QVERIFY(!w.isModified());dialog->reject();timer.stop();});timer.start();w.findChild<QPushButton *>("v2EditValuesButton")->click();QCOMPARE(read(project.filePath("blueprint.json")),original);
    w.openV2Project(project.path());QTRY_COMPARE_WITH_TIMEOUT(loaded.size(),2,20000);for(auto *item:view->scene()->items())if(item->data(0).isValid()&&item->data(0).toInt()==0)item->setSelected(true);
    QTimer::singleShot(0,&w,[&]{auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");QVERIFY(!dialog->findChild<QLineEdit *>("v2Property_0"));QVERIFY(!dialog->findChild<QLineEdit *>("v2Port_0"));dialog->reject();});w.findChild<QPushButton *>("v2EditValuesButton")->click();
@@ -472,7 +540,7 @@ private slots:
  void selectedNodeIdentityAndDiagnosticsFollowAcceptedPreview() {
    QTemporaryDir project,trust;auto doc=blueprint();auto nodes=doc["nodes"].toArray();auto first=nodes[0].toObject();first["properties"]=QJsonObject{{"label",17}};nodes[0]=first;nodes.append(first);doc["nodes"]=nodes;const auto original=QJsonDocument(doc).toJson();write(project.filePath("blueprint.json"),original);MainWindow w;configure(w);QSignalSpy loaded(&w,&MainWindow::v2LoadFinished);w.openV2Project(project.path(),bundle(trust));QTRY_COMPARE_WITH_TIMEOUT(loaded.size(),1,20000);QVERIFY(w.findChild<QPlainTextEdit *>("v2Diagnostics")->toPlainText().contains("NODE_PROPERTIES"));
    auto *view=w.findChild<QGraphicsView *>("v2GraphicsView");for(auto *item:view->scene()->items())if(item->data(0).isValid())item->setSelected(item->data(0).toInt()==0);
-   QTimer::singleShot(0,&w,[&]{auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");QVERIFY(dialog->findChild<QLineEdit *>("v2Property_0"));for(auto *item:view->scene()->items())if(item->data(0).isValid())item->setSelected(item->data(0).toInt()==3);dialog->findChild<QLineEdit *>("v2Property_0")->setText("\"repaired first\"");dialog->findChild<QPushButton *>("v2ApplyPreviewButton")->click();});w.findChild<QPushButton *>("v2EditValuesButton")->click();QVERIFY(w.isModified());QCOMPARE(read(project.filePath("blueprint.json")),original);
+   QTimer::singleShot(0,&w,[&]{auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");QVERIFY(dialog->findChild<QLineEdit *>("v2Property_0"));for(auto *item:view->scene()->items())if(item->data(0).isValid())item->setSelected(item->data(0).toInt()==3);dialog->findChild<QComboBox *>("v2PropertyType_0")->setCurrentIndex(0);dialog->findChild<QLineEdit *>("v2Property_0")->setText("repaired first");dialog->findChild<QPushButton *>("v2ApplyPreviewButton")->click();});w.findChild<QPushButton *>("v2EditValuesButton")->click();QVERIFY(w.isModified());QCOMPARE(read(project.filePath("blueprint.json")),original);
    auto snapshot=w.findChild<QPlainTextEdit *>("v2Properties")->toPlainText();QVERIFY(snapshot.contains("17"));QVERIFY(snapshot.contains("sourceIndex\": 3"));QVERIFY(w.saveProject());QTRY_VERIFY_WITH_TIMEOUT(!w.isModified(),30000);auto after=QJsonDocument::fromJson(read(project.filePath("blueprint.json"))).object()["nodes"].toArray();QCOMPARE(after[0].toObject()["properties"].toObject()["label"].toString(),QString("repaired first"));QCOMPARE(after[3].toObject()["properties"].toObject()["label"].toInt(),17);
  }
  void chineseEditFormAndPolicyPermissions() {

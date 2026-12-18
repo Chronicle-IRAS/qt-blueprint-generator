@@ -78,7 +78,7 @@ public:
     void setLayoutSaveState(bool enabled, bool modified, const QString &status = {});
 
     void setEditState(bool writable, bool busy, const QString &reason = {});
-    void setGenerationCapability(bool available, const QString &hint = {});
+    void setGenerationCapability(bool available, const QString &hint = {}, const QJsonObject &diagnostic = {});
     void setOperationStatus(const QString &text);
     void setLayoutStatus(const QString &text);
 
@@ -119,6 +119,9 @@ private:
     void requestUndo();
     void requestRedo();
     void requestEditPropertiesForNode(int sourceIndex);
+    void requestAddEdge(const QString &fromNodeId, const QString &fromPortId,
+                        const QString &toNodeId, const QString &toPortId);
+    void locateMissingInput();
     void beginPortDrag(int sourceNodeIndex, int sourcePortIndex);
     void updatePortDrag(const QPointF &scenePos);
     void finishPortDrag(const QPointF &scenePos);
@@ -147,10 +150,14 @@ private:
 
     QGraphicsScene *m_scene = nullptr;
     QGraphicsView *m_view = nullptr;
+    QLabel *m_portDragHint = nullptr;
     QLabel *m_propertiesTitle = nullptr;
     QPlainTextEdit *m_properties = nullptr;
     QPlainTextEdit *m_diagnostics = nullptr;
     QLabel *m_banner = nullptr;
+    QLabel *m_missingInputHint = nullptr;
+    QPushButton *m_locateInputButton = nullptr;
+    QPushButton *m_connectInputButton = nullptr;
     QLabel *m_status = nullptr;
     QLabel *m_layoutStatus = nullptr;
     QLabel *m_editorErrorLabel = nullptr;
@@ -181,6 +188,7 @@ private:
     QString m_editorError;
     bool m_generationAvailable = false;
     QString m_generationHint;
+    BlueprintV2IncidentEdgeInfo m_missingConnection;
 
     bool m_layoutSaveEnabled = false;
     bool m_layoutDirty = false;

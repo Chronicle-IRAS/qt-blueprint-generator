@@ -24,6 +24,7 @@ public:
         ReviewSession session;
         RegenerateHandler regenerate;
         CancelRegenerateHandler cancelRegenerate;
+        bool allowComments = true;
     };
 
     // Legacy constructor: optional review integration disabled; preserves all existing behavior.

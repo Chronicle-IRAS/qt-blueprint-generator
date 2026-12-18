@@ -29,12 +29,14 @@ private:
     void refreshCatalog();
     bool readBundle(QString *error);
     void handleReaderFinished(const QJsonObject &reply, const QString &error);
+    bool canCreate() const;
     void updateAcceptState();
 
     BlueprintV2Reader *m_reader = nullptr;
     QLineEdit *m_directory = nullptr;
     QLineEdit *m_projectId = nullptr;
     QLineEdit *m_projectName = nullptr;
+    QString m_suggestedId;
     QLineEdit *m_bundle = nullptr;
     QComboBox *m_targets = nullptr;
     QListWidget *m_nodes = nullptr;
