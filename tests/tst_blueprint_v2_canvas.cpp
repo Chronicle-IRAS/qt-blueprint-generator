@@ -973,8 +973,12 @@ private slots:
         for (int source : {1, 2}) {
             auto *node = nodeItemForIndex(gv->scene(), source);
             QVERIFY(node);
-            const auto start = gv->mapFromScene(node->mapToScene(node->rect().width(), 158));
+            // Press the visible outer half of the port as well as the centre.
+            const qreal x = node->rect().width() + (source == 1 ? 0.0 : 3.0);
+            const auto start = gv->mapFromScene(node->mapToScene(x, 158));
+            QVERIFY(gv->viewport()->rect().contains(start));
             QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+            QVERIFY(portDragPreviewItem(gv->scene()));
             QCOMPARE(inputColour(a, 0), EditorTheme::colors().disabledSurface);
             QCOMPARE(inputColour(end, 0), EditorTheme::colors().accent);
             sendHeldMouseMove(gv, target, Qt::LeftButton);

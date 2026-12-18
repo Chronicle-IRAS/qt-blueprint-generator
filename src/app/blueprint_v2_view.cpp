@@ -579,7 +579,23 @@ public:
 
     QRectF boundingRect() const override
     {
-        return rect().adjusted(-PortRadius - 6.0, -4.0, PortRadius + 6.0, 4.0);
+        return rect().adjusted(-OutputPortHitRadius, -4.0, OutputPortHitRadius, 4.0);
+    }
+
+    QPainterPath shape() const override
+    {
+        // The scene hit-tests this shape before delivering a press. A port is
+        // centred on the card edge, so even its centre may round outside the
+        // rectangle when the view is zoomed out.
+        QPainterPath hit;
+        hit.setFillRule(Qt::WindingFill);
+        hit.addRect(rect());
+        for (int i = 0; i < m_ports.size(); ++i) {
+            const auto &port = m_ports.at(i);
+            if (port.isOutput && !port.duplicateId && !port.id.isEmpty())
+                hit.addEllipse(portLocalPos(i), OutputPortHitRadius, OutputPortHitRadius);
+        }
+        return hit;
     }
 
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override
