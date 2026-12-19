@@ -93,8 +93,12 @@ public:
                             const QString &text, const QString &commentId = {}, QString *error = nullptr);
     static bool deleteComment(const QString &workspace, ReviewSession &session, const QString &commentId,
                               QString *error = nullptr);
+    // A full lineage may still be reviewed and applied, but cannot be regenerated.
+    static bool atVersionLimit(const ReviewSession &session);
     static bool submit(const QString &workspace, ReviewSession &session, QString *error = nullptr);
     static bool verifySubmission(const QString &workspace, const ReviewSession &session, QString *error = nullptr);
+    // Read-only. The caller holds the node lock across the final check and candidate write.
+    static bool canRegenerate(const QString &workspace, const ReviewSession &session, QString *error = nullptr);
     static bool appendVersion(const QString &workspace, ReviewSession &session, const QString &generationId,
                               const GenerationResult &result, QString *error = nullptr);
 
@@ -102,7 +106,7 @@ public:
                                                    const QString &generationId, const ReviewFile &file,
                                                    QString *error = nullptr);
     static bool canApply(const QString &workspace, const QString &nodeId, const QString &generationId,
-                         QString *error = nullptr);
+                         QString *error = nullptr, const ReviewSession *expectedReview = nullptr);
     static bool isCurrentAnchor(const QString &workspace, const ReviewSession &session,
                                 const ReviewAnchor &anchor);
 };

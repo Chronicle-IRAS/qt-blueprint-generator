@@ -54,6 +54,8 @@ bool GenerationService::persistCandidate(const QString &workspace, const QString
                                          const QString &prompt, QString *error)
 {
     if (error) error->clear();
+    const auto writer = lockManifest(workspace, error);
+    if (!writer) return false;
     QJsonObject manifest;
     if (!loadManifest(workspace, manifest, error)) return false;
     if (!safeId(generation) || !safeId(result.nodeId) || !knownNode(manifest, result.nodeId)) return fail(error, "Invalid generation or node ID");
@@ -120,13 +122,15 @@ std::optional<CandidatePreview> GenerationService::previewCandidate(
 
 bool GenerationService::acceptCandidate(const QString &workspace, const CandidatePreview &preview,
                                         bool confirmOverwrite, const std::optional<QByteArray> &editedContent,
-                                        QString *error)
+                                        QString *error, const ReviewSession *expectedReview)
 {
     if (error) error->clear();
     // Serialize the first review creation too, even before the metadata file exists.
     ReviewLock lock(workspace, preview.nodeId);
     if (!lock.acquire(error)) return false;
-    if (!ReviewStore::canApply(workspace, preview.nodeId, preview.generationId, error)) return false;
+    const auto writer = lockManifest(workspace, error);
+    if (!writer) return false;
+    if (!ReviewStore::canApply(workspace, preview.nodeId, preview.generationId, error, expectedReview)) return false;
     const auto current = previewCandidate(workspace, preview.generationId, preview.nodeId, preview.relativePath, error);
     if (!current) return false;
     if (current->currentSha256 != preview.currentSha256 || current->candidateSha256 != preview.candidateSha256
@@ -147,11 +151,14 @@ bool GenerationService::acceptCandidate(const QString &workspace, const Candidat
 }
 
 bool GenerationService::rejectCandidate(const QString &workspace, const QString &generation, const QString &node,
-                                        const QString &path, QString *error)
+                                        const QString &path, QString *error, const ReviewSession *expectedReview)
 {
     if (error) error->clear();
     ReviewLock lock(workspace, node);
     if (!lock.acquire(error)) return false;
+    const auto writer = lockManifest(workspace, error);
+    if (!writer) return false;
+    if (expectedReview && !ReviewStore::canApply(workspace, node, generation, error, expectedReview)) return false;
     QJsonObject manifest, batch, file;
     if (!loadManifest(workspace, manifest, error) || !pendingBatch(manifest, generation, node, batch, error)
         || !pendingFile(manifest, batch, node, path, file, error)) return false;
@@ -159,19 +166,30 @@ bool GenerationService::rejectCandidate(const QString &workspace, const QString 
     return transaction(workspace, {{"generation-manifest.json", json(manifest)}}, error);
 }
 
-bool GenerationService::cancelCandidate(const QString &workspace, const QString &generation, const QString &node, QString *error)
+bool GenerationService::cancelCandidate(const QString &workspace, const QString &generation, const QString &node,
+                                        QString *error, const ReviewSession *expectedReview)
 {
     if (error) error->clear();
     ReviewLock lock(workspace, node);
     if (!lock.acquire(error)) return false;
+    const auto writer = lockManifest(workspace, error);
+    if (!writer) return false;
+    if (expectedReview && !ReviewStore::canApply(workspace, node, generation, error, expectedReview)) return false;
     QJsonObject manifest, batch;
     if (!loadManifest(workspace, manifest, error) || !pendingBatch(manifest, generation, node, batch, error)) return false;
-    batch["state"] = "cancelled";
     auto files = batch.value("files").toObject();
+    bool hadPending = false;
     for (auto it = files.begin(); it != files.end(); ++it) {
         auto file = it.value().toObject();
-        if (file.value("state") == "pending") { file["state"] = "rejected"; it.value() = file; }
+        if (file.value("state") != "pending") continue;
+        hadPending = true;
+        file["state"] = "rejected";
+        it.value() = file;
     }
+    // File decisions change the manifest without advancing the review revision.
+    // Internal cleanup may still retire a batch whose files were already rejected.
+    if (expectedReview && !hadPending) return fail(error, "No candidate files remain pending");
+    batch["state"] = "cancelled";
     batch["files"] = files; updateBatch(manifest, generation, batch);
     return transaction(workspace, {{"generation-manifest.json", json(manifest)}}, error);
 }

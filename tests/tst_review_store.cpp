@@ -415,6 +415,27 @@ private slots:
         QVERIFY(!error.isEmpty());
     }
 
+    void decidedFileBlocksLateFeedback()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const QString other = QStringLiteral("tests/logic/helper.cpp");
+        auto value = result(QString::fromUtf8(originalContent));
+        value.files.append(GeneratedFile{other, {}, QStringLiteral("// helper")});
+        QVERIFY(persist(dir.path(), "first", value));
+        auto session = ReviewStore::openInitial(dir.path(), "first", value, "identity");
+        QVERIFY(session);
+        // Another window resolves a different file before the author saves.
+        QVERIFY(GenerationService::rejectCandidate(dir.path(), "first", nodeId, other));
+        const auto before = readFile(metadataPath(dir.path()));
+        QVERIFY(!ReviewStore::saveComment(dir.path(), *session, anchorFor(*session), "too late"));
+        QVERIFY(!ReviewStore::submit(dir.path(), *session));
+        QCOMPARE(readFile(metadataPath(dir.path())), before);
+        auto preview = GenerationService::previewCandidate(dir.path(), "first", nodeId, candidatePath);
+        QVERIFY(preview);
+        QVERIFY(GenerationService::acceptCandidate(dir.path(), *preview));
+    }
+
     void submitRejectsChangedBaseline()
     {
         QTemporaryDir dir;
