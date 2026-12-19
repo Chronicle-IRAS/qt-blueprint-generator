@@ -543,7 +543,9 @@ Read-only snapshot
         <message><source>Ready to generate</source><translation>可以开始生成</translation></message>
         <message><source>Blueprint ready — select a LogicModule or UiPage node</source><translation>蓝图 已就绪 — 请选择一个逻辑模块或界面页面节点</translation></message>
         <message><source>Generating</source><translation>正在生成</translation></message>
-        <message><source>Success — review candidates</source><translation>生成成功 — 请审核候选文件</translation></message>
+        <message><source>Candidates generated</source><translation>已生成候选文件</translation></message>
+        <message><source>Generated application running</source><translation>生成的应用正在运行</translation></message>
+        <message><source>Building project…</source><translation>正在构建工程…</translation></message>
         <message><source>Cancelled</source><translation>已取消</translation></message>
         <message><source>%1: %2</source><translation>%1：%2</translation></message>
         <message><source>Select workspace directory</source><translation>选择工作区目录</translation></message>

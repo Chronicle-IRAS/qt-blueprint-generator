@@ -187,6 +187,7 @@ private:
         QString unitIrSha256;
         QString workspace;
         QString nodeId;
+        AiProviderSettings provider;
     };
     bool verifyV2SessionContext(const V2GenerationSession &session, QString *error, bool invalidateOnFailure);
     QJsonObject m_v2Registry, m_pendingV2Registry, m_v2Baseline, m_v2Accepted;
@@ -273,7 +274,8 @@ private:
     void appendBuildLog(const QString &text);
     void startGeneration();
     void generateNode(const QString &nodeId);
-    void resumeReview(const QString &requestedNode = {}, bool example = false);
+    void resumeReview(const QString &requestedNode = {}, bool example = false,
+                      std::optional<AiProviderSettings> plannedProvider = {});
     void openReviewDialog(const BlueprintDocument &snapshot,
                           const QString &workspace,
                           ProjectScaffolder::Mode mode,

@@ -1894,6 +1894,86 @@ private slots:
    QCOMPARE(clients, 1);
  }
 
+ void generationPlanProviderChangeRequiresReconfirmation_data() {
+   QTest::addColumn<bool>("resumed");
+   QTest::newRow("different-model-in-queue") << false;
+   QTest::newRow("different-endpoint-after-resume") << true;
+ }
+ void generationPlanProviderChangeRequiresReconfirmation() {
+   QFETCH(bool, resumed);
+   QTemporaryDir project, workspace;
+   QStringList requests;
+   AiProviderSettings lastProvider;
+   MainWindow w([&](const AiProviderSettings &provider, QObject *parent) {
+       lastProvider = provider;
+       auto *client = new V2CandidateClient(parent);
+       client->requestedNodes = &requests;
+       return client;
+   });
+   QVERIFY(prepareGeneration(w, project, workspace.path()));
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) { ui.start->click(); }));
+   QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+   const auto resumeFirst = [](const PlanControls &ui) {
+       ui.nodes->setCurrentRow(0);
+       QVERIFY(ui.resume->isEnabled());
+       ui.resume->click();
+   };
+   if (resumed) {
+       w.findChild<CandidateReviewDialog *>()->close();
+       QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+       QVERIFY(v2UseGenerationPlan(w, resumeFirst));
+   }
+
+   auto *review = w.findChild<CandidateReviewDialog *>();
+   QVERIFY(review);
+   auto *stop = review->findChild<QPushButton *>("stopFollowingGenerationButton");
+   auto *status = w.findChild<QLabel *>("generationStatus");
+   auto *cancel = w.findChild<QAction *>("cancelGenerationAction");
+   QVERIFY(stop && status && cancel);
+   QCOMPARE(stop->isVisible() && stop->isEnabled(), !resumed);
+   QCOMPARE(cancel->isEnabled(), !resumed);
+   const auto before = status->text();
+   const auto manifest = workspace.filePath("generation-manifest.json");
+   const auto original = read(manifest);
+   QVERIFY(!original.isEmpty());
+   auto *comment = review->findChild<QPlainTextEdit *>("commentTextEdit");
+   auto *add = review->findChild<QPushButton *>("addCommentButton");
+   auto *submit = review->findChild<QPushButton *>("submitReviewButton");
+   QVERIFY(comment && add && submit);
+   comment->setPlainText("Explain the returned values.");
+   add->click();
+   QVERIFY(submit->isEnabled());
+   // Simulate another editor changing the provider while this review is open.
+   if (resumed) QSettings().setValue("ai/endpoint", "https://other.example.invalid/chat");
+   else QSettings().setValue("ai/model", "different-model");
+   submit->click();
+   QCOMPARE(requests, QStringList{"compute"});
+   auto *error = review->findChild<QLabel *>("reviewStatus");
+   QVERIFY(error && error->text().contains("AI settings changed"));
+   QVERIFY(!review->isRegenerating() && !cancel->isEnabled());
+   QVERIFY(!stop->isVisible() || !stop->isEnabled());
+   if (!resumed) QVERIFY(status->text() != before);
+   QCOMPARE(read(manifest), original);
+   review->close();
+   QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+
+   // Reopening the plan confirms the new provider. Only an explicit retry can send feedback.
+   QVERIFY(v2UseGenerationPlan(w, resumeFirst));
+   QCOMPARE(requests, QStringList{"compute"});
+   auto *retry = w.findChild<QPushButton *>("retryRegenerationButton");
+   QVERIFY(retry && retry->isVisible() && retry->isEnabled());
+   QPointer<QComboBox> versions = w.findChild<QComboBox *>("reviewVersionCombo");
+   QVERIFY(versions && versions->count() == 1);
+   retry->click();
+   QCOMPARE(requests, (QStringList{"compute", "compute"}));
+   if (resumed) QCOMPARE(lastProvider.endpoint.host(), QStringLiteral("other.example.invalid"));
+   else QCOMPARE(lastProvider.model, QStringLiteral("different-model"));
+   QTRY_VERIFY(versions && versions->count() == 2);
+   QVERIFY(v2AcceptAllCandidates(w));
+   QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+   QCOMPARE(requests.size(), 2);
+ }
+
  void generationPlanCancelledReviewRequiresManualRetry() {
    QTemporaryDir project, workspace;
    QStringList requests;
@@ -2045,6 +2125,8 @@ private slots:
            QCOMPARE(confirm.count, 1);
        }
        QTRY_VERIFY(launcher->isRunning() && stop->isVisible());
+       auto *status = w.findChild<QLabel *>("generationStatus");
+       QVERIFY(status && status->text().contains("application running"));
        QVERIFY(!w.findChild<QAction *>("toolbarBuildAction")->isEnabled());
        QVERIFY(!w.findChild<QAction *>("openV2ProjectAction")->isEnabled());
        QVERIFY(!w.findChild<QAction *>("saveProjectAsAction")->isEnabled());
@@ -2056,6 +2138,8 @@ private slots:
        stop->trigger();
        QTRY_COMPARE_WITH_TIMEOUT(exited.size(), 1, 15000);
        QVERIFY(exited.first().at(2).toBool());
+       QVERIFY(!status->text().contains("application running"));
+       QVERIFY(!status->text().contains("review candidates"));
        QVERIFY(run->isEnabled());
        w.findChild<QLineEdit *>("buildDirectoryEdit")->setText(buildRoot.filePath("different"));
        QVERIFY(!run->isEnabled());

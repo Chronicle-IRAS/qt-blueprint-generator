@@ -2656,7 +2656,7 @@ void MainWindow::showGenerationPlan()
         || compiled.semanticEpoch != m_v2SemanticEpoch || workspace != m_workspacePathEdit->text().trimmed()
         || !m_planAction->isEnabled()) return;
     if (!dialog.resumeNode().isEmpty()) {
-        resumeReview(dialog.resumeNode());
+        resumeReview(dialog.resumeNode(), /*example=*/false, provider);
         return;
     }
     const auto nodes = dialog.selectedNodes();
@@ -2788,10 +2788,10 @@ void MainWindow::generateNode(const QString &nodeId)
     session.unitIrSha256 = compiled.unitIrSha256;
     session.workspace = normalizedProjectDirectory(workspace);
     session.nodeId = nodeId;
+    session.provider = m_plan ? m_plan->provider : AiProviderSettings::load(QSettings());
     m_v2ActiveGeneration = session;
     updateV2BlueprintWatcher();
 
-    QSettings settings;
     QPointer<MainWindow> owner(this);
     auto contextGuard = [owner, session](QString *error) -> bool {
         if (!owner) {
@@ -2801,7 +2801,7 @@ void MainWindow::generateNode(const QString &nodeId)
         return owner->verifyV2SessionContext(session, error, /*invalidateOnFailure=*/true);
     };
     const bool started = m_generationController->startRuntime(
-        m_generationSnapshot, m_generationNodeId, workspace, m_plan ? m_plan->provider : AiProviderSettings::load(settings),
+        m_generationSnapshot, m_generationNodeId, workspace, session.provider,
         std::move(contextGuard));
     if (!started) {
         m_plan.reset();
@@ -2823,8 +2823,9 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
     CandidateReviewDialog::ReviewIntegration integration;
     const auto sessionId = session.id;
     integration.session = std::move(session);
-    const std::optional<AiProviderSettings> confirmedProvider = m_plan
-        ? std::optional<AiProviderSettings>(m_plan->provider) : std::nullopt;
+    // Resuming a review is independent of the queue. Keep the provider the
+    // user saw even when the plan is stopped or an initial response was delayed.
+    const auto confirmedProvider = v2Session.provider;
     integration.regenerate = [owner, snapshot, workspace, mode, confirmedProvider](
                                  const ReviewSession &submitted, QString *error) -> bool {
         if (!owner || !owner->m_reviewDialog) {
@@ -2873,8 +2874,9 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
         };
 
         const auto settings = AiProviderSettings::load(QSettings());
-        if (confirmedProvider && !sameProvider(*confirmedProvider, settings)) {
+        if (!sameProvider(confirmedProvider, settings)) {
             owner->m_plan.reset();
+            owner->updateGenerationUi();
             if (error) *error = MainWindow::tr("AI settings changed. Reopen the generation plan to confirm the provider.");
             return false;
         }
@@ -2958,7 +2960,8 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
     updateGenerationUi();
 }
 
-void MainWindow::resumeReview(const QString &requestedNode, bool example)
+void MainWindow::resumeReview(const QString &requestedNode, bool example,
+                              std::optional<AiProviderSettings> plannedProvider)
 {
     if (!m_v2Mode || !m_v2Operation.isEmpty() || m_v2Dialog || m_reviewDialog
         || m_generationController->state() == GenerationController::State::Generating) {
@@ -3043,6 +3046,7 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example)
     session.unitIrSha256 = compiled.unitIrSha256;
     session.workspace = normalizedProjectDirectory(workspace);
     session.nodeId = nodeId;
+    session.provider = plannedProvider ? *plannedProvider : AiProviderSettings::load(QSettings());
 
     m_v2LastGenerationError.clear();
     if (m_v2View) {
@@ -3128,7 +3132,11 @@ void MainWindow::updateGenerationUi()
 
         QString status;
         QString tooltip;
-        if (m_v2Uncertain) {
+        if (m_runtime->isRunning()) {
+            status = tr("Generated application running");
+        } else if (m_buildService->isRunning()) {
+            status = tr("Building project…");
+        } else if (m_v2Uncertain) {
             status = tr("Reload required before generating");
         } else if (isV2SemanticModified()) {
             status = tr("Save changes before generating");
@@ -3152,7 +3160,7 @@ void MainWindow::updateGenerationUi()
                     : tr("Blueprint ready — select a LogicModule or UiPage node");
                 break;
             case GenerationController::State::Generating: status = tr("Generating"); break;
-            case GenerationController::State::Success: status = tr("Success — review candidates"); break;
+            case GenerationController::State::Success: status = tr("Candidates generated"); break;
             case GenerationController::State::Failed:
                 status = tr("Failed: %1").arg(m_generationController->errorMessage()); break;
             case GenerationController::State::Cancelled: status = tr("Cancelled"); break;
