@@ -246,14 +246,18 @@ bool BlueprintV2ProjectDialog::readBundle(QString *error) {
     const auto source = m_librarySource->currentData().toString();
     QString path;
     if (source == QStringLiteral("builtin")) path = builtInBundlePath();
-    else if (source == QStringLiteral("external")) path = m_bundle->text().trimmed();
+    else if (source == QStringLiteral("external")) path = m_bundle->text();
     if (path.isEmpty()) {
         m_registry = emptyRegistry();
         return true;
     }
     QString text;
     if (!readUtf8(path, 16 * 1024 * 1024, text)) {
-        if (error) *error = tr("Cannot read the trusted declaration bundle.");
+        if (error) {
+            *error = source == QStringLiteral("external")
+                ? tr("Cannot read the external JSON file. Check the full path, including leading and trailing spaces.")
+                : tr("Cannot read the trusted declaration bundle.");
+        }
         return false;
     }
     QJsonParseError parse;

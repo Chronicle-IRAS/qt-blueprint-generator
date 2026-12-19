@@ -343,6 +343,54 @@ private slots:
         QCOMPARE(accepted.count(), 1);
     }
 
+    void projectDialogKeepsExactExternalBundlePath() {
+        QTemporaryDir project, libraries;
+        QVERIFY(project.isValid() && libraries.isValid());
+        const auto valid = QJsonDocument(bundle()).toJson();
+        const auto invalidPath = libraries.filePath(QStringLiteral("trust.json\u3000"));
+        const auto validPath = libraries.filePath(QStringLiteral("other.json\u3000"));
+        write(libraries.filePath(QStringLiteral("trust.json")), valid);
+        write(invalidPath, QByteArrayLiteral("invalid JSON"));
+        write(validPath, valid);
+
+        BlueprintV2ProjectDialog dialog;
+        configure(dialog);
+        auto *directory = dialog.findChild<QLineEdit *>("v2ProjectDirectoryEdit");
+        auto *name = dialog.findChild<QLineEdit *>("v2ProjectNameEdit");
+        auto *source = dialog.findChild<QComboBox *>("v2ProjectLibrarySource");
+        auto *trust = dialog.findChild<QLineEdit *>("v2TrustedBundleEdit");
+        auto *status = dialog.findChild<QLabel *>("v2ProjectCatalogStatus");
+        auto *create = dialog.findChild<QPushButton *>("v2ProjectDialogAcceptButton");
+        QVERIFY(directory && name && source && trust && status && create);
+        directory->setText(project.path());
+        name->setText(QStringLiteral("Exact paths"));
+        source->setCurrentIndex(source->findData(QStringLiteral("external")));
+        trust->setText(invalidPath);
+        QVERIFY(waitUntil([&] {
+            return create->isEnabled() || status->text().contains(QStringLiteral("Invalid trusted declaration bundle JSON"));
+        }));
+        QVERIFY(!create->isEnabled());
+        QVERIFY(dialog.targetId().isEmpty());
+        QVERIFY(dialog.registry().value(QStringLiteral("trustedLocks")).toArray().isEmpty());
+        QCOMPARE(trust->text(), invalidPath);
+
+        trust->setText(validPath);
+        QVERIFY(waitUntil([&] { return create->isEnabled(); }));
+        QCOMPARE(dialog.registry(), bundle());
+        QCOMPARE(trust->text(), validPath);
+
+        // No file at the exact path. Do not fall back to the valid trust.json.
+        const auto missingPath = libraries.filePath(QStringLiteral("trust.json\u3000\u3000"));
+        trust->setText(missingPath);
+        QVERIFY(waitUntil([&] {
+            return create->isEnabled() || status->text().contains(QStringLiteral("Check the full path"));
+        }));
+        QVERIFY(!create->isEnabled());
+        QVERIFY(dialog.targetId().isEmpty());
+        QVERIFY(dialog.registry().value(QStringLiteral("trustedLocks")).toArray().isEmpty());
+        QCOMPARE(trust->text(), missingPath);
+    }
+
     void projectDialogUsesOwnReaderCatalogAndBundle() {
         QTemporaryDir project;
         QVERIFY(project.isValid());
