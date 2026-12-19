@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QPointer>
 #include <QProcess>
+#include <QProcessEnvironment>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -165,6 +166,9 @@ void BuildService::startStage(BuildStage stage)
         arguments = {QStringLiteral("--build"), m_request.buildDirectory};
         arguments.append(m_request.buildArguments);
     }
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.remove(QStringLiteral("BLUEPRINT_AI_API_KEY"));
+    m_process->setProcessEnvironment(environment);
     m_process->start(m_request.cmakeExecutable, arguments);
 }
 
