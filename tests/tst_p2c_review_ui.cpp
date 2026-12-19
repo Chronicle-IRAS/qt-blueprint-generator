@@ -21,6 +21,7 @@
 #include <QFileInfo>
 #include <QGraphicsItem>
 #include <QGraphicsView>
+#include <QImage>
 #include <QItemSelection>
 #include <QItemSelectionModel>
 #include <QJsonArray>
@@ -31,9 +32,11 @@
 #include <QListWidget>
 #include <QLockFile>
 #include <QMessageBox>
+#include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSpinBox>
@@ -434,6 +437,74 @@ private slots:
         QCOMPARE(table->item(4, 2)->text(), QStringLiteral("3 [2]"));
     }
 
+    void diffCandidateOnlyAndLongLines()
+    {
+        ReviewDiffWidget widget;
+        widget.resize(600, 300);
+        widget.show();
+        auto *table = widget.findChild<QTableWidget *>("reviewDiffTable");
+        auto *scroll = widget.findChild<QScrollBar *>("reviewDiffCodeScrollBar");
+        QVERIFY(table && scroll);
+        const QString code = QStringLiteral("<b>") + QString(400, QLatin1Char('x')) + QStringLiteral("</b>");
+        widget.setDiff({}, QStringLiteral("first\n") + code + QStringLiteral("\nlast\n"));
+        QCOMPARE(table->columnCount(), 4);
+        QVERIFY(table->isColumnHidden(0) && table->isColumnHidden(1));
+        QVERIFY(!table->isColumnHidden(2) && !table->isColumnHidden(3));
+        QCOMPARE(table->item(1, 3)->text(), code);
+        QTRY_VERIFY(scroll->isVisible());
+        QTRY_VERIFY(table->columnWidth(3) > table->viewport()->width() / 2);
+        const int wideRange = scroll->maximum();
+        widget.resize(380, 300);
+        QTRY_VERIFY(scroll->maximum() > wideRange);
+        QVERIFY(scroll->maximum() + table->columnWidth(3) >= table->fontMetrics().horizontalAdvance(code));
+        widget.selectCandidateLines(1, 1);
+        QTest::keyClick(table, Qt::Key_Down, Qt::ShiftModifier);
+        QCOMPARE(widget.selectedCandidateLines(), std::make_pair(1, 2));
+        widget.setLineCommentCounts({{2, 3}});
+        const int gutter = table->columnViewportPosition(2);
+        QVERIFY(scroll->focusPolicy() & Qt::TabFocus);
+        QTest::keyClick(scroll, Qt::Key_End);
+        QCOMPARE(scroll->value(), scroll->maximum());
+        QCOMPARE(table->columnViewportPosition(2), gutter);
+        QCOMPARE(table->item(1, 2)->text(), QStringLiteral("2 [3]"));
+        QCOMPARE(widget.selectedCandidateLines(), std::make_pair(1, 2));
+        QTest::keyClick(table, Qt::Key_Down);
+        QCOMPARE(scroll->value(), scroll->maximum());
+        widget.setHighlightedCandidateRange(2, 2);
+        QCOMPARE(scroll->value(), 0);
+        QCOMPARE(widget.selectedCandidateLines(), std::make_pair(2, 2));
+
+        // A long baseline must remain readable without pushing the candidate off screen.
+        widget.setDiff(code, QStringLiteral("short"));
+        QVERIFY(!table->isColumnHidden(0) && !table->isColumnHidden(1));
+        QCOMPARE(scroll->value(), 0);
+        QTRY_VERIFY(qAbs(table->columnWidth(1) - table->columnWidth(3)) <= 1);
+        QTRY_VERIFY(scroll->maximum() + table->columnWidth(1) >= table->fontMetrics().horizontalAdvance(code));
+        const auto cellImage = [table](int column) {
+            const QRect rect = table->visualItemRect(table->item(0, column));
+            return table->viewport()->grab(rect).toImage();
+        };
+        const auto shortText = cellImage(3);
+        QVERIFY(!shortText.isNull());
+        scroll->setValue(scroll->maximum());
+        QCOMPARE(cellImage(3), shortText);
+        // Remove only the final glyph at the same offset. A fontless offscreen
+        // platform can draw identical fallback glyphs for different letters.
+        const auto tail = cellImage(1);
+        table->item(0, 1)->setText(code.chopped(1));
+        QVERIFY(cellImage(1) != tail);
+        table->item(0, 3)->setText(QStringLiteral("shor"));
+        QVERIFY(cellImage(3) != shortText);
+        widget.setDiff({}, QStringLiteral("short"));
+        QTRY_VERIFY(!scroll->isVisible());
+        QTRY_VERIFY(table->columnWidth(3) > table->viewport()->width() / 2);
+        widget.setDiff(QStringLiteral("\n"), QStringLiteral("short"));
+        QVERIFY(!table->isColumnHidden(0) && !table->isColumnHidden(1));
+        QCOMPARE(table->item(0, 0)->text(), QStringLiteral("1"));
+        widget.setDiff({}, {});
+        QVERIFY(!table->isColumnHidden(0) && !table->isColumnHidden(1));
+    }
+
     void unsavedCommentKeepsAnchorAndSurvivesFailedClose()
     {
         QTemporaryDir dir;
@@ -674,6 +745,7 @@ private slots:
 
         // Select second file and add multi-line comment on lines 2..3
         filesList->setCurrentRow(1);
+        QVERIFY(diffTable->isColumnHidden(0) && diffTable->isColumnHidden(1));
         // A draft on worker.cpp protects the entire batch while reviewing the other file.
         QVERIFY(!acceptBtn->isEnabled());
         QVERIFY(!editAcceptBtn->isEnabled());
@@ -734,6 +806,7 @@ private slots:
         QVERIFY(!leftInCurrentMode.contains(QStringLiteral("// v1 worker")));
 
         diffModeCombo->setCurrentIndex(1); // Previous vs Selected Candidate
+        QVERIFY(!diffTable->isColumnHidden(0) && !diffTable->isColumnHidden(1));
         const QString leftInPreviousMode = collectDiffColumnText(diffTable, 1);
         QVERIFY(leftInPreviousMode.contains(QStringLiteral("// v1 worker")));
         QVERIFY(!leftInPreviousMode.contains(QStringLiteral("// existing workspace")));
