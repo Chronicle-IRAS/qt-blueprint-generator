@@ -71,6 +71,7 @@ constexpr qreal PortRadius = 5.0;
 constexpr qreal OutputPortHitRadius = 12.0;
 constexpr qreal InputPortHitRadius = 14.0;
 constexpr qreal EdgeHitWidth = 12.0;
+constexpr qreal FitMargin = 40.0;
 constexpr qreal DefaultHorizontalPitch = 384.0;
 constexpr qreal DefaultVerticalGap = 96.0;
 constexpr qreal MinRestoreZoom = 0.1;
@@ -941,6 +942,8 @@ public:
         , m_sourcePortIndex(sourcePortIndex)
         , m_targetNode(targetNode)
         , m_targetPortIndex(targetPortIndex)
+        , m_outputLane(portLane(sourceNode, sourcePortIndex, true))
+        , m_inputLane(portLane(targetNode, targetPortIndex, false))
         , m_isChannel(isChannel)
         , m_labelText(labelText)
     {
@@ -1006,19 +1009,28 @@ public:
         prepareGeometryChange();
         setLine(QLineF(p1, p2));
 
-        QPainterPath linePath(p1);
-        linePath.lineTo(p2);
+        // Keep line() as the actual port pair. All visible and interactive
+        // geometry follows the same route, including the final arrow segment.
+        m_bridge = rowBridge();
+        m_route = QPainterPath(p1);
+        if (!m_bridge.isNull()) {
+            m_route.lineTo(m_bridge.x1(), p1.y());
+            m_route.lineTo(m_bridge.p1());
+            m_route.lineTo(m_bridge.p2());
+            m_route.lineTo(m_bridge.x2(), p2.y());
+        }
+        m_arrowPolygon = arrowPolygonForLine(QLineF(m_route.currentPosition(), p2));
+        m_route.lineTo(p2);
         QPainterPathStroker stroker;
         stroker.setWidth(EdgeHitWidth);
         stroker.setCapStyle(Qt::RoundCap);
         stroker.setJoinStyle(Qt::RoundJoin);
-        m_hitPath = stroker.createStroke(linePath);
-        m_arrowPolygon = arrowPolygonForLine(line());
+        m_hitPath = stroker.createStroke(m_route);
 
         m_labelRect = {};
         if (!m_labelSize.isEmpty()) {
             QRectF box(QPointF(), m_labelSize);
-            box.moveCenter(line().center());
+            box.moveCenter(m_bridge.isNull() ? line().center() : m_bridge.center());
             const auto padded = box.adjusted(-4, -4, 4, 4);
             if (!m_sourceNode->sceneBoundingRect().intersects(padded)
                 && !m_targetNode->sceneBoundingRect().intersects(padded))
@@ -1058,8 +1070,7 @@ public:
         Q_UNUSED(option);
         Q_UNUSED(widget);
 
-        const QLineF currentLine = line();
-        if (currentLine.isNull()) {
+        if (m_route.isEmpty()) {
             return;
         }
 
@@ -1075,7 +1086,8 @@ public:
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing, true);
         painter->setPen(edgePen);
-        painter->drawLine(currentLine);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPath(m_route);
 
         if (!m_arrowPolygon.isEmpty()) {
             painter->setPen(Qt::NoPen);
@@ -1112,6 +1124,104 @@ protected:
     }
 
 private:
+    struct PortLane {
+        int index = -1;
+        int count = 0;
+    };
+
+    // Port rows can alternate between inputs and outputs. Rank each side
+    // separately once, since dragging a card never changes its port order.
+    static PortLane portLane(const V2NodeItem *node, int index, bool output)
+    {
+        PortLane lane;
+        const auto &ports = node->ports();
+        for (int i = 0; i < ports.size(); ++i) {
+            if (!(output ? ports.at(i).isOutput : ports.at(i).isInput)) continue;
+            if (i == index) lane.index = lane.count;
+            ++lane.count;
+        }
+        return lane;
+    }
+
+    QLineF rowBridge() const
+    {
+        if (m_outputLane.index < 0 || m_inputLane.index < 0) return {};
+        const auto source = m_sourceNode->mapRectToScene(m_sourceNode->rect());
+        const auto target = m_targetNode->mapRectToScene(m_targetNode->rect());
+        if (source.left() < target.right()) return {};
+
+        // Only wrap right-to-left wires between fully separated rows. Keep
+        // the outermost lane inside the existing fit-to-nodes padding.
+        constexpr qreal firstOffset = 16.0;
+        constexpr qreal minRowPitch = 20.0;
+        const int count = std::max(m_outputLane.count, m_inputLane.count);
+        const bool down = target.top() >= source.bottom();
+        const qreal top = down ? source.bottom() : target.bottom();
+        const qreal gap = (down ? target.top() : source.top()) - top;
+        if (firstOffset + (count - 1) * EdgeHitWidth > FitMargin || gap < (count + 1) * minRowPitch)
+            return {};
+
+        // Nest the turns so adjacent ports in the same order do not cross.
+        const int right = down ? m_outputLane.count - 1 - m_outputLane.index : m_outputLane.index;
+        const int left = down ? m_inputLane.index : m_inputLane.count - 1 - m_inputLane.index;
+        const qreal y = top + gap * (m_outputLane.count - m_outputLane.index) / (m_outputLane.count + 1);
+        const qreal x1 = source.right() + firstOffset + right * EdgeHitWidth;
+        const qreal x2 = target.left() - firstOffset - left * EdgeHitWidth;
+        const QRectF corridor(x2, top, x1 - x2, gap);
+        return freeBridge(corridor, y, minRowPitch);
+    }
+
+    QLineF freeBridge(const QRectF &corridor, qreal preferred, qreal clearance) const
+    {
+        // Only inspect the corridor when endpoints change. During construction
+        // the nodes are already in the scene, but this wire is not yet added.
+        QVector<QPair<qreal, qreal>> blocked;
+        const auto nearby = m_sourceNode->scene()->items(corridor, Qt::IntersectsItemBoundingRect);
+        for (const auto *item : nearby) {
+            if (item == this || item == m_sourceNode || item == m_targetNode) continue;
+            if (const auto *node = dynamic_cast<const V2NodeItem *>(item)) {
+                const auto card = node->mapRectToScene(node->rect());
+                blocked.append({card.top() - clearance, card.bottom() + clearance});
+                continue;
+            }
+            const auto *edge = dynamic_cast<const V2EdgeItem *>(item);
+            if (!edge) continue;
+            if (edge->m_sourceNode == m_sourceNode && edge->m_targetNode == m_targetNode
+                && edge->m_sourcePortIndex == m_sourcePortIndex && edge->m_targetPortIndex == m_targetPortIndex
+                && edge->m_isChannel != m_isChannel) {
+                // A metadata channel follows the actual edge and never competes for a lane.
+                if (m_isChannel) return edge->m_bridge;
+                continue;
+            }
+            const auto &other = edge->m_bridge;
+            if (other.isNull() || other.x2() >= corridor.right() || other.x1() <= corridor.left()) continue;
+            // An attached sibling may still be at its pre-drag position.
+            if (edge->line().p1() != edge->m_sourceNode->portScenePos(edge->m_sourcePortIndex)
+                || edge->line().p2() != edge->m_targetNode->portScenePos(edge->m_targetPortIndex)) continue;
+            blocked.append({other.y1() - clearance, other.y1() + clearance});
+        }
+
+        // Project obstacles onto the vertical axis and pick the closest gap.
+        // A fully occupied corridor falls back to the original straight line.
+        std::sort(blocked.begin(), blocked.end());
+        qreal low = corridor.top() + clearance;
+        const qreal high = corridor.bottom() - clearance;
+        QLineF best;
+        const auto consider = [&](qreal end) {
+            if (end < low) return;
+            const qreal y = std::clamp(preferred, low, end);
+            if (best.isNull() || std::abs(y - preferred) <= std::abs(best.y1() - preferred))
+                best = QLineF(corridor.right(), y, corridor.left(), y);
+        };
+        for (const auto &band : blocked) {
+            if (band.first > high) break;
+            consider(band.first);
+            low = std::max(low, band.second);
+        }
+        consider(high);
+        return best;
+    }
+
     bool labelAreaClear() const
     {
         // Unrelated nodes can cross this line without moving either endpoint.
@@ -1134,8 +1244,12 @@ private:
     int m_sourcePortIndex = 0;
     V2NodeItem *m_targetNode = nullptr;
     int m_targetPortIndex = 0;
+    PortLane m_outputLane;
+    PortLane m_inputLane;
     bool m_isChannel = false;
     bool m_hovered = false;
+    QLineF m_bridge;
+    QPainterPath m_route;
     QPainterPath m_hitPath;
     QPolygonF m_arrowPolygon;
     QString m_labelText;
@@ -3055,7 +3169,7 @@ void BlueprintV2View::applyFitToNodes(bool markUserChanged)
         return;
     }
     m_suppressLayoutNotifications = true;
-    m_view->fitInView(bounds.adjusted(-40.0, -40.0, 40.0, 40.0), Qt::KeepAspectRatio);
+    m_view->fitInView(bounds.adjusted(-FitMargin, -FitMargin, FitMargin, FitMargin), Qt::KeepAspectRatio);
     const qreal zoom = m_view->transform().m11();
     if (zoom > 0.0 && std::isfinite(zoom)) {
         const qreal clamped = clampInteractiveZoom(zoom);

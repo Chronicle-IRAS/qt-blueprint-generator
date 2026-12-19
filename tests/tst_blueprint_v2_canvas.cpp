@@ -1174,6 +1174,126 @@ private slots:
         QVERIFY(hint->isHidden() && locate->isHidden() && repair->isHidden());
     }
 
+    void reverseEdgesUseSeparateLanesBetweenRows()
+    {
+        QFile file(QFINDTESTDATA("fixtures/p2b-qt-generation/blueprint.json"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto doc = QJsonDocument::fromJson(file.readAll()).object();
+        const auto nodes = doc.value("nodes").toArray();
+        const auto edges = doc.value("edges").toArray();
+        BlueprintV2View view;
+        view.resize(1280, 760);
+        view.show();
+        view.openDocument(makeReadResult(nodes, edges));
+        view.setEditorState(true, false, false, {});
+        QCoreApplication::processEvents();
+        view.fitView();
+        auto *gv = view.graphicsView();
+        auto *scene = gv->scene();
+        auto *compute = nodeItemForIndex(scene, 1);
+        auto *result = nodeItemForIndex(scene, 2);
+        auto *forward = edgeItemForId(scene, "flow-start");
+        QVERIFY(compute && result && forward);
+        const auto direct = forward->line();
+        QVERIFY(forward->shape().contains(direct.center()));
+        const qreal gapTop = compute->mapRectToScene(compute->rect()).bottom();
+        const qreal gapBottom = result->mapRectToScene(result->rect()).top();
+        const QStringList ids{"flow-result", "data-message", "data-count"};
+        const auto originalPos = result->pos();
+        for (int i = 0; i < ids.size(); ++i) {
+            auto *edge = edgeItemForId(scene, ids.at(i));
+            QVERIFY(edge);
+            const auto line = edge->line();
+            const qreal laneY = gapTop + (gapBottom - gapTop) * (3 - i) / 4;
+            const QPointF lane(line.center().x(), laneY);
+            const QPointF right(line.x1() + 16 + 12 * (2 - i), gapTop);
+            const QPointF left(line.x2() - 16 - 12 * i, gapBottom);
+            for (const auto &point : {right, lane, left}) {
+                QVERIFY(gv->viewport()->rect().contains(gv->mapFromScene(point)));
+                QCOMPARE(scene->itemAt(point, QTransform()), static_cast<QGraphicsItem *>(edge));
+            }
+            QVERIFY(!edge->shape().contains(line.pointAt(0.25)));
+            QVERIFY(edge->shape().contains(line.p1() + QPointF(14, 0)));
+            QVERIFY(edge->shape().contains(line.p2() - QPointF(14, 0)));
+            QVERIFY(edge->toolTip().contains(ids.at(i)));
+            QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, gv->mapFromScene(lane));
+            QCOMPARE(view.selectedEdgeIds(), QStringList{ids.at(i)});
+        }
+
+        // The same endpoints revert to a straight wire when the gap is too narrow.
+        auto *edge = edgeItemForId(scene, ids.first());
+        const auto initial = edge->line();
+        const QPointF outer(initial.x1() + 40, gapTop);
+        result->setPos(originalPos.x(), gapTop + 24);
+        QVERIFY(edge->line() != initial);
+        QVERIFY(edge->shape().contains(edge->line().center()));
+        QVERIFY(!edge->shape().contains(outer));
+        result->setPos(originalPos);
+        QCOMPARE(edge->line(), initial);
+        QVERIFY(edge->shape().contains(outer));
+        QCOMPARE(forward->line(), direct);
+        QVERIFY(forward->shape().contains(direct.center()));
+    }
+
+    void reverseEdgesAvoidOccupiedRows()
+    {
+        const auto node = [](const QString &id, const QString &direction) {
+            return makeNodeData(id, "main", "org.blueprint.qt/logic-module",
+                                {makePort("port", "Value", direction, "data", "org.blueprint.qt/QString@1")});
+        };
+        const auto wire = [](const QString &id, const QString &from, const QString &to) {
+            return QJsonObject{{"id", id}, {"kind", "data"},
+                               {"source", QJsonObject{{"nodeId", from}, {"portId", "port"}}},
+                               {"target", QJsonObject{{"nodeId", to}, {"portId", "port"}}}};
+        };
+        QJsonArray nodes{node("A", "out"), node("B", "out"), node("C", "in"), node("D", "in")};
+        BlueprintV2Layout layout;
+        layout.positions.insert("A", QPointF(864, 0));
+        layout.positions.insert("B", QPointF(1296, 0));
+        layout.positions.insert("C", QPointF(0, 384));
+        layout.positions.insert("D", QPointF(432, 384));
+        BlueprintV2View view;
+        view.resize(1280, 760);
+        view.show();
+        auto *gv = view.graphicsView();
+        auto *scene = gv->scene();
+        // Two unrelated pairs and fan-out from the same port both used to
+        // put the entire middle segment under the last wire in paint order.
+        for (const auto &source : QStringList{"B", "A"}) {
+            const QJsonArray edges{wire("first", "A", "C"), wire("second", source, "D")};
+            view.openDocument(makeReadResult(nodes, edges), &layout);
+            view.setEditorState(true, false, false, {});
+            QCoreApplication::processEvents();
+            view.fitView();
+            auto *first = edgeItemForId(scene, "first");
+            auto *second = edgeItemForId(scene, "second");
+            auto *a = nodeItemForIndex(scene, 0);
+            QVERIFY(first && second && a);
+            const auto y = (a->mapRectToScene(a->rect()).bottom() + layout.positions.value("C").y()) / 2;
+            const QPointF one(first->line().center().x(), y);
+            const QPointF two(second->line().center().x(), y + 20);
+            QVERIFY(first->shape().contains(one) && !second->shape().contains(one));
+            QVERIFY(second->shape().contains(two) && !first->shape().contains(two));
+            QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, gv->mapFromScene(one));
+            QCOMPARE(view.selectedEdgeIds(), QStringList{"first"});
+            QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, gv->mapFromScene(two));
+            QCOMPARE(view.selectedEdgeIds(), QStringList{"second"});
+        }
+
+        // With three rows the geometric midpoint is inside the middle row.
+        nodes.append(node("E", "in"));
+        nodes.append(node("F", "in"));
+        view.openDocument(makeReadResult(nodes, {wire("long", "B", "E")}));
+        auto *edge = edgeItemForId(scene, "long");
+        auto *middle = nodeItemForIndex(scene, 2);
+        QVERIFY(edge && middle);
+        const auto card = middle->mapRectToScene(middle->rect());
+        const qreal x = card.center().x();
+        QVERIFY(!edge->shape().contains(QPointF(x, card.center().y())));
+        QVERIFY(edge->shape().contains(QPointF(x, card.bottom() + 20))
+                || edge->shape().contains(QPointF(x, card.top() - 20)));
+    }
+
     void edgeLabelsRespectAvailableSpace()
     {
         BlueprintV2View view;
@@ -1265,17 +1385,33 @@ private slots:
         QVERIFY(!edge->toolTip().contains("<b>"));
     }
 
+    void edgeSelectionAndDeletionAndChannelsNonDeletable_data()
+    {
+        QTest::addColumn<bool>("reverse");
+        QTest::newRow("forward") << false;
+        QTest::newRow("reverse") << true;
+    }
+
     void edgeSelectionAndDeletionAndChannelsNonDeletable()
     {
+        QFETCH(bool, reverse);
         BlueprintV2View view;
         view.resize(1200, 760);
         view.show();
         QCoreApplication::processEvents();
 
         QJsonObject sample = makeSampleReadResult();
+        const auto edgeId = reverse ? QStringLiteral("E1") : QStringLiteral("e-start-compute");
+        if (reverse) {
+            const auto doc = sample.value("document").toObject();
+            const auto nodes = doc.value("nodes").toArray();
+            auto relation = doc.value("edges").toArray().first().toObject();
+            relation["id"] = edgeId;
+            sample = makeReadResult({nodes.at(0), nodes.at(1)}, {relation});
+        }
         BlueprintV2Layout layout;
-        layout.positions.insert(QStringLiteral("start"), QPointF(0.0, 0.0));
-        layout.positions.insert(QStringLiteral("compute"), QPointF(480.0, 0.0));
+        layout.positions.insert(QStringLiteral("start"), reverse ? QPointF(480, 0) : QPointF(0, 0));
+        layout.positions.insert(QStringLiteral("compute"), reverse ? QPointF(0, 384) : QPointF(480, 0));
         layout.positions.insert(QStringLiteral("result"), QPointF(960.0, 0.0));
         layout.positions.insert(QStringLiteral("isolated"), QPointF(480.0, 320.0));
         layout.center = QPointF(480.0, 120.0);
@@ -1286,17 +1422,39 @@ private slots:
         QCoreApplication::processEvents();
 
         QGraphicsView *gv = view.graphicsView();
-        QGraphicsLineItem *edge = edgeItemForId(gv->scene(), QStringLiteral("e-start-compute"));
+        QGraphicsLineItem *edge = edgeItemForId(gv->scene(), edgeId);
         QVERIFY(edge);
         QVERIFY(!edge->data(0).isValid());
 
-        const QPoint edgeMidVp = gv->mapFromScene(edge->line().center());
+        auto midpoint = edge->line().center();
+        if (reverse) {
+            auto *start = nodeItemForIndex(gv->scene(), 0);
+            auto *compute = nodeItemForIndex(gv->scene(), 1);
+            QVERIFY(start && compute);
+            midpoint.setY((start->mapRectToScene(start->rect()).bottom() + compute->pos().y()) / 2);
+            QVERIFY(edge->shape().contains(midpoint));
+            // Sample above the stroke on the label and both wings of the
+            // right-pointing arrow, without relying on the current theme.
+            const auto paintedAt = [edge](const QPointF &point) {
+                QImage patch(32, 32, QImage::Format_ARGB32);
+                patch.fill(Qt::transparent);
+                QPainter painter(&patch);
+                painter.translate(QPointF(16, 16) - point);
+                edge->paint(&painter, nullptr, nullptr);
+                painter.end();
+                return patch.pixelColor(16, 16).alpha() > 0;
+            };
+            QVERIFY(paintedAt(edge->line().p2() + QPointF(-9, -3)));
+            QVERIFY(paintedAt(edge->line().p2() + QPointF(-9, 2)));
+            QVERIFY(paintedAt(midpoint - QPointF(0, 5)));
+        }
+        const QPoint edgeMidVp = gv->mapFromScene(midpoint);
         QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, edgeMidVp);
-        QCOMPARE(view.selectedEdgeIds(), QStringList{QStringLiteral("e-start-compute")});
+        QCOMPARE(view.selectedEdgeIds(), QStringList{edgeId});
         QVERIFY(view.selectedSourceIndices().isEmpty());
         QVERIFY(view.findChild<QPlainTextEdit *>(QStringLiteral("v2Properties"))
                     ->toPlainText()
-                    .contains(QStringLiteral("e-start-compute")));
+                    .contains(edgeId));
 
         QSignalSpy topoSpy(&view, &BlueprintV2View::topologyRequested);
         gv->setFocus();
@@ -1317,7 +1475,7 @@ private slots:
         QCOMPARE(topoSpy.at(1).at(0).toJsonArray().at(0).toObject().value(QStringLiteral("kind")).toString(),
                  QStringLiteral("remove-edge"));
         QCOMPARE(topoSpy.at(1).at(0).toJsonArray().at(0).toObject().value(QStringLiteral("edgeId")).toString(),
-                 QStringLiteral("e-start-compute"));
+                 edgeId);
 
         // Declared channel items are metadata-only: non-selectable and non-deletable.
         QJsonObject withChannel = makeReadResult(
@@ -1346,7 +1504,7 @@ private slots:
         QVERIFY(!(channelLine->flags() & QGraphicsItem::ItemIsSelectable));
         QVERIFY(!channelLine->data(0).isValid());
         QVERIFY(!channelLine->data(1).isValid());
-        const QPoint chanMidVp = gv->mapFromScene(channelLine->line().center());
+        const QPoint chanMidVp = gv->mapFromScene(midpoint);
         const auto hover = [gv, chanMidVp] {
             QHelpEvent help(QEvent::ToolTip, chanMidVp, gv->viewport()->mapToGlobal(chanMidVp));
             QApplication::sendEvent(gv->viewport(), &help);
@@ -1368,13 +1526,13 @@ private slots:
         view.openDocument(makeReadResult(doc.value("nodes").toArray(), doc.value("edges").toArray(), channels), &layout);
         view.setEditorState(true, false, false, {});
         QCoreApplication::processEvents();
-        QVERIFY(hover().contains("e-start-compute"));
+        QVERIFY(hover().contains(edgeId));
         QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, chanMidVp);
-        QCOMPARE(view.selectedEdgeIds(), QStringList{"e-start-compute"});
+        QCOMPARE(view.selectedEdgeIds(), QStringList{edgeId});
         QTest::keyClick(gv, Qt::Key_Delete);
         QCOMPARE(topoSpy.size(), 3);
         QCOMPARE(topoSpy.last().first().toJsonArray().first().toObject().value("edgeId").toString(),
-                 QStringLiteral("e-start-compute"));
+                 edgeId);
     }
 
     void marqueeMultiDeleteWithExplicitIncidentEdgeConfirmation()
