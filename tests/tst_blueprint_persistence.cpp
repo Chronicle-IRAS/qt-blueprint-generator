@@ -130,10 +130,19 @@ private slots:
         QCOMPARE(field("workspacePathEdit"), root.filePath("workspace"));
         QCOMPARE(field("buildDirectoryEdit"), root.filePath("build"));
         QCOMPARE(field("exportTargetEdit"), root.filePath("export"));
+        QVERIFY(!window.createOutputFolders(root.path()));
         for (const auto &name : {"workspace", "build", "export"}) {
             QVERIFY(QDir(root.filePath(name)).exists());
+            QVERIFY(!window.createOutputFolders(root.filePath(name)));
             QVERIFY(QDir(root.filePath(name)).isEmpty());
         }
+        QVERIFY(root.mkpath("build/intermediate/objects"));
+        const auto nested = root.filePath("build/intermediate/objects");
+        QVERIFY(!window.createOutputFolders(nested));
+        QVERIFY(QDir(nested).isEmpty());
+        QCOMPARE(field("workspacePathEdit"), root.filePath("workspace"));
+        QCOMPARE(field("buildDirectoryEdit"), root.filePath("build"));
+        QCOMPARE(field("exportTargetEdit"), root.filePath("export"));
         QVERIFY(window.createOutputFolders(parent.path()));
         QVERIFY(root.filePath("workspace") != field("workspacePathEdit"));
         QVERIFY(root.exists("workspace"));
@@ -153,6 +162,30 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 2, 30000);
         QVERIFY(!compiled.last().first().toBool());
         QVERIFY(status->text().contains("Check failed"));
+    }
+
+    void outputParentRecognizesIncompleteAndRenamedOutputs()
+    {
+        QTemporaryDir parent;
+        QVERIFY(parent.isValid());
+        const QDir root(parent.path());
+        QString error;
+        QVERIFY(root.mkpath("QtBlueprint-output-aB12Cd/other/deep"));
+        QVERIFY(!EditorExample::checkOutputParentDirectory(
+            root.filePath("QtBlueprint-output-aB12Cd/other/deep"), &error));
+        QVERIFY(!error.isEmpty());
+
+        // Ordinary build folders and similarly named siblings are valid.
+        QVERIFY(root.mkpath("archive/build/debug"));
+        QVERIFY(root.mkdir("archive/workspace"));
+        QVERIFY(EditorExample::checkOutputParentDirectory(root.filePath("archive/build/debug"), &error));
+        QVERIFY(error.isEmpty());
+        QVERIFY(root.mkdir("archive/export"));
+        QVERIFY(!EditorExample::checkOutputParentDirectory(root.filePath("archive"), &error));
+        QVERIFY(!EditorExample::checkOutputParentDirectory(root.filePath("archive/build/debug"), &error));
+        QVERIFY(root.mkdir("archive-copy"));
+        QVERIFY(EditorExample::checkOutputParentDirectory(root.filePath("archive-copy"), &error));
+        QVERIFY(EditorExample::checkOutputParentDirectory(root.path(), &error));
     }
 
     void offlineExampleRequiresExplicitReview()

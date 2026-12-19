@@ -126,6 +126,7 @@ struct CandidateReviewDialog::Impl {
     QPushButton *editAccept = nullptr;
     QPushButton *reject = nullptr;
     QPushButton *cancel = nullptr;
+    QPushButton *stopFollowing = nullptr;
     QPushButton *refresh = nullptr;
 
     // Review-enabled state & widgets (null/unused in legacy mode)
@@ -738,6 +739,17 @@ struct CandidateReviewDialog::Impl {
         updateAnchorLabel(false);
     }
 
+    void translateQueueAction()
+    {
+        if (!stopFollowing) return;
+        const bool pending = stopFollowing->isEnabled();
+        stopFollowing->setText(pending ? CandidateReviewDialog::tr("Stop further generation")
+                                       : CandidateReviewDialog::tr("Further generation stopped"));
+        stopFollowing->setToolTip(pending
+            ? CandidateReviewDialog::tr("Skip all later modules. Keep accepted files and continue this review.")
+            : CandidateReviewDialog::tr("No later modules will be requested. You can finish this review."));
+    }
+
     void translate()
     {
         q->setWindowTitle(CandidateReviewDialog::tr("Review generated candidates"));
@@ -747,6 +759,7 @@ struct CandidateReviewDialog::Impl {
         editAccept->setText(CandidateReviewDialog::tr("Accept edited draft"));
         reject->setText(CandidateReviewDialog::tr("Reject file"));
         cancel->setText(CandidateReviewDialog::tr("Cancel remaining"));
+        translateQueueAction();
         refresh->setText(CandidateReviewDialog::tr("Refresh preview"));
         conflict->setText(CandidateReviewDialog::tr("Conflict: this file contains manual or newer changes. Accepting requires overwrite confirmation."));
 
@@ -1894,6 +1907,10 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     d->reject = addButton("rejectCandidateButton");
     d->refresh = addButton("refreshPreviewButton");
     d->cancel = addButton("cancelRemainingButton");
+    d->stopFollowing = addButton("stopFollowingGenerationButton");
+    d->stopFollowing->hide();
+    connect(d->stopFollowing, &QPushButton::clicked, this,
+            &CandidateReviewDialog::stopFollowingGenerationRequested);
     d->accept->setProperty("role", "primary");
 
     // Signal connections
@@ -2105,6 +2122,16 @@ void CandidateReviewDialog::handleRegenerationCancelled()
     d->refreshCanApply();
     d->setReviewStatus(Impl::ReviewStatusKind::RegenerationCancelled);
     d->update();
+}
+
+void CandidateReviewDialog::setFollowingGenerationPending(bool pending)
+{
+    if (!d->stopFollowing) return;
+    // Standalone reviews never show a queue control. Keep the stopped state
+    // visible on the current review even after all files have been accepted.
+    if (pending) d->stopFollowing->show();
+    d->stopFollowing->setEnabled(pending);
+    d->translateQueueAction();
 }
 
 bool CandidateReviewDialog::isRegenerating() const

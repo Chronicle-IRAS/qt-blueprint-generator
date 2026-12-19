@@ -142,6 +142,7 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
     start->setObjectName("startGenerationPlan");
     start->setAutoDefault(false);
     resume->setAutoDefault(false);
+    actions->button(QDialogButtonBox::Cancel)->setText(tr("Cancel"));
     actions->button(QDialogButtonBox::Cancel)->setDefault(true);
     const auto update = [this, count, start, resume] {
         const auto size = selectedNodes().size();

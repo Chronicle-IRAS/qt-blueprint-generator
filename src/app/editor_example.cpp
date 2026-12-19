@@ -171,6 +171,26 @@ bool checkParentDirectory(const QString &parent, QString *error)
     return true;
 }
 
+bool checkOutputParentDirectory(const QString &parentDirectory, QString *error)
+{
+    if (!checkParentDirectory(parentDirectory, error))
+        return false;
+
+    // A fresh output folder has no manifest yet. Check only the selected
+    // directory and its ancestors so existing siblings never block creation.
+    QDir dir(QDir::cleanPath(parentDirectory));
+    do {
+        const bool namedOutput = dir.dirName().startsWith("QtBlueprint-output-", Qt::CaseInsensitive);
+        const bool outputLayout = QFileInfo(dir.filePath("workspace")).isDir()
+            && QFileInfo(dir.filePath("build")).isDir()
+            && QFileInfo(dir.filePath("export")).isDir();
+        if (namedOutput || outputLayout)
+            return WorkspaceIo::fail(error, QCoreApplication::translate(
+                "EditorExample", "Choose a folder outside existing output folders."));
+    } while (dir.cdUp());
+    return true;
+}
+
 std::optional<Paths> create(const QString &parent, QString *error)
 {
     if (!checkParentDirectory(parent, error)) return std::nullopt;

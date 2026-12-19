@@ -42,6 +42,7 @@ public:
                           ContextGuard contextGuard = {});
 
     void invalidateContext();
+    void setFollowingGenerationPending(bool pending);
     void handleRegenerationSucceeded(const CandidateBatch &batch);
     void handleRegenerationFailed(const QString &errorMessage);
     void handleRegenerationCancelled();
@@ -51,6 +52,8 @@ public:
 
     ~CandidateReviewDialog() override;
     void reject() override;
+signals:
+    void stopFollowingGenerationRequested();
 protected:
     void changeEvent(QEvent *event) override;
 private:

@@ -1789,6 +1789,7 @@ private slots:
 
    QTRY_VERIFY(first.isNull() && w.findChild<CandidateReviewDialog *>());
    QCOMPARE(requests, QStringList({"compute", "result"}));
+   QVERIFY(!w.findChild<QPushButton *>("stopFollowingGenerationButton")->isVisible());
    QVERIFY(!QFileInfo::exists(result));
    QVERIFY(v2AcceptAllCandidates(w));
    QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>() && plan->isEnabled());
@@ -1799,6 +1800,53 @@ private slots:
        for (int row = 0; row < ui.nodes->count(); ++row)
            QVERIFY(!ui.nodes->item(row)->flags().testFlag(Qt::ItemIsUserCheckable));
    }));
+ }
+
+ void generationPlanStopFollowingKeepsCurrentReview_data() {
+   QTest::addColumn<bool>("acceptFirst");
+   QTest::newRow("stop-before-accept") << false;
+   QTest::newRow("stop-after-accept") << true;
+ }
+ void generationPlanStopFollowingKeepsCurrentReview() {
+   QFETCH(bool, acceptFirst);
+   QTemporaryDir project, workspace;
+   QStringList requests;
+   MainWindow w([&](const AiProviderSettings &, QObject *parent) {
+       auto *client = new V2CandidateClient(parent);
+       client->requestedNodes = &requests;
+       return client;
+   });
+   QVERIFY(prepareGeneration(w, project, workspace.path()));
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) { ui.start->click(); }));
+   QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+   auto *review = w.findChild<CandidateReviewDialog *>();
+   auto *stop = review->findChild<QPushButton *>("stopFollowingGenerationButton");
+   const auto compute = workspace.filePath("generated-project/src/modules/compute/implementation/compute.cpp");
+   const auto manifest = workspace.filePath("generation-manifest.json");
+   if (acceptFirst) QVERIFY(v2AcceptAllCandidates(w, false));
+   QCOMPARE(QFileInfo::exists(compute), acceptFirst);
+   const auto before = read(manifest);
+   QVERIFY(!before.isEmpty());
+   QVERIFY(stop && stop->isVisible() && stop->isEnabled());
+   stop->click();
+   QVERIFY(review->isVisible());
+   QVERIFY(!stop->isEnabled());
+   QCOMPARE(read(manifest), before);
+   if (!acceptFirst) QVERIFY(v2AcceptAllCandidates(w, false));
+   review->close();
+   QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+   QCoreApplication::processEvents();
+   QCOMPARE(requests, QStringList{"compute"});
+   QCOMPARE(read(compute), read(v2GenerationFixture("candidates/compute.cpp")));
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) {
+       QVERIFY(!ui.nodes->item(0)->flags().testFlag(Qt::ItemIsUserCheckable));
+       QCOMPARE(ui.nodes->item(1)->checkState(), Qt::Checked);
+       ui.start->click();
+   }));
+   QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+   QCOMPARE(requests, (QStringList{"compute", "result"}));
+   QVERIFY(v2AcceptAllCandidates(w));
+   QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
  }
 
  void generationPlanStopsAtPendingReviewAndResumesWithoutNewRequest() {

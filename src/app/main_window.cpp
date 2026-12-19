@@ -2929,6 +2929,14 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
     updateV2BlueprintWatcher();
 
     m_reviewDialog = dialog;
+    connect(dialog, &CandidateReviewDialog::stopFollowingGenerationRequested, this, [this, dialog] {
+        if (dialog != m_reviewDialog || !m_plan || m_plan->remaining.size() < 2) return;
+        // Only drop future requests. The current review and any accepted files
+        // stay intact, including a regeneration the user explicitly requested.
+        m_plan.reset();
+        m_v2View->setOperationStatus(tr("Further generation stopped. Accepted files were kept."));
+        updateGenerationUi();
+    });
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowModality(Qt::ApplicationModal);
     connect(dialog, &QObject::destroyed, this, [this, dialog, nodeId = v2Session.nodeId, sessionId] {
@@ -3075,6 +3083,8 @@ void MainWindow::updateGenerationUi()
     }
     const bool offline = m_v2Mode && (m_offlineProject || m_offlineWorkspace);
     const bool generating = m_generationController->state() == GenerationController::State::Generating;
+    if (m_reviewDialog)
+        m_reviewDialog->setFollowingGenerationPending(m_plan && m_plan->remaining.size() > 1);
     const bool idle = !generating && !m_plan && !m_reviewDialog && !m_v2Dialog
         && !m_buildService->isRunning() && !m_runtime->isRunning();
     const bool canBuild = idle && (!m_v2Mode || canUseV2BuildExport()) && m_v2Operation.isEmpty();
@@ -3393,7 +3403,7 @@ bool MainWindow::createOutputFolders(const QString &parentDirectory)
     if (!m_prepareOutputAction->isEnabled() || !canUseV2BuildExport() || parentDirectory.isEmpty())
         return false;
     QString error;
-    if (!EditorExample::checkParentDirectory(parentDirectory, &error)) {
+    if (!EditorExample::checkOutputParentDirectory(parentDirectory, &error)) {
         m_v2View->setOperationStatus(error);
         return false;
     }

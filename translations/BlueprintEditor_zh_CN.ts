@@ -255,6 +255,10 @@ Read-only snapshot
         <message><source>Accept edited draft</source><translation>接受编辑后的草稿</translation></message>
         <message><source>Reject file</source><translation>拒绝此文件</translation></message>
         <message><source>Cancel remaining</source><translation>取消剩余候选</translation></message>
+        <message><source>Stop further generation</source><translation>停止后续生成</translation></message>
+        <message><source>Further generation stopped</source><translation>已停止后续生成</translation></message>
+        <message><source>Skip all later modules. Keep accepted files and continue this review.</source><translation>跳过后续模块，保留已接受的文件，仍可继续审阅当前模块。</translation></message>
+        <message><source>No later modules will be requested. You can finish this review.</source><translation>不会再请求后续模块。你仍可完成当前审阅。</translation></message>
         <message><source>Refresh preview</source><translation>刷新预览</translation></message>
         <message><source>Conflict: this file contains manual or newer changes. Accepting requires overwrite confirmation.</source><translation>冲突：此文件包含手工修改或较新的更改，接受前必须确认覆盖。</translation></message>
         <message><source>Version</source><translation>版本</translation></message>
@@ -285,6 +289,7 @@ Read-only snapshot
     </context>
     <context>
         <name>EditorExample</name>
+        <message><source>Choose a folder outside existing output folders.</source><translation>请选择已有输出目录之外的文件夹。</translation></message>
         <message><source>Choose a folder outside existing projects and workspaces.</source><translation>请选择现有工程和工作区以外的文件夹。</translation></message>
         <message><source>Could not create the offline example. Choose a writable folder.</source><translation>无法创建离线示例。请选择有写入权限的文件夹。</translation></message>
         <message><source>The offline example or its workspace changed. Create a fresh example.</source><translation>离线示例或其工作区已更改。请重新创建示例。</translation></message>
@@ -325,6 +330,7 @@ Read-only snapshot
     </context>
     <context>
         <name>GenerationPlanDialog</name>
+        <message><source>Cancel</source><translation>取消</translation></message>
         <message><source>Generation plan</source><translation>生成计划</translation></message>
         <message><source>Model %1 on %2</source><translation>模型 %1　服务地址 %2</translation></message>
         <message><source>Workspace: %1</source><translation>工作区：%1</translation></message>
@@ -430,6 +436,7 @@ Read-only snapshot
         <message><source>AI Settings...</source><translation>AI 设置...</translation></message>
         <message><source>Generate runtime module</source><translation>生成运行时模块</translation></message>
         <message><source>Cancel generation</source><translation>取消生成</translation></message>
+        <message><source>Further generation stopped. Accepted files were kept.</source><translation>已停止后续生成，已接受的文件保留在工作区中。</translation></message>
         <message><source>Resume review</source><translation>恢复审阅</translation></message>
         <message><source>Language</source><translation>语言</translation></message>
         <message><source>English</source><translation>英语</translation></message>
