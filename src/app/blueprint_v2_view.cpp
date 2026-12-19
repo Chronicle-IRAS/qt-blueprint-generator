@@ -2316,6 +2316,11 @@ void BlueprintV2View::setOperationStatus(const QString &text)
     m_status->setVisible(!text.isEmpty());
 }
 
+QString BlueprintV2View::operationStatus() const
+{
+    return m_status->text();
+}
+
 void BlueprintV2View::setLayoutStatus(const QString &text)
 {
     m_layoutStatus->setText(text);

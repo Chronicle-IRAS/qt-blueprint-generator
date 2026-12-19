@@ -291,6 +291,8 @@ private:
     bool chooseSaveProjectDirectory();
     void resetProjectGenerationContext();
     QString restoreExampleWorkspace(bool leavingExample);
+    void clearExampleReviewProgress();
+    void showExampleReviewProgress();
     QMenu *m_fileMenu = nullptr;
     BlueprintWelcomePanel *m_welcome = nullptr;
     bool isOfflineContext(const QString &workspace) const;
@@ -298,6 +300,7 @@ private:
     QString m_checkedWorkspace;
     bool m_offlineWorkspace = false;
     QString m_exampleWorkspace;
+    QString m_exampleProgress;
     QAction *m_reviewCompute = nullptr;
     QAction *m_reviewResult = nullptr;
     QAction *m_saveProjectAction = nullptr;

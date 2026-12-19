@@ -391,8 +391,16 @@ private slots:
         QVERIFY(EditorExample::checkOutputParentDirectory(root.path(), &error));
     }
 
+    void offlineExampleRequiresExplicitReview_data()
+    {
+        QTest::addColumn<bool>("resultFirst");
+        QTest::newRow("compute-first") << false;
+        QTest::newRow("result-first") << true;
+    }
+
     void offlineExampleRequiresExplicitReview()
     {
+        QFETCH(bool, resultFirst);
         QTemporaryDir parent;
         QVERIFY(parent.isValid());
         int providerCalls = 0;
@@ -427,13 +435,19 @@ private slots:
         QVERIFY(!error.isEmpty());
         QVERIFY(EditorFixture::selectNode(w, 1));
         QVERIFY(!w.findChild<QAction *>("generateSelectedNodeAction")->isEnabled());
-        for (auto name : {QStringLiteral("Compute"), QStringLiteral("Result")}) {
+        auto *status = w.findChild<QLabel *>("v2OperationStatus");
+        QVERIFY(status && !status->text().contains("/2"));
+        const QStringList order = resultFirst ? QStringList{"Result", "Compute"} : QStringList{"Compute", "Result"};
+        for (const auto &name : order) {
             const QString id = name.toLower();
             const auto file = root.filePath("workspace/generated-project/src/modules/%1/implementation/%1.cpp").arg(id);
             QVERIFY(!QFileInfo::exists(file));
             auto *button = w.findChild<QAbstractButton *>("reviewExample" + name);
-            QVERIFY2(button && button->isVisible() && button->isEnabled(),
-                     qPrintable(w.findChild<QLabel *>("v2OperationStatus")->text()));
+            // After reopening, the toolbar lays out the restored actions on the next event loop turn.
+            QTRY_VERIFY2_WITH_TIMEOUT(button && button->isVisible() && button->isEnabled(),
+                                      qPrintable(status->text()), 3000);
+            if (name == order.last() && resultFirst)
+                w.findChild<QLineEdit *>("buildDirectoryEdit")->clear();
             button->click();
             auto *dialog = w.findChild<CandidateReviewDialog *>();
             QVERIFY(dialog);
@@ -449,6 +463,47 @@ private slots:
             dialog->reject();
             QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
             QCOMPARE(EditorFixture::read(file), EditorFixture::read(EditorFixture::path("candidates/%1.cpp").arg(id)));
+            const auto progress = status->text();
+            if (name == order.first()) {
+                const auto *next = w.findChild<QAction *>("reviewExample" + order.last() + "Action");
+                QVERIFY(next && progress.contains("1/2") && progress.contains(next->text()));
+                if (resultFirst) {
+                    const auto pending = root.filePath("workspace/candidates/example_compute/compute/src/modules/compute/implementation/compute.cpp");
+                    const auto moved = root.filePath("held-compute.cpp");
+                    QVERIFY(QFile::rename(pending, moved));
+                    QVERIFY(EditorFixture::open(w, root.filePath("project")));
+                    QVERIFY(!status->text().contains("1/2"));
+                    QVERIFY(QFile::rename(moved, pending));
+                } else {
+                    w.findChild<QLineEdit *>("workspacePathEdit")->setText(parent.path());
+                    QVERIFY(!next->isVisible());
+                    QVERIFY(status->text().isEmpty());
+                }
+            } else {
+                QCOMPARE(progress, MainWindow::tr("Offline example — 2/2 accepted. Check Output settings, then build."));
+            }
+            QVERIFY(EditorFixture::open(w, root.filePath("project")));
+            QCOMPARE(status->text(), progress);
+        }
+        if (resultFirst) {
+            // Export replaces the destination directory, leaving the build path valid.
+            QDir outputRoot(root);
+            QVERIFY(outputRoot.rename("export", "previous-export"));
+            QVERIFY(outputRoot.mkdir("export"));
+            QVERIFY(EditorFixture::open(w, root.filePath("project")));
+            QCOMPARE(w.findChild<QLineEdit *>("buildDirectoryEdit")->text(), root.filePath("build"));
+            QVERIFY(w.findChild<QLineEdit *>("exportTargetEdit")->text().isEmpty());
+            QCOMPARE(status->text(), MainWindow::tr("Choose a new empty export folder in Output settings before exporting again."));
+        } else {
+            // A recorded acceptance cannot vouch for a later manual edit.
+            QFile changed(root.filePath("workspace/generated-project/src/modules/compute/implementation/compute.cpp"));
+            QVERIFY(changed.open(QIODevice::Append));
+            const QByteArray edit = "\n// local changes\n";
+            QCOMPARE(changed.write(edit), edit.size());
+            changed.close();
+            QVERIFY(EditorFixture::open(w, root.filePath("project")));
+            QVERIFY(!status->text().contains("2/2"));
+            QVERIFY(EditorFixture::read(changed.fileName()).endsWith(edit));
         }
         QCOMPARE(providerCalls, 0);
         QVERIFY(!w.isModified());
@@ -479,6 +534,41 @@ private slots:
         QVERIFY(ReviewStore::loadLatest(root.filePath("workspace"), "compute").has_value());
         auto *review = window.findChild<QAction *>("reviewExampleComputeAction");
         QVERIFY(review && review->isVisible() && review->isEnabled());
+        auto *status = window.findChild<QLabel *>("v2OperationStatus");
+        const auto warning = status->text();
+        QVERIFY(!warning.isEmpty());
+        review->trigger();
+        auto *dialog = window.findChild<CandidateReviewDialog *>();
+        QVERIFY(dialog);
+        auto *accept = dialog->findChild<QPushButton *>("acceptCandidateButton");
+        QVERIFY(accept && accept->isEnabled());
+        accept->click();
+        dialog->reject();
+        QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
+        QCOMPARE(status->text(), warning);
+        QVERIFY(EditorFixture::open(window, root.filePath("project")));
+        QCOMPARE(status->text(), warning);
+        window.findChild<QLineEdit *>("workspacePathEdit")->setText(parent.path());
+        QCOMPARE(status->text(), warning);
+        window.findChild<QLineEdit *>("workspacePathEdit")->setText(root.filePath("workspace"));
+        window.findChild<QLineEdit *>("buildDirectoryEdit")->setText(root.filePath("original-build"));
+        auto *result = window.findChild<QAction *>("reviewExampleResultAction");
+        QVERIFY(result && result->isEnabled());
+        result->trigger();
+        dialog = window.findChild<CandidateReviewDialog *>();
+        QVERIFY(dialog);
+        dialog->reject();
+        QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
+        QVERIFY(status->text().contains("1/2"));
+        result->trigger();
+        dialog = window.findChild<CandidateReviewDialog *>();
+        QVERIFY(dialog);
+        auto *reject = dialog->findChild<QPushButton *>("rejectCandidateButton");
+        QVERIFY(reject && reject->isEnabled());
+        reject->click();
+        dialog->reject();
+        QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
+        QVERIFY(!status->text().contains("1/2"));
     }
 
     void savingExampleAsOrdinaryProjectClearsPaths()
@@ -553,6 +643,15 @@ private slots:
             QCOMPARE(pair->exportDirectory, output);
             QVERIFY(EditorExample::isOfflineDirectory(example->project));
         };
+        check(example->build, example->exportDirectory);
+
+        QFile existing(root.filePath("export/.keep"));
+        QVERIFY(existing.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(existing.write("preserve"), qint64(8));
+        existing.close();
+        check(example->build, {});
+        QCOMPARE(EditorFixture::read(existing.fileName()), QByteArray("preserve"));
+        QVERIFY(root.rename("export/.keep", "preserved"));
         check(example->build, example->exportDirectory);
 
         // Old markers identify only the project and workspace. Existing output

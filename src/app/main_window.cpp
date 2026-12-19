@@ -17,6 +17,7 @@
 #include "blueprint/blueprint_serializer.h"
 
 #include "generation/blueprint_v2_runtime.h"
+#include "generation/generation_service.h"
 #include "generation/workspace_io.h"
 #include "workspace/build_service.h"
 #include "workspace/project_exporter.h"
@@ -326,7 +327,8 @@ bool validateV2OutputPath(const QString &candidatePath,
     return true;
 }
 
-bool verifyV2GeneratedWorkspace(const QString &workspace, BlueprintDocument document, QString *error)
+bool verifyV2GeneratedWorkspace(const QString &workspace, BlueprintDocument document, QString *error,
+                                QJsonObject *verifiedManifest = nullptr)
 {
     QJsonObject manifest;
     if (!WorkspaceIo::loadManifest(workspace, manifest, error))
@@ -347,7 +349,17 @@ bool verifyV2GeneratedWorkspace(const QString &workspace, BlueprintDocument docu
         || manifest.value("protectedFiles").toObject().value(snapshotPath).toString() != digest) {
         return WorkspaceIo::fail(error, MainWindow::tr("Generated workspace does not match this Blueprint. Generate in a matching workspace first."));
     }
+    if (verifiedManifest) *verifiedManifest = manifest;
     return true;
+}
+
+QString exampleOutputWarning(const EditorExample::Paths &paths)
+{
+    if (paths.build.isEmpty())
+        return MainWindow::tr("Some example folders could not be verified. Choose the missing paths in Output settings before building or exporting.");
+    if (paths.exportDirectory.isEmpty())
+        return MainWindow::tr("Choose a new empty export folder in Output settings before exporting again.");
+    return {};
 }
 
 bool sameProvider(const AiProviderSettings &a, const AiProviderSettings &b)
@@ -1723,7 +1735,14 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
         m_v2View->openDocument(reply["readResult"].toObject(),
                                (layoutOpened && layoutFound) ? &loadedLayout : nullptr);
     }
-    if (!workspaceWarning.isEmpty()) m_v2View->setOperationStatus(workspaceWarning);
+    if (!workspaceWarning.isEmpty()) {
+        m_v2View->setOperationStatus(workspaceWarning);
+    } else if (!m_exampleWorkspace.isEmpty()) {
+        // Restored reviews need the identity from this load's successful compile.
+        connect(this, &MainWindow::v2CompileFinished, this, [this, epoch = m_v2DocumentEpoch](bool ok) {
+            if (ok && epoch == m_v2DocumentEpoch) showExampleReviewProgress();
+        }, Qt::SingleShotConnection);
+    }
     updateProjectTitle();
     if (!layoutOpened) {
         statusBar()->showMessage(
@@ -2001,9 +2020,85 @@ QString MainWindow::restoreExampleWorkspace(bool leavingExample)
     m_exampleWorkspace = example->workspace;
     m_buildDirectoryEdit->setText(example->build);
     m_exportTargetEdit->setText(example->exportDirectory);
-    if (example->build.isEmpty() || example->exportDirectory.isEmpty())
-        return tr("Some example folders could not be verified. Choose the missing paths in Output settings before building or exporting.");
-    return {};
+    return exampleOutputWarning(*example);
+}
+
+void MainWindow::clearExampleReviewProgress()
+{
+    if (m_exampleProgress.isEmpty()) return;
+    // A more recent diagnostic may have replaced the hint in the shared label.
+    if (m_v2View->operationStatus() == m_exampleProgress)
+        m_v2View->setOperationStatus({});
+    m_exampleProgress.clear();
+}
+
+void MainWindow::showExampleReviewProgress()
+{
+    clearExampleReviewProgress();
+    if (!m_offlineProject || m_exampleWorkspace.isEmpty() || !canUseV2BuildExport()
+        || !m_v2LastGenerationError.isEmpty() || !m_v2EditorError.isEmpty()
+        || QDir(m_workspacePathEdit->text().trimmed()) != QDir(m_exampleWorkspace))
+        return;
+    const auto &compiled = *m_v2CompileContext;
+    if (compiled.sourceSha256 != EditorExample::sourceDigest()
+        || !verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText, compiled.sourceSha256, nullptr))
+        return;
+    const auto example = EditorExample::pairedPaths(compiled.directory);
+    if (!example || example->workspace != m_exampleWorkspace) return;
+    const auto warning = exampleOutputWarning(*example);
+    const auto status = m_v2View->operationStatus();
+    if (!status.isEmpty() && status != warning) return;
+    if (!warning.isEmpty()) {
+        // A missing original folder may have been replaced in Output settings.
+        const auto build = m_buildDirectoryEdit->text().trimmed();
+        const auto output = m_exportTargetEdit->text().trimmed();
+        if ((example->build.isEmpty() && !validateV2OutputPath(
+                build, false, compiled.directory, compiled.canonicalDirectory, {}, nullptr))
+            || (example->exportDirectory.isEmpty()
+                && (!validateV2OutputPath(output, true, compiled.directory, compiled.canonicalDirectory, {}, nullptr)
+                    || !QDir(output).isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System)))) {
+            m_v2View->setOperationStatus(warning);
+            return;
+        }
+        m_v2View->setOperationStatus({});
+    }
+
+    QJsonObject manifest;
+    if (!verifyV2GeneratedWorkspace(m_exampleWorkspace, compiled.document, nullptr, &manifest)) return;
+    const auto identity = v2ReviewSourceIdentity(compiled.sourceSha256, compiled.documentSha256,
+                                                  compiled.coreIrSha256, compiled.unitIrSha256);
+    // A rejection, missing review or manual edit is not a pending example step.
+    const auto accepted = [&](const QString &node) -> std::optional<bool> {
+        const auto session = ReviewStore::loadLatest(m_exampleWorkspace, node);
+        if (!session || session->sourceIdentity != identity || session->versions.isEmpty()) return {};
+        const auto &version = session->versions.last();
+        if (version.generationId != QStringLiteral("example_") + node || version.files.size() != 1) return {};
+        const auto batch = manifest.value("batches").toObject().value(version.generationId).toObject();
+        if (batch.value("nodeId") != node || batch.value("model") != "offline-example"
+            || batch.value("state") != "active") return {};
+        const auto &file = version.files.first();
+        const auto record = batch.value("files").toObject().value(file.relativePath).toObject();
+        if (record.value("sha256") != file.candidateSha256) return {};
+        if (record.value("state") == "pending") {
+            const auto preview = GenerationService::previewCandidate(
+                m_exampleWorkspace, version.generationId, node, file.relativePath);
+            if (!preview || preview->candidateSha256 != file.candidateSha256) return {};
+            return false;
+        }
+        if (!GenerationPlanDialog::accepted(m_exampleWorkspace, node, identity, session->id)) return {};
+        return true;
+    };
+    const auto compute = accepted("compute");
+    const auto result = accepted("result");
+    if (!compute || !result) return;
+    if (*compute && *result)
+        m_exampleProgress = tr("Offline example — 2/2 accepted. Check Output settings, then build.");
+    else if (*compute || *result)
+        m_exampleProgress = tr("Offline example — 1/2 accepted. Next, choose %1.")
+                                .arg((*compute ? m_reviewResult : m_reviewCompute)->text());
+    else
+        m_exampleProgress = tr("Offline example ready. Review Compute and Result on the toolbar, accept each file, then build.");
+    m_v2View->setOperationStatus(m_exampleProgress);
 }
 
 void MainWindow::openOfflineExample(const QString &parentDirectory)
@@ -2045,9 +2140,9 @@ void MainWindow::openOfflineExample(const QString &parentDirectory)
         }
         const auto warning = restoreExampleWorkspace(false);
         updateGenerationUi();
-        m_v2View->setOperationStatus(warning.isEmpty()
-            ? tr("Offline example ready. Review Compute and Result on the toolbar, accept each file, then build.")
-            : warning);
+        if (warning.isEmpty())
+            m_exampleProgress = tr("Offline example ready. Review Compute and Result on the toolbar, accept each file, then build.");
+        m_v2View->setOperationStatus(warning.isEmpty() ? m_exampleProgress : warning);
     }, Qt::SingleShotConnection);
 }
 
@@ -2961,8 +3056,9 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
     };
     // Bundled candidates are for local review only. Never submit a demo review
     // to an AI provider, even when credentials happen to be configured.
-    if (isOfflineContext(workspace) || (!integration.session.versions.isEmpty()
-        && integration.session.versions.last().generationId == QStringLiteral("example_") + integration.session.nodeId)) {
+    const bool exampleReview = !integration.session.versions.isEmpty()
+        && integration.session.versions.last().generationId == QStringLiteral("example_") + integration.session.nodeId;
+    if (isOfflineContext(workspace) || exampleReview) {
         integration.regenerate = {};
         integration.allowComments = false;
     }
@@ -2992,7 +3088,7 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
     });
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowModality(Qt::ApplicationModal);
-    connect(dialog, &QObject::destroyed, this, [this, dialog, nodeId = v2Session.nodeId, sessionId] {
+    connect(dialog, &QObject::destroyed, this, [this, dialog, nodeId = v2Session.nodeId, sessionId, exampleReview] {
         if (!m_reviewDialog || m_reviewDialog == dialog) {
             if (m_reviewRegenerating) {
                 m_reviewRegenerating = false;
@@ -3002,6 +3098,7 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
             if (m_v2ReviewContext) {
                 m_v2ReviewContext.reset();
                 updateV2BlueprintWatcher();
+                if (exampleReview) showExampleReviewProgress();
             }
             finishPlannedReview(nodeId, sessionId);
         }
@@ -3101,7 +3198,9 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
     session.resumedWithoutPlan = !plannedProvider;
 
     m_v2LastGenerationError.clear();
-    if (m_v2View) {
+    if (!m_exampleWorkspace.isEmpty() && QDir(workspace) == QDir(m_exampleWorkspace)) {
+        clearExampleReviewProgress();
+    } else if (m_v2View) {
         m_v2View->setOperationStatus({});
     }
     m_generationNodeId = nodeId;
@@ -3161,6 +3260,7 @@ void MainWindow::updateGenerationUi()
     const bool example = !m_exampleWorkspace.isEmpty() && QDir(workspace) == QDir(m_exampleWorkspace)
         && canUseV2BuildExport()
         && m_v2CompileContext->sourceSha256 == EditorExample::sourceDigest();
+    if (!example) clearExampleReviewProgress();
     for (auto *action : {m_reviewCompute, m_reviewResult}) {
         action->setVisible(example);
         action->setEnabled(example && idle);

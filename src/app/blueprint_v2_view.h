@@ -81,6 +81,7 @@ public:
     void setEditState(bool writable, bool busy, const QString &reason = {});
     void setGenerationCapability(bool available, const QString &hint = {}, const QJsonObject &diagnostic = {});
     void setOperationStatus(const QString &text);
+    QString operationStatus() const;
     void setLayoutStatus(const QString &text);
 
     // P2D canvas editor state & catalog contract.

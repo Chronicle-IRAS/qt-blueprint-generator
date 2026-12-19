@@ -451,6 +451,9 @@ Read-only snapshot
         <message><source>Build and export</source><translation>构建与导出</translation></message>
         <message><source>Output settings</source><translation>输出设置</translation></message>
         <message><source>Preparing the offline review…</source><translation>正在准备离线审阅…</translation></message>
+        <message><source>Choose a new empty export folder in Output settings before exporting again.</source><translation>再次导出前，请在“输出设置”中选择新的空目录。</translation></message>
+        <message><source>Offline example — 1/2 accepted. Next, choose %1.</source><translation>离线示例已接受 1/2 份候选。下一步请点击“%1”。</translation></message>
+        <message><source>Offline example — 2/2 accepted. Check Output settings, then build.</source><translation>离线示例已接受 2/2 份候选。请先核对“输出设置”，再点击“构建”。</translation></message>
         <message><source>The offline review workspace is unavailable. Create a fresh example from the welcome screen.</source><translation>找不到可用的离线审阅工作区。请在欢迎页新建一份示例。</translation></message>
         <message><source>Some example folders could not be verified. Choose the missing paths in Output settings before building or exporting.</source><translation>部分示例目录无法核实。构建或导出前，请在“输出设置”中补选缺少的路径。</translation></message>
         <message><source>Show or hide workspace paths, CMake options and build output</source><translation>显示或隐藏工作区路径、CMake 选项和构建日志</translation></message>

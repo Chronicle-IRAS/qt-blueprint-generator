@@ -158,6 +158,12 @@ std::optional<Paths> pairedPaths(const QString &project)
         };
         keepOriginal(paths.build);
         keepOriginal(paths.exportDirectory);
+        // Export only accepts empty destinations. An untouched directory ID
+        // does not mean its contents are still safe to use.
+        if (!paths.exportDirectory.isEmpty()) {
+            const QDir output(paths.exportDirectory);
+            if (!output.isReadable() || !output.isEmpty(entries)) paths.exportDirectory.clear();
+        }
         return paths;
     }
 
