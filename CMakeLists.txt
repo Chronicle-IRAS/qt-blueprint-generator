@@ -2,17 +2,25 @@ cmake_minimum_required(VERSION 3.22)
 
 project(BlueprintEditor LANGUAGES CXX)
 
-find_program(BLUEPRINT_NODE_EXECUTABLE NAMES node)
-set(BLUEPRINT_READER_DEPENDENCIES_AVAILABLE TRUE)
-foreach(reader_dependency IN ITEMS typescript ajv fast-deep-equal fast-uri json-schema-traverse require-from-string)
-    if(NOT EXISTS "${PROJECT_SOURCE_DIR}/tools/schema-contracts/node_modules/${reader_dependency}/package.json")
-        set(BLUEPRINT_READER_DEPENDENCIES_AVAILABLE FALSE)
+option(BUILD_BLUEPRINT_EDITOR "Build the desktop editor (requires the Blueprint Reader)" ON)
+include(CTest)
+
+if(BUILD_BLUEPRINT_EDITOR OR BUILD_TESTING)
+    find_program(BLUEPRINT_NODE_EXECUTABLE NAMES node)
+    set(reader_dir "${PROJECT_SOURCE_DIR}/tools/schema-contracts")
+    set(reader_check "${PROJECT_SOURCE_DIR}/cmake/RequireReader.cmake")
+    include("${reader_check}")
+    set(reader_output "${PROJECT_BINARY_DIR}/v2-reader")
+    if(BUILD_BLUEPRINT_EDITOR)
+        # The editor resolves the Reader relative to the executable, including multi-config builds.
+        set(reader_output "$<TARGET_FILE_DIR:BlueprintEditor>/v2-reader")
     endif()
-endforeach()
-if(BLUEPRINT_NODE_EXECUTABLE AND BLUEPRINT_READER_DEPENDENCIES_AVAILABLE)
+    # Recheck at build time in case node_modules changed after configuration.
     add_custom_target(blueprint_v2_reader ALL
-        COMMAND "${BLUEPRINT_NODE_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/schema-contracts/build-reader.mjs" "${PROJECT_BINARY_DIR}/v2-reader"
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/tools/schema-contracts" VERBATIM)
+        COMMAND "${CMAKE_COMMAND}" "-DBLUEPRINT_NODE_EXECUTABLE=${BLUEPRINT_NODE_EXECUTABLE}"
+                "-Dreader_dir=${reader_dir}" -P "${reader_check}"
+        COMMAND "${BLUEPRINT_NODE_EXECUTABLE}" "${reader_dir}/build-reader.mjs" "${reader_output}"
+        WORKING_DIRECTORY "${reader_dir}" VERBATIM)
 endif()
 
 option(BUILD_MANUAL_AI_INTEGRATION
@@ -23,7 +31,10 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 REQUIRED COMPONENTS LinguistTools Network Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Network Widgets)
+if(BUILD_BLUEPRINT_EDITOR OR BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS LinguistTools)
+endif()
 
 qt_standard_project_setup()
 
@@ -112,22 +123,24 @@ target_link_libraries(BlueprintEditorCore PUBLIC
     Qt6::Network
 )
 
-qt_add_executable(BlueprintEditor
-    src/main.cpp
-)
-qt_add_resources(BlueprintEditor "editor_icons"
-    PREFIX "/"
-    FILES resources/BlueprintEditor.png
-)
-if(WIN32)
-    enable_language(RC)
-    target_sources(BlueprintEditor PRIVATE resources/BlueprintEditor.rc)
-endif()
+set(translation_targets)
+if(BUILD_BLUEPRINT_EDITOR)
+    qt_add_executable(BlueprintEditor
+        src/main.cpp
+    )
+    qt_add_resources(BlueprintEditor "editor_icons"
+        PREFIX "/"
+        FILES resources/BlueprintEditor.png
+    )
+    if(WIN32)
+        enable_language(RC)
+        target_sources(BlueprintEditor PRIVATE resources/BlueprintEditor.rc)
+    endif()
 
-target_link_libraries(BlueprintEditor PRIVATE
-    BlueprintEditorCore
-)
-if(TARGET blueprint_v2_reader)
+    target_link_libraries(BlueprintEditor PRIVATE
+        BlueprintEditorCore
+    )
+    list(APPEND translation_targets BlueprintEditor)
     add_dependencies(BlueprintEditor blueprint_v2_reader)
 endif()
 
@@ -141,21 +154,17 @@ if(BUILD_MANUAL_AI_INTEGRATION)
     target_link_libraries(manual_ai_integration PRIVATE BlueprintEditorCore Qt6::Network)
 endif()
 
-include(CTest)
-
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     add_subdirectory(tests)
-endif()
-
-set(translation_targets BlueprintEditor)
-if(BUILD_TESTING)
     list(APPEND translation_targets tst_language_switch tst_theme_switch tst_ai_settings_dialog tst_generation_workflow tst_candidate_review_dialog tst_p2c_review_ui tst_editor_theme tst_validation_diagnostics_dialog tst_blueprint_persistence tst_workspace_browser tst_workspace_main_integration tst_blueprint_v2_gui)
 endif()
 
-qt_add_translations(
-    TARGETS ${translation_targets}
-    SOURCE_TARGETS BlueprintEditorCore
-    TS_FILES translations/BlueprintEditor_zh_CN.ts
-    RESOURCE_PREFIX "/i18n"
-)
+if(translation_targets)
+    qt_add_translations(
+        TARGETS ${translation_targets}
+        SOURCE_TARGETS BlueprintEditorCore
+        TS_FILES translations/BlueprintEditor_zh_CN.ts
+        RESOURCE_PREFIX "/i18n"
+    )
+endif()
