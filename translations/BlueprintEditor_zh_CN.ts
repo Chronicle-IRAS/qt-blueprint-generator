@@ -207,6 +207,10 @@ Read-only snapshot
     </context>
     <context>
         <name>CandidateReviewDialog</name>
+        <message><source>Review version limit reached. You can still accept or reject pending files.</source><translation>此轮审阅已达到版本上限。仍可接受或拒绝待处理的文件。</translation></message>
+        <message><source>Review version limit reached. Keep this workspace and use a new workspace to generate again.</source><translation>此轮审阅已达到版本上限。请保留原工作区，在新工作区重新生成。</translation></message>
+        <message><source>Review changed. Close this window and resume the latest review.</source><translation>审阅记录已更新。请关闭此窗口，重新打开最新的审阅。</translation></message>
+        <message><source>Copy your unsaved changes from the Draft Editor before closing this window.</source><translation>草稿尚未保存。关闭窗口前，请先从“草稿编辑器”复制需要保留的内容。</translation></message>
         <message><source>The blueprint or workspace changed. Acceptance is disabled.</source><translation>蓝图或工作目录已变更，不能再接受这些候选文件。</translation></message>
         <message><source>Cannot read candidate file: %1</source><translation>无法读取候选文件：%1</translation></message>
         <message><source>Enter a review comment before saving.</source><translation>保存前请输入审阅批注。</translation></message>
@@ -221,7 +225,6 @@ Read-only snapshot
         <message><source>Regenerated version %1 is ready for review.</source><translation>重新生成的版本 %1 已就绪，可供审阅。</translation></message>
         <message><source>Regeneration failed: %1</source><translation>重新生成失败：%1</translation></message>
         <message><source>Regeneration was cancelled. Retry regeneration or review the previous version.</source><translation>重新生成已取消。您可以重试重新生成，或查看上一版本。</translation></message>
-        <message><source>Cannot apply candidate: %1</source><translation>无法应用候选文件：%1</translation></message>
         <message><source>Cannot reload review session: %1</source><translation>无法重新加载审阅会话：%1</translation></message>
         <message><source>Cannot preview candidate: %1</source><translation>无法预览候选文件：%1</translation></message>
         <message><source>Cannot refresh preview: %1</source><translation>无法刷新预览：%1</translation></message>
@@ -309,6 +312,9 @@ Read-only snapshot
     </context>
     <context>
         <name>GenerationController</name>
+        <message><source>Regeneration for this review is already in progress. Wait for it to finish, then resume the latest review.</source><translation>这份审阅意见正在返工。请等待完成，再恢复最新审阅。</translation></message>
+        <message><source>Cannot lock the review for regeneration. Check the workspace and try again.</source><translation>无法锁定本次返工，请检查工作区后重试。</translation></message>
+        <message><source>Review version limit reached. Keep this workspace and use a new workspace to generate again.</source><translation>此轮审阅已达到版本上限。请保留原工作区，在新工作区重新生成。</translation></message>
         <message><source>Select a UI page, logic module, or decision node.</source><translation>请选择一个界面页面、逻辑模块或条件分支节点。</translation></message>
         <message><source>AI provider settings are invalid.</source><translation>AI 服务设置无效。</translation></message>
         <message><source>Select an existing absolute workspace directory.</source><translation>请选择已存在的工作目录，并使用绝对路径。</translation></message>
@@ -587,8 +593,13 @@ Read-only snapshot
 </source><translation>导出失败：%1
 </translation></message>
         <message><source>Export finished successfully.
-</source><translation>导出成功完成。
+</source><translation>导出成功。
 </translation></message>
+    </context>
+    <context>
+        <name>ProjectExporter</name>
+        <message><source>The workspace changed during export. Try again.</source><translation>导出期间工作区发生变化。请核对文件后重试。</translation></message>
+        <message><source>Export target must be empty. No files were changed. Choose another existing empty folder.</source><translation>所选文件夹不为空，原有文件未改动。请另选一个已存在的空文件夹。</translation></message>
     </context>
     <context>
         <name>QObject</name>
@@ -623,6 +634,15 @@ Read-only snapshot
         <message><source>Blueprint validation failed</source><translation>蓝图校验失败</translation></message>
         <message><source>Fix these blueprint problems before generating:</source><translation>生成代码前请先修正以下蓝图问题：</translation></message>
         <message><source>Close</source><translation>关闭</translation></message>
+    </context>
+    <context>
+        <name>WorkspaceFilePolicy</name>
+        <message><source>Check the path. File and folder names cannot end in a space or a period on Windows.</source><translation>请核对路径。Windows 下文件和文件夹名称不能以半角空格或句点结尾。</translation></message>
+    </context>
+    <context>
+        <name>WorkspaceIo</name>
+        <message><source>The workspace is busy. Try again.</source><translation>其他操作正在写入工作区，请稍后重试。</translation></message>
+        <message><source>Cannot lock the workspace manifest. Check write permissions.</source><translation>无法锁定工作区清单，请检查写入权限。</translation></message>
     </context>
     <context>
         <name>WorkspaceBrowserWidget</name>

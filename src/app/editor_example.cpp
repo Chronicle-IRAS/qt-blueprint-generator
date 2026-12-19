@@ -194,7 +194,8 @@ bool checkParentDirectory(const QString &parent, QString *error)
 {
     if (error)
         error->clear();
-    if (!WorkspaceIo::checkPath(parent, "blueprint.json", error))
+    if (!WorkspaceFilePolicy::validatePathSpelling(parent, error)
+        || !WorkspaceIo::checkPath(parent, "blueprint.json", error))
         return false;
     if (insideProject(QDir(parent)))
         return WorkspaceIo::fail(error, QCoreApplication::translate("EditorExample", "Choose a folder outside existing projects and workspaces."));
@@ -211,7 +212,7 @@ bool checkOutputParentDirectory(const QString &parentDirectory, QString *error,
     // Use directory identities as well as paths to catch aliases and junctions.
     QStringList paths, identities;
     for (const auto &output : configuredOutputs) {
-        const auto path = QDir::fromNativeSeparators(output.trimmed());
+        const auto path = QDir::fromNativeSeparators(output);
         if (!QDir::isAbsolutePath(path)) continue;
         paths.append(QDir::cleanPath(path));
         const auto id = WorkspaceFilePolicy::entryIdentity(paths.last());

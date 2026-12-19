@@ -14,9 +14,11 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMimeData>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
+#include <QStatusBar>
 #include <QTimer>
 #include <QToolBar>
 
@@ -325,6 +327,153 @@ private slots:
         QCOMPARE(window.findChild<QLineEdit *>("workspacePathEdit")->text(), QDir::currentPath());
         QVERIFY(QDir().mkdir("outputs"));
         QVERIFY(window.createOutputFolders(parent.filePath("outputs")));
+    }
+
+    void saveAsUsesExactSelectedDirectory()
+    {
+        QTemporaryDir parent, project;
+        QVERIFY(parent.isValid() && project.isValid());
+        const auto sibling = parent.filePath("copy");
+        const auto selected = sibling + QChar(0x3000);
+        QVERIFY(QDir().mkdir(sibling));
+        QVERIFY(QDir().mkdir(selected));
+        MainWindow window;
+        QVERIFY(EditorFixture::install(window, project.path()));
+        const auto source = window.v2AcceptedSourceText().toUtf8();
+        QSignalSpy saved(&window, &MainWindow::v2SaveAsFinished);
+        QVERIFY(window.saveProjectAs(selected));
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 30000);
+        QVERIFY(saved.first().first().toBool());
+        QVERIFY(QDir(sibling).isEmpty());
+        QCOMPARE(window.projectDirectory(), selected);
+        QCOMPARE(EditorFixture::read(QDir(selected).filePath("blueprint.json")), source);
+    }
+
+    void pathAliasesDoNotRedirectOutput()
+    {
+        QTemporaryDir target, project;
+        QVERIFY(target.isValid() && project.isValid());
+        MainWindow window;
+        QVERIFY(EditorFixture::install(window, project.path()));
+        QStringList suffixes{QString(QChar::Null) + QStringLiteral("ignored")};
+#ifdef Q_OS_WIN
+        suffixes << QStringLiteral(" ") << QStringLiteral(".");
+#endif
+        for (const auto &suffix : suffixes) {
+            const auto alias = target.path() + suffix;
+            QVERIFY(!window.saveProjectAs(alias));
+            QVERIFY(!window.createOutputFolders(alias));
+            QVERIFY(!EditorExample::create(alias));
+            QCOMPARE(window.projectDirectory(), project.path());
+            QVERIFY(QDir(target.path()).isEmpty());
+        }
+    }
+
+    void exportUsesExactSelectedDirectories_data()
+    {
+        QTest::addColumn<bool>("workspaceSuffix");
+        QTest::newRow("workspace") << true;
+        QTest::newRow("destination") << false;
+    }
+
+    void exportUsesExactSelectedDirectories()
+    {
+        QFETCH(bool, workspaceSuffix);
+        QTemporaryDir parent, project;
+        QVERIFY(parent.isValid() && project.isValid());
+        const auto workspace = parent.filePath("workspace");
+        const auto destination = parent.filePath("destination");
+        const auto sibling = workspaceSuffix ? workspace : destination;
+        const auto selected = sibling + QChar(0x3000);
+        QVERIFY(QDir().mkdir(workspace));
+        QVERIFY(QDir().mkdir(destination));
+        QVERIFY(QDir().mkdir(selected));
+        const auto from = workspaceSuffix ? selected : workspace;
+        const auto to = workspaceSuffix ? destination : selected;
+        const auto plan = EditorFixture::runtimePlan();
+        QVERIFY(plan);
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, from));
+        MainWindow window;
+        QVERIFY(EditorFixture::install(window, project.path()));
+        window.findChild<QLineEdit *>("workspacePathEdit")->setText(from);
+        window.findChild<QLineEdit *>("exportTargetEdit")->setText(to);
+        window.findChild<QAction *>("toolbarExportAction")->trigger();
+        QVERIFY(QDir(sibling).isEmpty());
+        QVERIFY(QFileInfo::exists(QDir(to).filePath("CMakeLists.txt")));
+        QCOMPARE(EditorFixture::read(QDir(to).filePath("generation-manifest.json")),
+                 EditorFixture::read(QDir(from).filePath("generation-manifest.json")));
+    }
+
+    void chineseExportExplainsOccupiedFolderAndRecovers()
+    {
+        QTemporaryDir parent, project;
+        QVERIFY(parent.isValid() && project.isValid());
+        const auto plan = EditorFixture::runtimePlan();
+        QVERIFY(plan);
+        MainWindow window;
+        QVERIFY(window.setLanguage("zh_CN"));
+        window.show();
+        QVERIFY(EditorFixture::install(window, project.path()));
+        QVERIFY(window.createOutputFolders(parent.path()));
+        auto *source = window.findChild<QLineEdit *>("workspacePathEdit");
+        auto *target = window.findChild<QLineEdit *>("exportTargetEdit");
+        auto *log = window.findChild<QPlainTextEdit *>("buildLog");
+        auto *action = window.findChild<QAction *>("toolbarExportAction");
+        auto *button = window.findChild<QPushButton *>("exportProjectButton");
+        QVERIFY(source && target && log && action && button);
+        const QDir workspace(source->text()), occupied(target->text());
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, workspace.path()));
+        QFile keep(occupied.filePath("keep.txt"));
+        QVERIFY(keep.open(QIODevice::WriteOnly));
+        QCOMPARE(keep.write("keep"), 4);
+        keep.close();
+        QVERIFY(!window.v2View()->operationStatus().isEmpty());
+
+        action->trigger();
+        QCOMPARE(occupied.entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList{"keep.txt"});
+        QCOMPARE(EditorFixture::read(keep.fileName()), QByteArray("keep"));
+        QCOMPARE(target->text(), occupied.path());
+        const auto failure = log->toPlainText().trimmed().section('\n', -1);
+        QVERIFY2(failure.contains(QStringLiteral("导出失败")) && failure.contains(QStringLiteral("另选"))
+                 && failure.contains(QStringLiteral("已存在的空文件夹"))
+                 && failure.contains(QStringLiteral("原有文件未改动")), qPrintable(failure));
+        QCOMPARE(window.statusBar()->currentMessage(), failure);
+        QVERIFY(window.v2View()->operationStatus().isEmpty());
+        QCoreApplication::processEvents();
+        const auto viewport = window.v2View()->graphicsView()->viewport()->size();
+
+        const auto retry = parent.filePath("retry");
+        QVERIFY(QDir().mkdir(retry));
+        target->setText(retry);
+        button->click();
+        QVERIFY(QFileInfo::exists(QDir(retry).filePath("CMakeLists.txt")));
+        QCOMPARE(EditorFixture::read(QDir(retry).filePath("generation-manifest.json")),
+                 EditorFixture::read(workspace.filePath("generation-manifest.json")));
+        QCOMPARE(EditorFixture::read(keep.fileName()), QByteArray("keep"));
+        const auto success = window.statusBar()->currentMessage();
+        QVERIFY2(success.contains(QStringLiteral("导出成功")) && !success.contains(QStringLiteral("失败")),
+                 qPrintable(success));
+        QVERIFY(log->toPlainText().contains(failure));
+        QVERIFY(log->toPlainText().trimmed().endsWith(success));
+        QVERIFY(window.v2View()->operationStatus().isEmpty());
+        QCoreApplication::processEvents();
+        QCOMPARE(window.v2View()->graphicsView()->viewport()->size(), viewport);
+    }
+
+    void outputParentProtectsExactConfiguredDirectory()
+    {
+        QTemporaryDir parent, project;
+        QVERIFY(parent.isValid() && project.isValid());
+        const auto sibling = parent.filePath("release");
+        const auto selected = sibling + QChar(0x3000);
+        QVERIFY(QDir().mkdir(sibling));
+        QVERIFY(QDir().mkdir(selected));
+        MainWindow window;
+        QVERIFY(EditorFixture::install(window, project.path()));
+        window.findChild<QLineEdit *>("exportTargetEdit")->setText(selected);
+        QVERIFY(!window.createOutputFolders(selected));
+        QVERIFY(QDir(selected).isEmpty());
+        QVERIFY(window.createOutputFolders(sibling));
     }
 
     void outputParentRespectsCustomPaths()

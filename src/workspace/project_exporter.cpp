@@ -5,7 +5,9 @@
 #include "blueprint/blueprint_validator.h"
 #include "generation/workspace_io.h"
 #include "workspace/external_code_importer.h"
+#include "workspace/workspace_file_policy.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -261,6 +263,9 @@ bool ProjectExporter::exportProject(const QString &workspacePath, const QString 
 {
     if (error)
         error->clear();
+    if (!WorkspaceFilePolicy::validatePathSpelling(workspacePath, error)
+        || !WorkspaceFilePolicy::validatePathSpelling(targetPath, error))
+        return false;
     const QString workspace = QDir::cleanPath(workspacePath);
     const QString target = QDir::cleanPath(targetPath);
     if (!inspectAbsolutePath(workspace, true, error) || !inspectAbsolutePath(target, true, error))
@@ -268,10 +273,11 @@ bool ProjectExporter::exportProject(const QString &workspacePath, const QString 
     if (overlap(workspace, target))
         return fail(error, QStringLiteral("Workspace and export target must not overlap"));
     if (!emptyDirectory(target))
-        return fail(error, QStringLiteral("Export target must be empty"));
+        return fail(error, QCoreApplication::translate("ProjectExporter",
+            "Export target must be empty. No files were changed. Choose another existing empty folder."));
 
     QJsonObject manifest;
-    if (!WorkspaceIo::loadManifest(workspace, manifest, error))
+    if (!WorkspaceIo::loadManifestSnapshot(workspace, manifest, error))
         return false;
     std::optional<QByteArray> blueprintBytes;
     if (!WorkspaceIo::read(workspace, QStringLiteral("generated-project/src/contracts/source-blueprint.json"),
@@ -319,6 +325,14 @@ bool ProjectExporter::exportProject(const QString &workspacePath, const QString 
                       QStringLiteral("src/external/") + nodeId, plan, error))
             return false;
     }
+
+    // Catch writers that finished while scanning. Staging then verifies every
+    // file against the plan, including any intentional local edits.
+    QJsonObject current;
+    if (!WorkspaceIo::loadManifestSnapshot(workspace, current, error))
+        return false;
+    if (current != manifest)
+        return fail(error, QCoreApplication::translate("ProjectExporter", "The workspace changed during export. Try again."));
 
     const QFileInfo targetInfo(target);
     QDir parent(targetInfo.absolutePath());

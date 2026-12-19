@@ -1,5 +1,6 @@
 #include "app/blueprint_v2_project_dialog.h"
 #include "app/blueprint_v2_reader.h"
+#include "workspace/workspace_file_policy.h"
 
 #include <QAbstractItemView>
 #include <QComboBox>
@@ -36,6 +37,7 @@ QString suggestProjectId(const QString &name, const QString &suffix) {
 // Give immediate feedback for common mistakes. The store still checks the
 // full path, its ancestors and the destination again when creating the file.
 bool isEmptyProjectDirectory(const QString &path) {
+    if (!WorkspaceFilePolicy::validatePathSpelling(path)) return false;
     const QString local = QDir::fromNativeSeparators(path);
     if (!QDir::isAbsolutePath(local) || local.startsWith(QStringLiteral("//")) ||
         local.startsWith(QLatin1Char(':'))) return false;
@@ -251,6 +253,7 @@ bool BlueprintV2ProjectDialog::readBundle(QString *error) {
         m_registry = emptyRegistry();
         return true;
     }
+    if (!WorkspaceFilePolicy::validatePathSpelling(path, error)) return false;
     QString text;
     if (!readUtf8(path, 16 * 1024 * 1024, text)) {
         if (error) {

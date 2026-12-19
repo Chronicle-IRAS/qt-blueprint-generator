@@ -131,7 +131,7 @@ private:
     void updateV2BlueprintWatcher();
     void clearV2BlueprintWatcher();
     void onV2BlueprintDiskChanged();
-    enum class V2LayoutNotice { None, OpenFailed, Saved, SaveFailed };
+    enum class V2LayoutNotice { None, OpenFailed, SaveFailed };
     enum class V2CompileState { None, UnsavedDraft, Uncertain, Compiling, Compiled, Failed };
     enum class V2PreviewSource { None, EditDialog, Topology };
     struct PendingV2Preview {

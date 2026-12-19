@@ -1,6 +1,7 @@
 #include "app/blueprint_welcome_panel.h"
 
 #include "ui/theme.h"
+#include "workspace/workspace_file_policy.h"
 
 #include <QAction>
 #include <QApplication>
@@ -32,7 +33,7 @@ QString projectFromDrop(const QMimeData *data)
 
 QString BlueprintWelcomePanel::projectDirectoryForPath(const QString &path)
 {
-    if (path.trimmed().isEmpty()) return {};
+    if (path.trimmed().isEmpty() || !WorkspaceFilePolicy::validatePathSpelling(path)) return {};
     const QFileInfo item(path);
     if (item.isDir())
         return QFileInfo(QDir(path).filePath("blueprint.json")).isFile() ? item.absoluteFilePath() : QString();

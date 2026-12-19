@@ -192,6 +192,7 @@ bool pathsOverlap(const QString &first, const QString &second)
 
 bool isSafeAbsoluteDirectory(const QString &path, bool mustExist, const QString &roleLabel, QString *error)
 {
+    if (!WorkspaceFilePolicy::validatePathSpelling(path, error)) return false;
     if (path.isEmpty() || !QDir::isAbsolutePath(path)) {
         if (error) *error = MainWindow::tr("%1 must be an absolute directory path.").arg(roleLabel);
         return false;
@@ -481,10 +482,6 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
         if (!m_v2Mode || (m_suppressV2LayoutDirty && !appliedPendingPlacement)) return;
         m_v2LayoutDirty = true;
         ++m_v2InteractionEpoch;
-        if (m_v2LayoutNotice == V2LayoutNotice::Saved) {
-            m_v2LayoutNotice = V2LayoutNotice::None;
-            m_v2LayoutErrorDetail.clear();
-        }
         updateV2LayoutUi();
         updateProjectTitle();
     });
@@ -672,7 +669,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
             const auto epoch = m_projectEpoch;
             const auto folder = QFileDialog::getExistingDirectory(
                 this, edit == m_exportTargetEdit ? tr("Empty export directory") : tr("Build directory"),
-                edit->text().trimmed());
+                edit->text());
             if (epoch == m_projectEpoch && !folder.isEmpty()) edit->setText(folder);
         });
         return row;
@@ -767,7 +764,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_workspaceDockAction->setCheckable(true);
     connect(m_workspaceDockAction, &QAction::triggered, this, [this](bool visible) {
         if (visible) {
-            if (!m_workspaceBrowser->setWorkspacePath(m_workspacePathEdit->text().trimmed())) {
+            if (!m_workspaceBrowser->setWorkspacePath(m_workspacePathEdit->text())) {
                 m_workspaceDockAction->setChecked(false);
                 return;
             }
@@ -1199,7 +1196,7 @@ bool MainWindow::isOfflineContext(const QString &workspace) const
 }
 
 bool MainWindow::isV2GenerationAvailable() const {
-    return canUseV2BuildExport() && !isOfflineContext(m_workspacePathEdit->text().trimmed());
+    return canUseV2BuildExport() && !isOfflineContext(m_workspacePathEdit->text());
 }
 bool MainWindow::canUseV2BuildExport() const {
     return m_v2Mode
@@ -1799,7 +1796,9 @@ bool MainWindow::saveV2LayoutInternal(bool bumpInteractionEpoch)
         return false;
     }
     m_v2LayoutDirty = false;
-    m_v2LayoutNotice = V2LayoutNotice::Saved;
+    // Success is shown in the status bar. Inserting a notice above the canvas
+    // here would shrink the viewport immediately after saving its fit.
+    m_v2LayoutNotice = V2LayoutNotice::None;
     m_v2LayoutErrorDetail.clear();
     updateV2LayoutUi();
     updateProjectTitle();
@@ -1826,9 +1825,6 @@ void MainWindow::updateV2LayoutUi()
         case V2LayoutNotice::OpenFailed:
             notice = tr("Layout could not be loaded; layout saving is disabled until explicit reopen: %1")
                          .arg(m_v2LayoutErrorDetail);
-            break;
-        case V2LayoutNotice::Saved:
-            notice = tr("Blueprint layout saved.");
             break;
         case V2LayoutNotice::SaveFailed:
             notice = tr("Blueprint layout save failed: %1").arg(m_v2LayoutErrorDetail);
@@ -1950,6 +1946,11 @@ void MainWindow::createV2Project(const QString &directory,
     };
     if (m_runtime->isRunning()) { failed(tr("Close the running application or click Stop first.")); return; }
     if (m_buildService->isRunning()) { failed(tr("Finish the active build before creating Blueprint.")); return; }
+    QString pathError;
+    if (!WorkspaceFilePolicy::validatePathSpelling(directory, &pathError)) {
+        failed(pathError);
+        return;
+    }
     if (directory.trimmed().isEmpty() || projectId.trimmed().isEmpty()
         || projectName.trimmed().isEmpty() || targetId.trimmed().isEmpty()
         || !registry.contains(QStringLiteral("descriptors"))
@@ -2036,7 +2037,7 @@ void MainWindow::showExampleReviewProgress()
     clearExampleReviewProgress();
     if (!m_offlineProject || m_exampleWorkspace.isEmpty() || !canUseV2BuildExport()
         || !m_v2LastGenerationError.isEmpty() || !m_v2EditorError.isEmpty()
-        || QDir(m_workspacePathEdit->text().trimmed()) != QDir(m_exampleWorkspace))
+        || QDir(m_workspacePathEdit->text()) != QDir(m_exampleWorkspace))
         return;
     const auto &compiled = *m_v2CompileContext;
     if (compiled.sourceSha256 != EditorExample::sourceDigest()
@@ -2049,8 +2050,8 @@ void MainWindow::showExampleReviewProgress()
     if (!status.isEmpty() && status != warning) return;
     if (!warning.isEmpty()) {
         // A missing original folder may have been replaced in Output settings.
-        const auto build = m_buildDirectoryEdit->text().trimmed();
-        const auto output = m_exportTargetEdit->text().trimmed();
+        const auto build = m_buildDirectoryEdit->text();
+        const auto output = m_exportTargetEdit->text();
         if ((example->build.isEmpty() && !validateV2OutputPath(
                 build, false, compiled.directory, compiled.canonicalDirectory, {}, nullptr))
             || (example->exportDirectory.isEmpty()
@@ -2152,6 +2153,12 @@ void MainWindow::openV2Project(const QString &directory, const QString &bundlePa
     const auto failed = [this](const QString &error) { statusBar()->showMessage(tr("Cannot open project: %1").arg(error)); emit v2LoadFinished(false); };
     if (m_runtime->isRunning()) { failed(tr("Close the running application or click Stop first.")); return; }
     if (m_buildService->isRunning()) { failed(tr("Finish the active build before opening Blueprint.")); return; }
+    QString pathError;
+    if (!WorkspaceFilePolicy::validatePathSpelling(directory, &pathError)
+        || !WorkspaceFilePolicy::validatePathSpelling(bundlePath, &pathError)) {
+        failed(pathError);
+        return;
+    }
     const auto readUtf8 = [](const QString &path, qsizetype limit, QString &text) {
         QFile file(path); if (!file.open(QIODevice::ReadOnly) || file.size() > limit) return false;
         const auto bytes = file.read(limit + 1); QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
@@ -2222,6 +2229,13 @@ void MainWindow::chooseOpenV2Project(const QString &suggestedDirectory) {
     QString selectedDirectory;
     QString selectedBundle;
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        QString pathError;
+        if (!WorkspaceFilePolicy::validatePathSpelling(directory->text(), &pathError)
+            || (!builtIn->isChecked() && !WorkspaceFilePolicy::validatePathSpelling(bundle->text(), &pathError))) {
+            issue->setText(pathError);
+            issue->show();
+            return;
+        }
         selectedDirectory = BlueprintWelcomePanel::projectDirectoryForPath(directory->text());
         if (selectedDirectory.isEmpty()) {
             issue->setText(tr("Choose a folder containing blueprint.json or select the file itself."));
@@ -2294,12 +2308,17 @@ bool MainWindow::saveProjectAs(const QString &directory)
         || m_buildService->isRunning() || m_runtime->isRunning()) {
         return false;
     }
-    const QString trimmed = directory.trimmed();
     const QString acceptedSource = v2AcceptedSourceText();
-    if (trimmed.isEmpty() || acceptedSource.isEmpty())
+    if (directory.trimmed().isEmpty() || acceptedSource.isEmpty())
         return false;
+    QString pathError;
+    if (!WorkspaceFilePolicy::validatePathSpelling(directory, &pathError)) {
+        statusBar()->showMessage(pathError);
+        m_v2View->setOperationStatus(pathError);
+        return false;
+    }
     ++m_v2InteractionEpoch;
-    m_pendingV2SaveAsDirectory = normalizedProjectDirectory(trimmed);
+    m_pendingV2SaveAsDirectory = normalizedProjectDirectory(directory);
     m_pendingV2SaveAsSourceText = acceptedSource;
     m_pendingV2SaveAsExpectedSha256 = WorkspaceIo::sha256(acceptedSource.toUtf8());
     m_pendingV2SaveAsLayout = m_v2View->exportLayout();
@@ -2707,7 +2726,7 @@ bool MainWindow::verifyV2SessionContext(const V2GenerationSession &session, QStr
         && !m_v2Uncertain
         && m_v2Operation.isEmpty()
         && !m_v2Dialog
-        && normalizedProjectDirectory(m_workspacePathEdit->text().trimmed()) == session.workspace;
+        && normalizedProjectDirectory(m_workspacePathEdit->text()) == session.workspace;
     if (!stateMatches) {
         reason = tr("The Blueprint context changed. Acceptance is disabled.");
     } else if (!verifyV2DiskBlueprintUnchanged(session.directory, session.sourceText, session.sourceSha256, &reason)) {
@@ -2750,7 +2769,7 @@ void MainWindow::showGenerationPlan()
 {
     if (!m_planAction->isEnabled() || !isV2GenerationAvailable()) return;
     const auto compiled = *m_v2CompileContext;
-    const auto workspace = m_workspacePathEdit->text().trimmed();
+    const auto workspace = m_workspacePathEdit->text();
     QString error;
     const auto workspaceReady = [&] {
         if (!validateV2OutputPath(workspace, true, compiled.directory, compiled.canonicalDirectory,
@@ -2775,7 +2794,7 @@ void MainWindow::showGenerationPlan()
         question.setDefaultButton(QMessageBox::Cancel);
         if (question.exec() != QMessageBox::Yes || !m_planAction->isEnabled() || !isV2GenerationAvailable()
             || compiled.projectEpoch != m_projectEpoch || compiled.documentEpoch != m_v2DocumentEpoch
-            || compiled.semanticEpoch != m_v2SemanticEpoch || workspace != m_workspacePathEdit->text().trimmed())
+            || compiled.semanticEpoch != m_v2SemanticEpoch || workspace != m_workspacePathEdit->text())
             return;
         invalidateBuild();
         if (!verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText, compiled.sourceSha256, &error)
@@ -2793,7 +2812,7 @@ void MainWindow::showGenerationPlan()
     GenerationPlanDialog dialog(compiled.document, workspace, identity, provider, this);
     if (dialog.exec() != QDialog::Accepted || !isV2GenerationAvailable()
         || compiled.projectEpoch != m_projectEpoch || compiled.documentEpoch != m_v2DocumentEpoch
-        || compiled.semanticEpoch != m_v2SemanticEpoch || workspace != m_workspacePathEdit->text().trimmed()
+        || compiled.semanticEpoch != m_v2SemanticEpoch || workspace != m_workspacePathEdit->text()
         || !m_planAction->isEnabled()) return;
     if (!dialog.resumeNode().isEmpty()) {
         resumeReview(dialog.resumeNode(), /*example=*/false, provider);
@@ -2813,7 +2832,7 @@ void MainWindow::advanceGenerationPlan()
     const auto &plan = *m_plan;
     if (plan.remaining.isEmpty() || !isV2GenerationAvailable() || m_v2Dialog || m_reviewDialog
         || m_projectEpoch != plan.projectEpoch || m_v2DocumentEpoch != plan.documentEpoch
-        || m_v2SemanticEpoch != plan.semanticEpoch || plan.workspace != m_workspacePathEdit->text().trimmed()
+        || m_v2SemanticEpoch != plan.semanticEpoch || plan.workspace != m_workspacePathEdit->text()
         || !sameProvider(settings, plan.provider)
         || m_buildService->isRunning() || m_runtime->isRunning()) {
         m_plan.reset();
@@ -2857,7 +2876,7 @@ void MainWindow::startGeneration()
 
 void MainWindow::generateNode(const QString &nodeId)
 {
-    if (!m_v2Mode || isOfflineContext(m_workspacePathEdit->text().trimmed()))
+    if (!m_v2Mode || isOfflineContext(m_workspacePathEdit->text()))
         return;
     if (!m_v2Operation.isEmpty() || m_v2Dialog || m_reviewDialog
         || m_generationController->state() == GenerationController::State::Generating)
@@ -2896,7 +2915,7 @@ void MainWindow::generateNode(const QString &nodeId)
     }
     if (nodeId.isEmpty())
         return;
-    const QString workspace = m_workspacePathEdit->text().trimmed();
+    const QString workspace = m_workspacePathEdit->text();
     QString pathError;
     const bool validPath = validateV2OutputPath(workspace, /*mustExist=*/true, compiled.directory,
                                                 compiled.canonicalDirectory, tr("Generated workspace"), &pathError);
@@ -3164,11 +3183,11 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
     }
     const QString nodeId = requestedNode.isEmpty() ? selectedV2NodeId() : requestedNode;
     if (nodeId.isEmpty() || (example &&
-        (m_exampleWorkspace.isEmpty() || QDir(m_workspacePathEdit->text().trimmed()) != QDir(m_exampleWorkspace)
+        (m_exampleWorkspace.isEmpty() || QDir(m_workspacePathEdit->text()) != QDir(m_exampleWorkspace)
          || compiled.sourceSha256 != EditorExample::sourceDigest()))) {
         return;
     }
-    const QString workspace = m_workspacePathEdit->text().trimmed();
+    const QString workspace = m_workspacePathEdit->text();
     QString pathError;
     if (!validateV2OutputPath(workspace, /*mustExist=*/true, compiled.directory,
                               compiled.canonicalDirectory, tr("Generated workspace"), &pathError)) {
@@ -3231,7 +3250,7 @@ void MainWindow::invalidateGenerationContext()
     m_plan.reset();
     if (m_v2Mode) {
         m_v2LastGenerationError.clear();
-        const QString currentWorkspace = normalizedProjectDirectory(m_workspacePathEdit->text().trimmed());
+        const QString currentWorkspace = normalizedProjectDirectory(m_workspacePathEdit->text());
         const bool activeMatches = !m_v2ActiveGeneration || m_v2ActiveGeneration->workspace == currentWorkspace;
         const bool reviewMatches = !m_v2ReviewContext || m_v2ReviewContext->workspace == currentWorkspace;
         if (!activeMatches || !reviewMatches) {
@@ -3246,7 +3265,7 @@ void MainWindow::updateGenerationUi()
 {
     if (!m_generationController)
         return;
-    const auto workspace = m_workspacePathEdit->text().trimmed();
+    const auto workspace = m_workspacePathEdit->text();
     // Selection changes refresh the UI frequently. Only cache the display
     // decision. Both AI entry points recheck the actual workspace on disk.
     if (m_v2Mode && !m_offlineProject && m_checkedWorkspace != workspace) {
@@ -3370,7 +3389,7 @@ void MainWindow::showValidationDiagnostics()
 
 void MainWindow::applyWorkspacePathEdit()
 {
-    const QString path = m_workspacePathEdit->text().trimmed();
+    const QString path = m_workspacePathEdit->text();
     if (!m_workspaceBrowser->setWorkspacePath(path)) {
         const QSignalBlocker blocked(m_workspacePathEdit);
         m_workspacePathEdit->setText(m_workspaceBrowser->workspacePath());
@@ -3386,7 +3405,7 @@ void MainWindow::browseWorkspace()
     m_workspaceOperationPreflightActive = true;
     const QString activePath = m_workspaceBrowser->workspacePath();
     const QString initialDirectory = activePath.isEmpty()
-        ? inputBeforeDialog.trimmed() : activePath;
+        ? inputBeforeDialog : activePath;
     const QPointer<MainWindow> guard(this);
     const QString selected = QFileDialog::getExistingDirectory(
         this, tr("Select workspace directory"), initialDirectory);
@@ -3434,7 +3453,7 @@ bool MainWindow::prepareWorkspaceOperation()
         m_workspaceOperationMousePressPending = false;
         m_deferredWorkspaceEdit = false;
     });
-    const QString target = m_workspacePathEdit->text().trimmed();
+    const QString target = m_workspacePathEdit->text();
     if (inV2) {
         QString pathError;
         if (!validateV2OutputPath(target, /*mustExist=*/true, m_v2CompileContext->directory,
@@ -3473,8 +3492,8 @@ void MainWindow::startBuild()
     const quint64 v2Semantic = m_v2SemanticEpoch;
     if (!prepareWorkspaceOperation()) return;
     BuildRequest request;
-    const QString workspace = m_workspacePathEdit->text().trimmed();
-    request.buildDirectory = m_buildDirectoryEdit->text().trimmed();
+    const QString workspace = m_workspacePathEdit->text();
+    request.buildDirectory = m_buildDirectoryEdit->text();
     if (workspace.isEmpty() || request.buildDirectory.isEmpty()) {
         appendBuildLog(tr("Build request rejected: workspace and build paths must not be empty.\n"));
         return;
@@ -3510,7 +3529,7 @@ void MainWindow::startBuild()
     }
     request.sourceDirectory = QDir(workspace)
                                   .filePath(QStringLiteral("generated-project"));
-    request.cmakeExecutable = m_cmakeExecutableEdit->text().trimmed();
+    request.cmakeExecutable = m_cmakeExecutableEdit->text();
     request.configureArguments = QProcess::splitCommand(m_configureArgumentsEdit->text());
     request.buildArguments = m_buildArguments;
     QString error;
@@ -3557,7 +3576,7 @@ void MainWindow::runApplication()
         || !canUseV2BuildExport() || executable != m_runtime->executablePath()) return;
     const auto &compiled = *m_v2CompileContext;
     QString error;
-    const auto workspace = m_workspacePathEdit->text().trimmed();
+    const auto workspace = m_workspacePathEdit->text();
     m_buildDock->show();
     if (!verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText, compiled.sourceSha256, &error)
         || !verifyV2GeneratedWorkspace(workspace, compiled.document, &error)
@@ -3619,8 +3638,8 @@ void MainWindow::exportProject()
     const quint64 v2DocEpoch = m_v2DocumentEpoch;
     const quint64 v2Semantic = m_v2SemanticEpoch;
     if (!prepareWorkspaceOperation()) return;
-    const QString workspace = m_workspacePathEdit->text().trimmed();
-    const QString exportTarget = m_exportTargetEdit->text().trimmed();
+    const QString workspace = m_workspacePathEdit->text();
+    const QString exportTarget = m_exportTargetEdit->text();
     if (inV2) {
         if (!m_v2Mode || m_projectEpoch != epoch || m_v2DocumentEpoch != v2DocEpoch
             || m_v2SemanticEpoch != v2Semantic || !canUseV2BuildExport())
@@ -3653,12 +3672,11 @@ void MainWindow::exportProject()
     if (m_v2Mode != inV2 || m_projectEpoch != epoch
         || (inV2 && (m_v2DocumentEpoch != v2DocEpoch || m_v2SemanticEpoch != v2Semantic || !canUseV2BuildExport())))
         return;
-    if (ProjectExporter::exportProject(workspace, exportTarget, &error)) {
-        if (inV2) m_v2View->setOperationStatus({});
-        appendBuildLog(tr("Export finished successfully.\n"));
-        return;
-    }
-    appendBuildLog(tr("Export failed: %1\n").arg(error));
+    const bool exported = ProjectExporter::exportProject(workspace, exportTarget, &error);
+    const auto message = exported ? tr("Export finished successfully.\n") : tr("Export failed: %1\n").arg(error);
+    if (inV2) m_v2View->setOperationStatus({});
+    appendBuildLog(message);
+    statusBar()->showMessage(message.trimmed());
 }
 
 void MainWindow::resetWindowLayout()
