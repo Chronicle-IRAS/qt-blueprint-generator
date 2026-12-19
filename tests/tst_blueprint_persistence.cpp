@@ -27,6 +27,7 @@ void checkOfflineGeneration(MainWindow &window, const int &requests)
     QVERIFY(EditorFixture::selectNode(window, 1));
     auto *generate = window.findChild<QAction *>("generateSelectedNodeAction");
     QVERIFY(generate && !generate->isEnabled());
+    QVERIFY(!window.findChild<QAction *>("generationPlanAction")->isEnabled());
     QVERIFY(!window.isV2GenerationAvailable());
     // Simulate a stale enabled action so the handler must check independently.
     generate->setEnabled(true);
@@ -108,6 +109,52 @@ private slots:
         QCOMPARE(args->text(), "-DCMAKE_BUILD_TYPE=Debug");
     }
 
+    void createDistinctOutputsAndCheckWithoutEditing()
+    {
+        QTemporaryDir parent, project;
+        MainWindow window;
+        window.show();
+        auto *check = window.findChild<QAction *>("saveAndCheckAction");
+        QVERIFY(check && !check->isEnabled());
+        QVERIFY(EditorFixture::install(window, project.path()));
+        QVERIFY(check->isEnabled());
+        QCOMPARE(check->shortcut(), QKeySequence(Qt::Key_F5));
+        const auto source = EditorFixture::read(project.filePath("blueprint.json"));
+        QVERIFY(!window.createOutputFolders(project.path()));
+        QCOMPARE(QDir(project.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot),
+                 QStringList{"blueprint.json"});
+        QVERIFY(window.createOutputFolders(parent.path()));
+        const auto field = [&](const char *name) { return window.findChild<QLineEdit *>(name)->text(); };
+        QDir root(QFileInfo(field("workspacePathEdit")).absolutePath());
+        QCOMPARE(QFileInfo(root.path()).absolutePath(), parent.path());
+        QCOMPARE(field("workspacePathEdit"), root.filePath("workspace"));
+        QCOMPARE(field("buildDirectoryEdit"), root.filePath("build"));
+        QCOMPARE(field("exportTargetEdit"), root.filePath("export"));
+        for (const auto &name : {"workspace", "build", "export"}) {
+            QVERIFY(QDir(root.filePath(name)).exists());
+            QVERIFY(QDir(root.filePath(name)).isEmpty());
+        }
+        QVERIFY(window.createOutputFolders(parent.path()));
+        QVERIFY(root.filePath("workspace") != field("workspacePathEdit"));
+        QVERIFY(root.exists("workspace"));
+        QSignalSpy compiled(&window, &MainWindow::v2CompileFinished);
+        check->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+        QVERIFY(compiled.first().first().toBool());
+        QCOMPARE(EditorFixture::read(project.filePath("blueprint.json")), source);
+        QVERIFY(!window.findChild<QAction *>("runGeneratedAction")->isEnabled());
+        auto *status = window.findChild<QLabel *>("v2OperationStatus");
+        QVERIFY(status && status->text().contains("Check passed"));
+        QFile changed(project.filePath("blueprint.json"));
+        QVERIFY(changed.open(QIODevice::Append));
+        QCOMPARE(changed.write("\n"), 1);
+        changed.close();
+        check->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 2, 30000);
+        QVERIFY(!compiled.last().first().toBool());
+        QVERIFY(status->text().contains("Check failed"));
+    }
+
     void offlineExampleRequiresExplicitReview()
     {
         QTemporaryDir parent;
@@ -127,6 +174,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
         QVERIFY2(compiled.first().first().toBool(), qPrintable(w.v2CompileError()));
         QVERIFY(!w.findChild<QWidget *>("welcomePanel")->isVisible());
+        QVERIFY(!w.findChild<QAction *>("prepareOutputAction")->isEnabled());
         const QDir root(QFileInfo(w.projectDirectory()).absolutePath());
         QCOMPARE(QFileInfo(root.path()).absolutePath(), parent.path());
         QCOMPARE(EditorFixture::read(root.filePath("project/blueprint.json")),
@@ -232,6 +280,7 @@ private slots:
             // Identical Blueprint bytes in an ordinary project are eligible for AI.
             QVERIFY(EditorFixture::install(second, ordinaryProject.path()));
             path->setText(workspace);
+            QVERIFY(second.findChild<QAction *>("prepareOutputAction")->isEnabled());
             checkOfflineGeneration(second, requests);
             path->setText(ordinaryWorkspace.path());
             QVERIFY(EditorFixture::selectNode(second, 1));

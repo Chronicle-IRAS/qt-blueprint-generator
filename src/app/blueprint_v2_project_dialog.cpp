@@ -18,6 +18,7 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QResource>
 #include <QStringDecoder>
 #include <QTimer>
 #include <QUuid>
@@ -81,6 +82,15 @@ QString failureDetail(const QJsonObject &reply, const QString &error) {
 }
 }
 
+QString BlueprintV2ProjectDialog::builtInBundlePath() {
+    static const bool initialized = [] {
+        Q_INIT_RESOURCE(qt_editor_catalog);
+        return true;
+    }();
+    Q_UNUSED(initialized)
+    return QStringLiteral(":/qt-editor-catalog/trust.json");
+}
+
 BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     : QDialog(parent), m_reader(new BlueprintV2Reader(this)), m_registry(emptyRegistry()) {
     setObjectName(QStringLiteral("v2ProjectDialog"));
@@ -108,9 +118,16 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     directoryLayout->addWidget(m_directory);
     directoryLayout->addWidget(directoryBrowse);
     form->addRow(tr("Project directory"), directoryRow);
-    m_directoryHint = new QLabel(tr("Choose an existing empty project directory using an absolute path."), this);
+    m_directoryHint = new QLabel(tr("Use Browse to select or create an empty folder, or enter its full path."), this);
     m_directoryHint->setWordWrap(true);
     form->addRow(m_directoryHint);
+
+    m_librarySource = new QComboBox(this);
+    m_librarySource->setObjectName(QStringLiteral("v2ProjectLibrarySource"));
+    m_librarySource->addItem(tr("Built-in Qt Widgets (bundled with the editor)"), QStringLiteral("builtin"));
+    m_librarySource->addItem(tr("External JSON file"), QStringLiteral("external"));
+    m_librarySource->addItem(tr("No plugins"), QStringLiteral("none"));
+    form->addRow(tr("Node library"), m_librarySource);
 
     auto *bundleRow = new QWidget(this);
     auto *bundleLayout = new QHBoxLayout(bundleRow);
@@ -124,7 +141,7 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     bundleLayout->addWidget(bundleBrowse);
     form->addRow(tr("Trusted declaration bundle"), bundleRow);
 
-    auto *note = new QLabel(tr("For the Qt example, select examples/blueprint-v2-editor/trust.json. No plugins are installed or executed."), this);
+    auto *note = new QLabel(tr("No plugins are installed or executed. Choose the same library when reopening the project."), this);
     note->setWordWrap(true);
     form->addRow(note);
 
@@ -178,13 +195,19 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     });
     connect(m_projectId, &QLineEdit::textChanged, this, &BlueprintV2ProjectDialog::updateAcceptState);
     connect(m_targets, qOverload<int>(&QComboBox::currentIndexChanged), this, &BlueprintV2ProjectDialog::updateAcceptState);
+    const auto updateLibrary = [this, form, bundleRow] {
+        const bool external = m_librarySource->currentData().toString() == QStringLiteral("external");
+        form->labelForField(bundleRow)->setVisible(external);
+        bundleRow->setVisible(external);
+        scheduleCatalog();
+    };
+    connect(m_librarySource, &QComboBox::currentIndexChanged, this, updateLibrary);
     connect(m_bundle, &QLineEdit::textChanged, this, &BlueprintV2ProjectDialog::scheduleCatalog);
     connect(buttons, &QDialogButtonBox::accepted, this, [this] { accept(); });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     resize(680, 440);
-    updateAcceptState();
-    scheduleCatalog();
+    updateLibrary();
 }
 
 QString BlueprintV2ProjectDialog::directory() const { return m_directory->text(); }
@@ -220,7 +243,10 @@ void BlueprintV2ProjectDialog::scheduleCatalog() {
 }
 
 bool BlueprintV2ProjectDialog::readBundle(QString *error) {
-    const QString path = m_bundle->text().trimmed();
+    const auto source = m_librarySource->currentData().toString();
+    QString path;
+    if (source == QStringLiteral("builtin")) path = builtInBundlePath();
+    else if (source == QStringLiteral("external")) path = m_bundle->text().trimmed();
     if (path.isEmpty()) {
         m_registry = emptyRegistry();
         return true;
@@ -318,7 +344,7 @@ void BlueprintV2ProjectDialog::handleReaderFinished(const QJsonObject &reply, co
         item->setData(Qt::UserRole + 3, supported);
     }
     if (targets.isEmpty()) {
-        m_status->setText(tr("No trusted targets are available. Select an independent trusted declaration bundle."));
+        m_status->setText(tr("No trusted targets are available. Select the built-in Qt library or a trusted external JSON file."));
     } else {
         m_status->setText(tr("%1 target(s), %2 node type(s) available.").arg(targets.size()).arg(nodes.size()));
     }

@@ -1,4 +1,5 @@
 #include "app/main_window.h"
+#include "workspace/runtime_launcher.h"
 #include "app/blueprint_v2_reader.h"
 #include "app/blueprint_v2_edit_dialog.h"
 #include "app/blueprint_v2_layout.h"
@@ -160,9 +161,11 @@ void v2SelectSourceIndex(MainWindow &w, int sourceIndex) {
 class V2CandidateClient : public IAiClient {
 public:
     using IAiClient::IAiClient;
+    QStringList *requestedNodes = nullptr;
     void generate(const AiRequest &request) override {
         const bool compute = request.prompt.contains(QStringLiteral("Module_b04a12f6483ea24a"));
         const QString nodeId = compute ? QStringLiteral("compute") : QStringLiteral("result");
+        if (requestedNodes) requestedNodes->append(nodeId);
         const QString file = compute ? QStringLiteral("compute.cpp") : QStringLiteral("result.cpp");
         const QString content = QString::fromUtf8(read(v2GenerationFixture(QStringLiteral("candidates/") + file)));
         const QJsonObject response{
@@ -205,7 +208,40 @@ bool prepareGeneration(MainWindow &w, QTemporaryDir &project, const QString &wor
     return w.findChild<QAction *>("generateSelectedNodeAction")->isEnabled();
 }
 
-bool v2AcceptAllCandidates(MainWindow &w) {
+struct PlanControls {
+    QListWidget *nodes;
+    QLabel *count;
+    QPushButton *start;
+    QPushButton *resume;
+};
+
+bool v2UseGenerationPlan(MainWindow &w, const std::function<void(const PlanControls &)> &interact)
+{
+    auto *action = w.findChild<QAction *>("generationPlanAction");
+    if (!action || !action->isEnabled()) return false;
+    bool handled = false;
+    QObject lifetime;
+    QTimer::singleShot(0, &lifetime, [&] {
+        QPointer<QDialog> dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) dialog = w.findChild<QDialog *>("generationPlanDialog");
+        if (!dialog) return;
+        const PlanControls ui{dialog->findChild<QListWidget *>("generationPlanNodes"),
+                              dialog->findChild<QLabel *>("generationPlanCount"),
+                              dialog->findChild<QPushButton *>("startGenerationPlan"),
+                              dialog->findChild<QPushButton *>("resumePlannedReview")};
+        if (dialog->objectName() == "generationPlanDialog" && dialog->isModal()
+            && ui.nodes && ui.nodes->count() == 2 && ui.count && ui.start && ui.resume) {
+            handled = true;
+            interact(ui);
+        }
+        // Cancel the preview on a failed assertion or when no action was chosen.
+        if (dialog && dialog->isVisible()) dialog->reject();
+    });
+    action->trigger();
+    return handled && !QTest::currentTestFailed();
+}
+
+bool v2AcceptAllCandidates(MainWindow &w, bool closeReview = true) {
     auto *dialog = w.findChild<CandidateReviewDialog *>();
     if (!dialog) return false;
     auto *list = dialog->findChild<QListWidget *>(QStringLiteral("candidateFiles"));
@@ -216,7 +252,7 @@ bool v2AcceptAllCandidates(MainWindow &w) {
         if (!accept->isEnabled()) return false;
         accept->click();
     }
-    dialog->reject();
+    if (closeReview) dialog->reject();
     return true;
 }
 bool v2BuildAndExport(MainWindow &w, QTemporaryDir &root, QString *error) {
@@ -1637,6 +1673,238 @@ private slots:
    QCOMPARE(read(layoutPath), externalBytes);
    QCOMPARE(read(blueprintFile), original);
  }
+ void generationPlanCreatesStartToEndWithoutProvider() {
+   QTemporaryDir project, workspace;
+   int requests = 0;
+   MainWindow w([&](const AiProviderSettings &, QObject *parent) {
+       ++requests;
+       return new V2CandidateClient(parent);
+   });
+   configure(w);
+   auto source = QJsonDocument::fromJson(read(v2GenerationFixture("blueprint.json"))).object();
+   const auto nodes = source.value("nodes").toArray();
+   const auto edges = source.value("edges").toArray();
+   source["nodes"] = QJsonArray{nodes.first(), nodes.last()};
+   auto flow = edges.first().toObject();
+   flow["target"] = edges.at(2).toObject().value("target");
+   source["edges"] = QJsonArray{flow};
+   write(project.filePath("blueprint.json"), QJsonDocument(source).toJson());
+   w.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
+   QVERIFY(v2Open(w, project.path(), v2GenerationFixture("trust.json")));
+   QTRY_VERIFY_WITH_TIMEOUT(w.isV2GenerationAvailable(), 30000);
+   auto *plan = w.findChild<QAction *>("generationPlanAction");
+   QVERIFY(plan && plan->isEnabled());
+   {
+       Answers cancel({QMessageBox::RejectRole});
+       plan->trigger();
+       QCOMPARE(cancel.count, 1);
+       QVERIFY(QDir(workspace.path()).isEmpty());
+   }
+   {
+       Answers confirmed({QMessageBox::YesRole});
+       QTimer::singleShot(0, &w, [&] { write(workspace.filePath("unrelated.txt"), "keep"); });
+       plan->trigger();
+       QCOMPARE(confirmed.count, 1);
+       QCOMPARE(read(workspace.filePath("unrelated.txt")), QByteArray("keep"));
+       QVERIFY(!QFileInfo::exists(workspace.filePath("generation-manifest.json")));
+       QVERIFY(!QDir(workspace.filePath("generated-project")).exists());
+       QVERIFY(QFile::remove(workspace.filePath("unrelated.txt")));
+   }
+   {
+       Answers create({QMessageBox::YesRole});
+       plan->trigger();
+       QCOMPARE(create.count, 1);
+   }
+   QCOMPARE(requests, 0);
+   QVERIFY2(QFileInfo::exists(workspace.filePath("generated-project/CMakeLists.txt")),
+            qPrintable(w.findChild<QLabel *>("v2OperationStatus")->text()));
+   QVERIFY(QFileInfo::exists(workspace.filePath("generation-manifest.json")));
+ }
+
+ void generationPlanPreviewAndSingleSelection() {
+   QTemporaryDir project, workspace;
+   QStringList requests;
+   MainWindow w([&](const AiProviderSettings &, QObject *parent) {
+       auto *client = new V2CandidateClient(parent);
+       client->requestedNodes = &requests;
+       return client;
+   });
+   QVERIFY(prepareGeneration(w, project, workspace.path()));
+   const auto before = files(workspace.path());
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) {
+       QCOMPARE(ui.nodes->item(0)->data(Qt::UserRole).toString(), QStringLiteral("compute"));
+       QCOMPARE(ui.nodes->item(1)->data(Qt::UserRole).toString(), QStringLiteral("result"));
+       QCOMPARE(ui.nodes->item(0)->checkState(), Qt::Checked);
+       QCOMPARE(ui.nodes->item(1)->checkState(), Qt::Checked);
+       QVERIFY(ui.count->text().contains('2'));
+       QVERIFY(ui.start->isEnabled() && !ui.resume->isEnabled());
+       // Leave without starting.
+   }));
+   QCoreApplication::processEvents();
+   QVERIFY(requests.isEmpty());
+   QCOMPARE(files(workspace.path()), before);
+
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) {
+       ui.nodes->item(0)->setCheckState(Qt::Unchecked);
+       ui.nodes->item(1)->setCheckState(Qt::Unchecked);
+       QVERIFY(ui.count->text().contains('0') && !ui.start->isEnabled());
+       ui.nodes->item(1)->setCheckState(Qt::Checked);
+       QVERIFY(ui.count->text().contains('1') && ui.start->isEnabled());
+       ui.start->click();
+   }));
+   QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+   QCOMPARE(requests, QStringList{"result"});
+   QVERIFY(v2AcceptAllCandidates(w));
+   QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+   QCOMPARE(requests, QStringList{"result"});
+   QVERIFY(QFileInfo::exists(workspace.filePath("generated-project/src/modules/result/implementation/result.cpp")));
+   QVERIFY(!QFileInfo::exists(workspace.filePath("generated-project/src/modules/compute/implementation/compute.cpp")));
+ }
+
+ void generationPlanWaitsForAcceptanceAndReviewClose() {
+   QTemporaryDir project, workspace;
+   QStringList requests;
+   MainWindow w([&](const AiProviderSettings &, QObject *parent) {
+       auto *client = new V2CandidateClient(parent);
+       client->requestedNodes = &requests;
+       return client;
+   });
+   QVERIFY(prepareGeneration(w, project, workspace.path()));
+   auto *plan = w.findChild<QAction *>("generationPlanAction");
+   QVERIFY(plan);
+   const auto compute = workspace.filePath("generated-project/src/modules/compute/implementation/compute.cpp");
+   const auto result = workspace.filePath("generated-project/src/modules/result/implementation/result.cpp");
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) { ui.start->click(); }));
+   QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+   QPointer<CandidateReviewDialog> first = w.findChild<CandidateReviewDialog *>();
+   QCOMPARE(requests, QStringList{"compute"});
+   QVERIFY(!plan->isEnabled());
+   QVERIFY(!QFileInfo::exists(compute) && !QFileInfo::exists(result));
+   QVERIFY(v2AcceptAllCandidates(w, /*closeReview=*/false));
+   QCoreApplication::processEvents();
+   QVERIFY(first && first->isVisible());
+   QVERIFY(QFileInfo::exists(compute));
+   QCOMPARE(requests, QStringList{"compute"});
+   first->close();
+
+   QTRY_VERIFY(first.isNull() && w.findChild<CandidateReviewDialog *>());
+   QCOMPARE(requests, QStringList({"compute", "result"}));
+   QVERIFY(!QFileInfo::exists(result));
+   QVERIFY(v2AcceptAllCandidates(w));
+   QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>() && plan->isEnabled());
+   QVERIFY(QFileInfo::exists(result));
+   QCOMPARE(requests.size(), 2);
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) {
+       QVERIFY(!ui.start->isEnabled() && !ui.resume->isEnabled());
+       for (int row = 0; row < ui.nodes->count(); ++row)
+           QVERIFY(!ui.nodes->item(row)->flags().testFlag(Qt::ItemIsUserCheckable));
+   }));
+ }
+
+ void generationPlanStopsAtPendingReviewAndResumesWithoutNewRequest() {
+   QTemporaryDir project, workspace;
+   int clients = 0;
+   QPointer<V2DeferredClient> client;
+   MainWindow w([&](const AiProviderSettings &, QObject *parent) {
+       ++clients;
+       client = new V2DeferredClient(parent);
+       return client.data();
+   });
+   QVERIFY(prepareGeneration(w, project, workspace.path()));
+   auto *plan = w.findChild<QAction *>("generationPlanAction");
+   QVERIFY(plan);
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) { ui.start->click(); }));
+   QTRY_VERIFY(client && !client->request.requestId.isNull());
+   QCOMPARE(clients, 1);
+   QVERIFY(!plan->isEnabled() && !w.findChild<CandidateReviewDialog *>());
+   client->replyWithFixture();
+   QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+   w.findChild<CandidateReviewDialog *>()->close();
+   QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>() && plan->isEnabled());
+   const auto compute = workspace.filePath("generated-project/src/modules/compute/implementation/compute.cpp");
+   QVERIFY(!QFileInfo::exists(compute));
+   QCOMPARE(clients, 1);
+
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) {
+       auto *pending = ui.nodes->item(0);
+       QCOMPARE(pending->data(Qt::UserRole).toString(), QStringLiteral("compute"));
+       QVERIFY(!pending->flags().testFlag(Qt::ItemIsUserCheckable));
+       QCOMPARE(pending->checkState(), Qt::Unchecked);
+       QCOMPARE(ui.nodes->item(1)->checkState(), Qt::Checked);
+       QVERIFY(ui.count->text().contains('1'));
+       ui.nodes->setCurrentRow(1);
+       QVERIFY(!ui.resume->isEnabled());
+       ui.nodes->setCurrentRow(0);
+       QVERIFY(ui.resume->isEnabled());
+       ui.resume->click();
+   }));
+   QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+   QCOMPARE(clients, 1);
+   QVERIFY(v2AcceptAllCandidates(w));
+   QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>() && plan->isEnabled());
+   QVERIFY(QFileInfo::exists(compute));
+   QCOMPARE(clients, 1);
+ }
+
+ void generationPlanCancelledReviewRequiresManualRetry() {
+   QTemporaryDir project, workspace;
+   QStringList requests;
+   MainWindow w([&](const AiProviderSettings &, QObject *parent) {
+       auto *client = new V2CandidateClient(parent);
+       client->requestedNodes = &requests;
+       return client;
+   });
+   QVERIFY(prepareGeneration(w, project, workspace.path()));
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) { ui.start->click(); }));
+   QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+   auto *cancel = w.findChild<QPushButton *>("cancelRemainingButton");
+   QVERIFY(cancel && cancel->isEnabled());
+   cancel->click();
+   QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+   QCOMPARE(requests, QStringList{"compute"});
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) {
+       auto *retry = ui.nodes->item(0);
+       QCOMPARE(retry->data(Qt::UserRole).toString(), QStringLiteral("compute"));
+       QVERIFY(retry->flags().testFlag(Qt::ItemIsUserCheckable));
+       QCOMPARE(retry->checkState(), Qt::Unchecked);
+       ui.nodes->item(1)->setCheckState(Qt::Unchecked);
+       QVERIFY(!ui.start->isEnabled());
+       retry->setCheckState(Qt::Checked);
+       QVERIFY(ui.start->isEnabled());
+       ui.start->click();
+   }));
+   QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+   QCOMPARE(requests, (QStringList{"compute", "compute"}));
+   QVERIFY(v2AcceptAllCandidates(w));
+   QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+ }
+
+ void generationPlanStopsOnModifiedAcceptanceAndMissingReview() {
+   QTemporaryDir project, workspace;
+   QStringList requests;
+   MainWindow w([&](const AiProviderSettings &, QObject *parent) {
+       auto *client = new V2CandidateClient(parent);
+       client->requestedNodes = &requests;
+       return client;
+   });
+   QVERIFY(prepareGeneration(w, project, workspace.path()));
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) { ui.start->click(); }));
+   QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+   QVERIFY(v2AcceptAllCandidates(w, false));
+   QVERIFY(!w.findChild<QAction *>("toolbarBuildAction")->isEnabled());
+   const auto path = workspace.filePath("generated-project/src/modules/compute/implementation/compute.cpp");
+   write(path, read(path) + "// changed\n");
+   w.findChild<CandidateReviewDialog *>()->close();
+   QTRY_VERIFY(w.findChild<QAction *>("generationPlanAction")->isEnabled());
+   QCOMPARE(requests, QStringList{"compute"});
+   QVERIFY(QFile::rename(workspace.filePath("reviews/compute.json"), workspace.filePath("review-backup.json")));
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) {
+       QVERIFY(!ui.nodes->item(0)->flags().testFlag(Qt::ItemIsUserCheckable));
+       QCOMPARE(ui.nodes->item(1)->checkState(), Qt::Checked);
+   }));
+   QCOMPARE(requests.size(), 1);
+ }
+
  void v2GenerationCompilesReviewsBuildsAndExports() {
    QTemporaryDir project, workspace, buildRoot;
    QVERIFY(project.isValid() && workspace.isValid() && buildRoot.isValid());
@@ -1709,6 +1977,40 @@ private slots:
    if (!v2BuildAndExport(w, buildRoot, &buildError)) {
      if (buildError.contains(QStringLiteral("unavailable"))) QSKIP(qPrintable(buildError));
      QFAIL(qPrintable(buildError));
+   }
+   if (QStringLiteral(RUNTIME_CMAKE_GENERATOR) == "Ninja") {
+       auto *run = w.findChild<QAction *>("runGeneratedAction");
+       auto *stop = w.findChild<QAction *>("stopGeneratedAction");
+       auto *launcher = w.findChild<RuntimeLauncher *>();
+       QVERIFY(run && stop && launcher);
+       QVERIFY2(run->isEnabled(), qPrintable(buildLog->toPlainText().right(500)));
+       QSignalSpy exited(launcher, &RuntimeLauncher::finished);
+       {
+           Answers cancel({QMessageBox::RejectRole});
+           run->trigger();
+           QCOMPARE(cancel.count, 1);
+           QVERIFY(!launcher->isRunning());
+       }
+       {
+           Answers confirm({QMessageBox::YesRole});
+           run->trigger();
+           QCOMPARE(confirm.count, 1);
+       }
+       QTRY_VERIFY(launcher->isRunning() && stop->isVisible());
+       QVERIFY(!w.findChild<QAction *>("toolbarBuildAction")->isEnabled());
+       QVERIFY(!w.findChild<QAction *>("openV2ProjectAction")->isEnabled());
+       QVERIFY(!w.findChild<QAction *>("saveProjectAsAction")->isEnabled());
+       QVERIFY(!w.close());
+       QVERIFY(launcher->isRunning());
+       auto *process = launcher->findChild<QProcess *>();
+       QVERIFY(process);
+       QTRY_COMPARE(process->state(), QProcess::Running);
+       stop->trigger();
+       QTRY_COMPARE_WITH_TIMEOUT(exited.size(), 1, 15000);
+       QVERIFY(exited.first().at(2).toBool());
+       QVERIFY(run->isEnabled());
+       w.findChild<QLineEdit *>("buildDirectoryEdit")->setText(buildRoot.filePath("different"));
+       QVERIFY(!run->isEnabled());
    }
  }
  void v2SourceChangeAndForgedCompileReplyInvalidateGeneration() {

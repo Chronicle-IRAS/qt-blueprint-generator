@@ -17,6 +17,7 @@ struct Paths {
 };
 
 QString sourceDigest();
+bool checkParentDirectory(const QString &parent, QString *error);
 bool isOfflineDirectory(const QString &directory);
 QString pairedWorkspace(const QString &project);
 std::optional<Paths> create(const QString &parent, QString *error = nullptr);

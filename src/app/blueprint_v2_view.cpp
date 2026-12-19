@@ -42,10 +42,13 @@
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QSet>
+#include <QShortcut>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QStyle>
 #include <QStyleOptionGraphicsItem>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -1503,7 +1506,43 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_banner->setWordWrap(true);
     m_banner->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     m_banner->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    layout->addWidget(m_banner);
+    auto *bannerRow = new QHBoxLayout;
+    bannerRow->addWidget(m_banner, 1);
+    m_findButton = new QToolButton(this);
+    m_findButton->setObjectName(QStringLiteral("v2FindNodeButton"));
+    m_findButton->setCheckable(true);
+    m_findButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    bannerRow->addWidget(m_findButton);
+    m_fitButton = new QToolButton(this);
+    m_fitButton->setObjectName(QStringLiteral("v2FitViewButton"));
+    m_fitButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    bannerRow->addWidget(m_fitButton);
+    layout->addLayout(bannerRow);
+
+    m_findBar = new QWidget(this);
+    auto *findRow = new QHBoxLayout(m_findBar);
+    findRow->setContentsMargins(0, 0, 0, 0);
+    m_findEdit = new QLineEdit(m_findBar);
+    m_findEdit->setObjectName(QStringLiteral("v2FindNodeEdit"));
+    m_findEdit->setClearButtonEnabled(true);
+    findRow->addWidget(m_findEdit, 1);
+    m_findStatus = new QLabel(m_findBar);
+    m_findStatus->setObjectName(QStringLiteral("v2FindNodeStatus"));
+    findRow->addWidget(m_findStatus);
+    m_findPrevious = new QToolButton(m_findBar);
+    m_findPrevious->setObjectName(QStringLiteral("v2FindPreviousButton"));
+    m_findPrevious->setArrowType(Qt::UpArrow);
+    findRow->addWidget(m_findPrevious);
+    m_findNext = new QToolButton(m_findBar);
+    m_findNext->setObjectName(QStringLiteral("v2FindNextButton"));
+    m_findNext->setArrowType(Qt::DownArrow);
+    findRow->addWidget(m_findNext);
+    m_findClose = new QToolButton(m_findBar);
+    m_findClose->setObjectName(QStringLiteral("v2FindCloseButton"));
+    m_findClose->setIcon(style()->standardIcon(QStyle::SP_TitleBarCloseButton));
+    findRow->addWidget(m_findClose);
+    m_findBar->hide();
+    layout->addWidget(m_findBar);
 
     auto *actionsRow = new QHBoxLayout;
     actionsRow->setContentsMargins(0, 0, 0, 0);
@@ -1570,6 +1609,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
 
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("v2OperationStatus"));
+    m_status->setTextFormat(Qt::PlainText);
     m_status->setWordWrap(true);
     m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_status->hide();
@@ -1666,6 +1706,43 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
         },
         m_mainSplitter);
     m_view->setObjectName(QStringLiteral("v2GraphicsView"));
+    connect(m_fitButton, &QToolButton::clicked, this, [this] {
+        fitView();
+        m_view->setFocus();
+    });
+    new QShortcut(QKeySequence(Qt::Key_Home), m_view, this, [this] {
+        if (m_fitButton->isEnabled()) fitView();
+    }, Qt::WidgetShortcut);
+    connect(m_findButton, &QToolButton::toggled, this, [this](bool open) {
+        m_findBar->setVisible(open);
+        if (open) {
+            refreshFindMatches();
+            m_findEdit->setFocus();
+            m_findEdit->selectAll();
+        } else {
+            m_view->setFocus();
+        }
+    });
+    new QShortcut(QKeySequence::Find, this, this, [this] {
+        if (!m_findButton->isEnabled()) return;
+        m_findButton->setChecked(true);
+        m_findEdit->setFocus();
+        m_findEdit->selectAll();
+    }, Qt::WidgetWithChildrenShortcut);
+    connect(m_findEdit, &QLineEdit::textChanged, this, [this] {
+        refreshFindMatches();
+        showFindResult(0);
+    });
+    connect(m_findPrevious, &QToolButton::clicked, this, [this] { showFindResult(-1); });
+    connect(m_findNext, &QToolButton::clicked, this, [this] { showFindResult(1); });
+    connect(m_findEdit, &QLineEdit::returnPressed, m_findNext, &QToolButton::click);
+    for (const auto key : {Qt::Key_Return, Qt::Key_Enter}) {
+        new QShortcut(QKeySequence(Qt::SHIFT | key), m_findEdit, m_findPrevious, &QToolButton::click, Qt::WidgetShortcut);
+    }
+    connect(m_findClose, &QToolButton::clicked, m_findButton, &QToolButton::click);
+    new QShortcut(QKeySequence(Qt::Key_Escape), m_findBar, m_findClose, &QToolButton::click,
+                  Qt::WidgetWithChildrenShortcut);
+
     // Keep the hint in viewport coordinates so zooming never scales the text
     // or moves the canvas under the pointer.
     m_portDragHint = new QLabel(m_view->viewport());
@@ -1741,6 +1818,8 @@ bool BlueprintV2View::canEditProperties() const
 
 void BlueprintV2View::openDocument(const QJsonObject &reply, const BlueprintV2Layout *savedLayout)
 {
+    m_findButton->setChecked(false);
+    m_findEdit->clear();
     m_missingConnection = {};
     m_reply = reply;
     m_hasDocument = true;
@@ -1803,6 +1882,8 @@ void BlueprintV2View::refreshPresentation()
 void BlueprintV2View::clearDocument()
 {
     cancelPortDrag();
+    m_findButton->setChecked(false);
+    m_findEdit->clear();
     m_missingConnection = {};
     m_reply = {};
     m_hasDocument = false;
@@ -2124,6 +2205,19 @@ void BlueprintV2View::clearSceneItems()
 
 void BlueprintV2View::retranslateUi()
 {
+    m_findButton->setText(tr("Find node"));
+    m_findButton->setToolTip(tr("Find a node on the canvas (%1)")
+                                 .arg(QKeySequence(QKeySequence::Find).toString(QKeySequence::NativeText)));
+    m_fitButton->setText(tr("Fit View"));
+    m_fitButton->setToolTip(tr("Fit all nodes in view (Home)"));
+    m_findEdit->setPlaceholderText(tr("Node name, ID or type"));
+    m_findEdit->setAccessibleName(m_findButton->text());
+    m_findPrevious->setToolTip(tr("Previous match (Shift+Enter)"));
+    m_findNext->setToolTip(tr("Next match (Enter)"));
+    m_findClose->setToolTip(tr("Close search (Esc)"));
+    for (auto *button : {m_findPrevious, m_findNext, m_findClose}) {
+        button->setAccessibleName(button->toolTip());
+    }
     m_libraryTitle->setText(tr("Node Library"));
     m_librarySearchEdit->setPlaceholderText(tr("Search nodes…"));
     m_addNodeButton->setText(tr("Add to Canvas"));
@@ -2284,6 +2378,8 @@ void BlueprintV2View::updateBannerAndButtons()
     }
     m_banner->setText(bannerText);
     m_banner->setToolTip(bannerTip);
+    m_findButton->setEnabled(m_hasDocument);
+    m_fitButton->setEnabled(m_hasDocument && !m_reply.value(QStringLiteral("nodes")).toArray().isEmpty());
     const auto &link = m_missingConnection;
     const bool missing = !link.targetPortId.isEmpty();
     m_missingInputHint->setVisible(missing);
@@ -2331,10 +2427,69 @@ void BlueprintV2View::updateBannerAndButtons()
             : tr("Layout saving is disabled until the Blueprint project is reopened"));
 }
 
+void BlueprintV2View::refreshFindMatches()
+{
+    m_findMatches.clear();
+    const auto query = m_findEdit->text().trimmed();
+    if (!query.isEmpty() && m_findButton->isChecked()) {
+        // Source order is stable across repaints and distinguishes duplicate IDs.
+        const auto nodes = m_reply.value(QStringLiteral("nodes")).toArray();
+        for (int i = 0; i < nodes.size(); ++i) {
+            const auto node = nodes.at(i).toObject();
+            const auto properties = node.value("data").toObject().value("properties").toObject();
+            if (properties.value("name").toString().contains(query, Qt::CaseInsensitive)
+                || node.value("nodeId").toString().contains(query, Qt::CaseInsensitive)
+                || node.value("typeId").toString().contains(query, Qt::CaseInsensitive)
+                || node.value("title").toString().contains(query, Qt::CaseInsensitive)) {
+                m_findMatches.append(i);
+            }
+        }
+    }
+    updateFindStatus(selectedSourceIndex());
+}
+
+void BlueprintV2View::updateFindStatus(int selectedIndex)
+{
+    const bool found = !m_findMatches.isEmpty();
+    m_findPrevious->setEnabled(found);
+    m_findNext->setEnabled(found);
+    if (found) {
+        m_findStatus->setText(tr("%1 / %2").arg(m_findMatches.indexOf(selectedIndex) + 1).arg(m_findMatches.size()));
+    } else {
+        m_findStatus->setText(m_findEdit->text().trimmed().isEmpty() ? QString() : tr("No matches"));
+    }
+}
+
+void BlueprintV2View::showFindResult(int direction)
+{
+    const int count = m_findMatches.size();
+    if (!count) return;
+    const int current = m_findMatches.indexOf(selectedSourceIndex());
+    const int next = direction == 0 || current < 0
+                         ? (direction < 0 ? count - 1 : 0)
+                         : (current + direction + count) % count;
+    for (auto *item : m_scene->items()) {
+        auto *node = dynamic_cast<V2NodeItem *>(item);
+        if (!node || node->sourceIndex() != m_findMatches.at(next)) continue;
+        {
+            const QSignalBlocker block(m_scene);
+            m_scene->clearSelection();
+            node->setSelected(true);
+        }
+        // Browsing results shouldn't prompt users to save their layout.
+        applyViewportTransform(node->sceneBoundingRect().center(), viewportZoom(), /*markUserChanged=*/false);
+        showSelection();
+        return;
+    }
+}
+
 void BlueprintV2View::showSelection()
 {
     const QJsonArray nodes = m_reply.value(QStringLiteral("nodes")).toArray();
     const QVector<int> indices = selectedSourceIndices();
+    if (m_findButton->isChecked()) {
+        updateFindStatus(indices.size() == 1 ? indices.constFirst() : -1);
+    }
     const QStringList edgeIds = selectedEdgeIds();
     if (indices.size() == 1) {
         const int index = indices.constFirst();
@@ -3338,6 +3493,7 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
                     preserveViewport ? preservedZoom : 0.0);
     m_suppressLayoutNotifications = false;
 
+    refreshFindMatches();
     showSelection();
 
     if (preserveViewport) {

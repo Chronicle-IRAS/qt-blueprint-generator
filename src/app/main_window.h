@@ -12,6 +12,7 @@
 #include "app/generation_controller.h"
 #include "generation/review_store.h"
 #include "ui/theme.h"
+#include "workspace/build_service.h"
 #include <QPointer>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -25,7 +26,7 @@ class QFileSystemWatcher;
 class BlueprintV2Reader;
 enum class BlueprintV2TransportOutcome;
 class BlueprintV2View;
-class BuildService;
+class RuntimeLauncher;
 class WorkspaceBrowserWidget;
 class CandidateReviewDialog;
 class QLabel;
@@ -56,6 +57,7 @@ public:
                          const QJsonObject &registry);
     void openV2Project(const QString &directory, const QString &trustedBundlePath = {});
     void openOfflineExample(const QString &parentDirectory);
+    bool createOutputFolders(const QString &parentDirectory);
     bool isV2Mode() const { return m_v2Mode; }
     bool saveV2Layout();
     bool isV2SemanticModified() const { return m_v2Mode && !m_v2Edits.isEmpty(); }
@@ -106,7 +108,8 @@ private:
     void cancelV2Load();
     void cancelV2Compile();
     void cancelV2Catalog();
-    void startV2Compile();
+    void startV2Compile(bool reportSuccess = false);
+    void showCheckStatus(const QString &message);
     void startV2Catalog();
     void finishV2Compile(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
     void finishV2Catalog(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
@@ -143,6 +146,7 @@ private:
         QJsonObject registry;
     };
     struct PendingV2Compile {
+        bool reportSuccess = false;
         quint64 compileSerial = 0;
         quint64 projectEpoch = 0;
         quint64 documentEpoch = 0;
@@ -246,11 +250,30 @@ private:
     void finishAbortedWorkspaceOperationClick();
     bool prepareWorkspaceOperation();
     void startBuild();
+    void invalidateBuild();
+    void runApplication();
+    void prepareOutputFolders();
+    void showGenerationPlan();
+    void advanceGenerationPlan();
+    void finishPlannedReview(const QString &nodeId, const QString &sessionId);
+    struct GenerationPlan {
+        QStringList remaining;
+        QString workspace;
+        QString sourceIdentity;
+        AiProviderSettings provider;
+        quint64 projectEpoch, documentEpoch, semanticEpoch;
+        int total = 0;
+    };
+    std::optional<GenerationPlan> m_plan;
+    QAction *m_planAction = nullptr;
+    QAction *m_checkAction = nullptr;
+    QAction *m_prepareOutputAction = nullptr;
     void exportProject();
     void resetWindowLayout();
     void appendBuildLog(const QString &text);
     void startGeneration();
-    void resumeReview(const QString &exampleNode = {});
+    void generateNode(const QString &nodeId);
+    void resumeReview(const QString &requestedNode = {}, bool example = false);
     void openReviewDialog(const BlueprintDocument &snapshot,
                           const QString &workspace,
                           ProjectScaffolder::Mode mode,
@@ -308,6 +331,10 @@ private:
     QAction *m_darkThemeAction = nullptr;
     EditorTheme::Theme m_theme = EditorTheme::Theme::Light;
     BuildService *m_buildService = nullptr;
+    RuntimeLauncher *m_runtime = nullptr;
+    std::optional<BuildRequest> m_pendingBuild;
+    QAction *m_runAction = nullptr;
+    QAction *m_stopAction = nullptr;
     QDockWidget *m_buildDock = nullptr;
     QDockWidget *m_workspaceDock = nullptr;
     WorkspaceBrowserWidget *m_workspaceBrowser = nullptr;

@@ -1,0 +1,256 @@
+#include "workspace/runtime_launcher.h"
+#include "workspace/build_service.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QScopeGuard>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+#include <cstdio>
+#include <filesystem>
+
+namespace {
+#ifdef Q_OS_WIN
+const QString appName = QStringLiteral("generated_app.exe");
+#else
+const QString appName = QStringLiteral("generated_app");
+#endif
+
+bool writeFile(const QString &path, const QByteArray &content)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(content) == content.size();
+}
+
+struct Fixture
+{
+    QTemporaryDir root;
+    BuildRequest request;
+    BuildResult result;
+    QString binary;
+    QString cache;
+    QByteArray contents;
+
+    bool prepare()
+    {
+        if (!root.isValid()) return false;
+        const auto base = QFileInfo(root.path()).canonicalFilePath();
+        if (base.isEmpty()) return false;
+        request.sourceDirectory = base + "/generated-project";
+        request.buildDirectory = base + "/build & run";
+        binary = request.buildDirectory + '/' + appName;
+        cache = request.buildDirectory + "/CMakeCache.txt";
+        contents = "CMAKE_HOME_DIRECTORY:INTERNAL=" + request.sourceDirectory.toUtf8()
+                 + "\nCMAKE_PROJECT_NAME:STATIC=GeneratedBlueprint\nCMAKE_GENERATOR:INTERNAL=Ninja\n";
+        result.success = result.configureStarted = result.buildStarted = true;
+        result.configureExitCode = result.buildExitCode = 0;
+        return QDir().mkpath(request.sourceDirectory) && QDir().mkpath(request.buildDirectory)
+            && writeFile(request.sourceDirectory + "/CMakeLists.txt", "project(GeneratedBlueprint)\n")
+            && writeFile(cache, contents)
+            && QFile::copy(QCoreApplication::applicationFilePath(), binary);
+    }
+};
+
+// A copy of this test executable serves as the generated app. No interpreter,
+// build tool, external executable or inherited command line is required.
+int runHelper()
+{
+    if (QCoreApplication::arguments().size() != 1 || QDir::current() != QDir(QCoreApplication::applicationDirPath()))
+        return 90;
+    if (qEnvironmentVariableIsSet("BLUEPRINT_AI_API_KEY")) return 91;
+    std::fputs("helper out", stdout);
+    std::fflush(stdout);
+    std::fputs("helper err", stderr);
+    std::fflush(stderr);
+    if (QFileInfo::exists("wait.flag")) {
+        QTimer::singleShot(15000, QCoreApplication::instance(), &QCoreApplication::quit);
+        return QCoreApplication::exec();
+    }
+    return QFileInfo::exists("fail.flag") ? 17 : 0;
+}
+}
+
+class RuntimeLauncherTest final : public QObject
+{
+    Q_OBJECT
+private slots:
+    void requiresSuccessfulApplicationBuild()
+    {
+        Fixture f;
+        QVERIFY(f.prepare());
+        RuntimeLauncher launcher;
+        QString error;
+        QVERIFY(!launcher.start(&error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(launcher.recordBuild(f.request, f.result, &error));
+        QVERIFY(error.isEmpty());
+        QCOMPARE(launcher.executablePath(), f.binary);
+        QVERIFY(!launcher.isRunning());
+        launcher.invalidate();
+        QVERIFY(!launcher.start());
+
+        auto bad = f.result;
+        bad.buildExitCode = 1;
+        QVERIFY(!launcher.recordBuild(f.request, bad));
+        bad = f.result;
+        bad.configureStarted = false;
+        QVERIFY(!launcher.recordBuild(f.request, bad));
+        f.request.buildArguments = {"--parallel", "2", "--target", "generated_app"};
+        QVERIFY(launcher.recordBuild(f.request, f.result));
+        f.request.buildArguments = {"--target", "scaffold_smoke"};
+        QVERIFY(!launcher.recordBuild(f.request, f.result));
+        QVERIFY(launcher.executablePath().isEmpty());
+        f.request.buildArguments.clear();
+        QVERIFY(launcher.recordBuild(f.request, f.result));
+        QVERIFY(!launcher.recordBuild(f.request, {}));
+        QVERIFY(!launcher.start());
+    }
+
+    void doesNotGuessOutputFromOtherDirectoriesOrConfigurations()
+    {
+        Fixture f;
+        QVERIFY(f.prepare());
+        RuntimeLauncher launcher;
+        auto wrong = f.request;
+        wrong.buildDirectory = ".";
+        QVERIFY(!launcher.recordBuild(wrong, f.result));
+        wrong.buildDirectory = f.request.buildDirectory + "/../build & run";
+        QVERIFY(!launcher.recordBuild(wrong, f.result));
+        wrong.buildDirectory = wrong.sourceDirectory;
+        QVERIFY(!launcher.recordBuild(wrong, f.result));
+        QVERIFY(writeFile(f.cache, f.contents + "CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n"));
+        QVERIFY(!launcher.recordBuild(f.request, f.result));
+        QVERIFY(writeFile(f.cache, f.contents + "CMAKE_RUNTIME_OUTPUT_DIRECTORY:PATH=bin\n"));
+        QVERIFY(!launcher.recordBuild(f.request, f.result));
+        QVERIFY(writeFile(f.cache, QByteArray(f.contents).replace("generated-project", "another-project")));
+        QVERIFY(!launcher.recordBuild(f.request, f.result));
+        QVERIFY(writeFile(f.cache, f.contents));
+        QVERIFY(QDir().mkpath(f.request.buildDirectory + "/Debug"));
+        QVERIFY(QFile::rename(f.binary, f.request.buildDirectory + "/Debug/" + appName));
+        QVERIFY(!launcher.recordBuild(f.request, f.result));
+        QVERIFY(writeFile(f.binary, "#!/bin/sh\nexit 1\n"));
+        QVERIFY(QFile::setPermissions(f.binary, QFile::permissions(f.binary) | QFile::ExeOwner));
+        QVERIFY(!launcher.recordBuild(f.request, f.result));
+        QVERIFY(!launcher.start());
+    }
+
+    void detectsChangedBytesAndIdenticalFileReplacement()
+    {
+        Fixture f;
+        QVERIFY(f.prepare());
+        RuntimeLauncher launcher;
+        QVERIFY(launcher.recordBuild(f.request, f.result));
+        const auto original = f.binary + ".original";
+        QVERIFY(QFile::rename(f.binary, original));
+        QVERIFY(QFile::copy(original, f.binary));
+        QString error;
+        QVERIFY(!launcher.start(&error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(launcher.executablePath().isEmpty());
+
+        QVERIFY(launcher.recordBuild(f.request, f.result));
+        QFile modified(f.binary);
+        QVERIFY(modified.open(QIODevice::ReadWrite));
+        QVERIFY(modified.seek(modified.size() - 1));
+        char byte;
+        QVERIFY(modified.getChar(&byte));
+        QVERIFY(modified.seek(modified.size() - 1));
+        QVERIFY(modified.putChar(char(byte ^ 1)));
+        modified.close();
+        QVERIFY(!launcher.start());
+        QVERIFY(!launcher.isRunning());
+        QVERIFY(launcher.executablePath().isEmpty());
+    }
+
+    void rejectsLinkedDirectory()
+    {
+        Fixture f;
+        QVERIFY(f.prepare());
+        RuntimeLauncher launcher;
+        QVERIFY(launcher.recordBuild(f.request, f.result));
+        const auto original = f.request.buildDirectory + " original";
+        QVERIFY(QDir().rename(f.request.buildDirectory, original));
+        std::error_code ec;
+        std::filesystem::create_directory_symlink(QFileInfo(original).filesystemFilePath(),
+                                                  QFileInfo(f.request.buildDirectory).filesystemFilePath(), ec);
+        if (ec) QSKIP("Directory symlink creation is unavailable on this system");
+        QVERIFY(!launcher.start());
+        QVERIFY(!launcher.recordBuild(f.request, f.result));
+    }
+
+    void explicitLaunchReportsOutputAndExitStatus()
+    {
+        Fixture f;
+        QVERIFY(f.prepare());
+        const QByteArray saved = qgetenv("BLUEPRINT_AI_API_KEY");
+        const auto restore = qScopeGuard([saved] {
+            if (saved.isNull()) qunsetenv("BLUEPRINT_AI_API_KEY");
+            else qputenv("BLUEPRINT_AI_API_KEY", saved);
+        });
+        QVERIFY(qputenv("BLUEPRINT_AI_API_KEY", "launcher-test-only"));
+        RuntimeLauncher launcher;
+        QSignalSpy done(&launcher, &RuntimeLauncher::finished);
+        QString output, diagnostic;
+        connect(&launcher, &RuntimeLauncher::standardOutput, this, [&](const QString &s) { output += s; });
+        connect(&launcher, &RuntimeLauncher::standardError, this, [&](const QString &s) { diagnostic += s; });
+        QString error;
+        QVERIFY2(launcher.recordBuild(f.request, f.result, &error), qPrintable(error));
+        QVERIFY(!launcher.isRunning());
+        QVERIFY2(launcher.start(&error), qPrintable(error));
+        QVERIFY(launcher.isRunning());
+        QVERIFY(!launcher.start());
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 10000);
+        QVERIFY(!launcher.isRunning());
+        QCOMPARE(done.first().at(0).toInt(), 0);
+        QVERIFY(!done.first().at(1).toBool());
+        QVERIFY(!done.first().at(2).toBool());
+        QVERIFY(done.first().at(3).toString().isEmpty());
+        QCOMPARE(output, "helper out");
+        QCOMPARE(diagnostic, "helper err");
+        QCOMPARE(qgetenv("BLUEPRINT_AI_API_KEY"), QByteArray("launcher-test-only"));
+
+        QVERIFY(writeFile(f.request.buildDirectory + "/fail.flag", {}));
+        QVERIFY(launcher.start());
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 2, 10000);
+        QCOMPARE(done.last().at(0).toInt(), 17);
+        QVERIFY(!done.last().at(1).toBool());
+        QVERIFY(!done.last().at(2).toBool());
+    }
+
+    void stopRemainsAvailableAfterInvalidation()
+    {
+        Fixture f;
+        QVERIFY(f.prepare());
+        QVERIFY(writeFile(f.request.buildDirectory + "/wait.flag", {}));
+        RuntimeLauncher launcher;
+        QSignalSpy done(&launcher, &RuntimeLauncher::finished);
+        QSignalSpy output(&launcher, &RuntimeLauncher::standardOutput);
+        QVERIFY(launcher.recordBuild(f.request, f.result));
+        QVERIFY(launcher.start());
+        QTRY_VERIFY_WITH_TIMEOUT(!output.isEmpty(), 10000);
+        launcher.invalidate();
+        QVERIFY(launcher.isRunning());
+        launcher.stop();
+        launcher.stop();
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000);
+        QVERIFY(done.first().at(2).toBool());
+        QVERIFY(!done.first().at(1).toBool());
+        QVERIFY(!launcher.isRunning());
+        QVERIFY(!launcher.start());
+    }
+};
+
+int main(int argc, char **argv)
+{
+    QCoreApplication application(argc, argv);
+    if (QFileInfo(application.applicationFilePath()).fileName() == appName)
+        return runHelper();
+    RuntimeLauncherTest tests;
+    return QTest::qExec(&tests, argc, argv);
+}
+
+#include "tst_runtime_launcher.moc"

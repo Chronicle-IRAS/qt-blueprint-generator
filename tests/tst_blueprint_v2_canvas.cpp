@@ -40,6 +40,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QtTest/QtTest>
 
@@ -548,6 +549,108 @@ private slots:
         QCOMPARE(step1.value(QStringLiteral("nodeId")).toString(), QStringLiteral("result"));
         // All edges incident to result were already removed with compute at step 0!
         QCOMPARE(step1.value(QStringLiteral("edgeIds")).toArray(), QJsonArray{});
+    }
+
+    void findCanvasNodesByNameIdAndTypeWithoutEditing()
+    {
+        const auto first = makeNodeData("left", "main", "org.blueprint.qt/logic-module", {}, {{"name", "Producer"}});
+        const auto second = makeNodeData("right", "main", "org.blueprint.qt/logic-module", {}, {{"name", "Consumer"}});
+        BlueprintV2Layout layout;
+        layout.positions.insert("left", QPointF(-2000, 0));
+        layout.positions.insert("right", QPointF(2000, 0));
+        layout.center = QPointF(0, 0);
+        layout.zoom = 1.25;
+        BlueprintV2View view;
+        view.resize(960, 640);
+        view.show();
+        view.activateWindow();
+        view.openDocument(makeReadResult({first, second}, {}), &layout);
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(false, false, false); // Navigation also works read-only.
+        auto *gv = view.graphicsView();
+        gv->setFocus();
+        QCoreApplication::processEvents();
+        auto *find = view.findChild<QToolButton *>("v2FindNodeButton");
+        auto *query = view.findChild<QLineEdit *>("v2FindNodeEdit");
+        auto *status = view.findChild<QLabel *>("v2FindNodeStatus");
+        auto *previous = view.findChild<QToolButton *>("v2FindPreviousButton");
+        auto *next = view.findChild<QToolButton *>("v2FindNextButton");
+        auto *library = view.findChild<QLineEdit *>("v2NodeLibrarySearchEdit");
+        QVERIFY(find && query && status && previous && next && library);
+        QVERIFY(find->isEnabled() && !query->isVisible());
+        library->setText("start");
+        QSignalSpy topology(&view, &BlueprintV2View::topologyRequested);
+        QSignalSpy changed(&view, &BlueprintV2View::layoutChanged);
+        QTest::keyClick(gv, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(query->hasFocus());
+        query->setText("  PRODUCER ");
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        auto *left = nodeItemForIndex(gv->scene(), 0);
+        QVERIFY(left && pointsNear(view.viewportCenter(), left->sceneBoundingRect().center()));
+        query->setText("right");
+        QCOMPARE(view.selectedSourceIndex(), 1);
+        auto *right = nodeItemForIndex(gv->scene(), 1);
+        QVERIFY(right && pointsNear(view.viewportCenter(), right->sceneBoundingRect().center()));
+        QCOMPARE(view.viewportZoom(), layout.zoom);
+        query->setText("Logic-Module");
+        QCOMPARE(status->text(), QStringLiteral("1 / 2"));
+        QTest::keyClick(query, Qt::Key_Return);
+        QCOMPARE(view.selectedSourceIndex(), 1);
+        QCOMPARE(status->text(), QStringLiteral("2 / 2"));
+        next->click();
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        QTest::keyClick(query, Qt::Key_Return, Qt::ShiftModifier);
+        QCOMPARE(view.selectedSourceIndex(), 1);
+        previous->click();
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        query->setText("missing");
+        QVERIFY(!previous->isEnabled() && !next->isEnabled());
+        QCOMPARE(status->text(), QStringLiteral("No matches"));
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        QCOMPARE(library->text(), QStringLiteral("start"));
+        QCOMPARE(view.exportLayout().positions, layout.positions);
+        QVERIFY(!view.isLayoutModified() && changed.isEmpty() && topology.isEmpty());
+
+        // Rebuilds must not leave dangling matches or move the viewport.
+        query->setText("right");
+        const auto center = view.viewportCenter();
+        view.setReply(makeReadResult({first}, {}));
+        QVERIFY(!next->isEnabled());
+        QVERIFY(pointsNear(view.viewportCenter(), center));
+        view.setReply(makeReadResult({second, first}, {}));
+        next->click();
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        view.refreshPresentation();
+        QCOMPARE(status->text(), QStringLiteral("1 / 1"));
+        QTest::keyClick(query, Qt::Key_Escape);
+        QVERIFY(!query->isVisible() && gv->hasFocus());
+        find->click();
+        QVERIFY(query->isVisible());
+        view.clearDocument();
+        QVERIFY(!query->isVisible() && query->text().isEmpty() && !find->isEnabled());
+    }
+
+    void fitButtonAndHomeRestoreCanvasOverview()
+    {
+        BlueprintV2View view;
+        view.resize(900, 600);
+        view.show();
+        view.activateWindow();
+        view.openDocument(makeSampleReadResult());
+        auto *gv = view.graphicsView();
+        auto *fit = view.findChild<QToolButton *>("v2FitViewButton");
+        QVERIFY(fit && fit->isEnabled());
+        QCoreApplication::processEvents();
+        view.setViewportState(QPointF(-5000, 4000), 2.0);
+        fit->click();
+        const auto center = view.viewportCenter();
+        const auto zoom = view.viewportZoom();
+        QVERIFY(zoom < 2.0);
+        view.setViewportState(QPointF(3500, 3000), 2.0);
+        gv->setFocus();
+        QTest::keyClick(gv, Qt::Key_Home);
+        QVERIFY(pointsNear(view.viewportCenter(), center));
+        QCOMPARE(view.viewportZoom(), zoom);
     }
 
     void nodeLibraryCategorySearchAndCreateAtPosition()

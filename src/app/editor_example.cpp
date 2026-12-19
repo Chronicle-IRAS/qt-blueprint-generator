@@ -160,17 +160,20 @@ QString sourceDigest()
     return bytes.isEmpty() ? QString() : WorkspaceIo::sha256(bytes);
 }
 
-std::optional<Paths> create(const QString &parent, QString *error)
+bool checkParentDirectory(const QString &parent, QString *error)
 {
     if (error)
         error->clear();
     if (!WorkspaceIo::checkPath(parent, "blueprint.json", error))
-        return std::nullopt;
-    if (insideProject(QDir(parent))) {
-        WorkspaceIo::fail(error, QCoreApplication::translate("EditorExample", "Choose a folder outside existing projects and workspaces."));
-        return std::nullopt;
-    }
+        return false;
+    if (insideProject(QDir(parent)))
+        return WorkspaceIo::fail(error, QCoreApplication::translate("EditorExample", "Choose a folder outside existing projects and workspaces."));
+    return true;
+}
 
+std::optional<Paths> create(const QString &parent, QString *error)
+{
+    if (!checkParentDirectory(parent, error)) return std::nullopt;
     // Exclusive creation, automatic cleanup on failure, persistent on success.
     QTemporaryDir folder(QDir(parent).filePath("QtBlueprint-XXXXXX"));
     if (!folder.isValid()) {

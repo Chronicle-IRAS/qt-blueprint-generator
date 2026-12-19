@@ -78,6 +78,8 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/blueprint_v2_edit_dialog.h
     src/app/editor_example.cpp
     src/app/editor_example.h
+    src/app/generation_plan_dialog.cpp
+    src/app/generation_plan_dialog.h
     src/app/workspace_browser_widget.cpp
     src/app/workspace_browser_widget.h
     src/workspace/workspace_file_policy.cpp
@@ -110,6 +112,8 @@ qt_add_library(BlueprintEditorCore STATIC
     src/workspace/external_code_importer.h
     src/workspace/build_service.cpp
     src/workspace/build_service.h
+    src/workspace/runtime_launcher.cpp
+    src/workspace/runtime_launcher.h
     src/workspace/project_exporter.cpp
     src/workspace/project_exporter.h
     src/workspace/project_exporter_recovery_p.h
@@ -129,6 +133,12 @@ qt_add_resources(BlueprintEditorCore "offline_editor_example"
         "${editor_example_root}/blueprint.json"
         "${editor_example_root}/trust.json"
         ${editor_example_candidates}
+)
+
+qt_add_resources(BlueprintEditorCore "qt_editor_catalog"
+    PREFIX "/qt-editor-catalog"
+    BASE "${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor"
+    FILES "${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor/trust.json"
 )
 
 target_include_directories(BlueprintEditorCore PUBLIC

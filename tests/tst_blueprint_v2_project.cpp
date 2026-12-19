@@ -219,6 +219,56 @@ private slots:
         QCOMPARE(dialog.projectId(), QStringLiteral("chosen-id"));
     }
 
+    void projectDialogCreatesWithBuiltInQtByDefault() {
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        BlueprintV2ProjectDialog dialog;
+        configure(dialog);
+        auto *name = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectNameEdit"));
+        auto *directory = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectDirectoryEdit"));
+        auto *source = dialog.findChild<QComboBox *>(QStringLiteral("v2ProjectLibrarySource"));
+        auto *bundlePath = dialog.findChild<QLineEdit *>(QStringLiteral("v2TrustedBundleEdit"));
+        auto *nodes = dialog.findChild<QListWidget *>(QStringLiteral("v2ProjectCatalogNodes"));
+        auto *create = dialog.findChild<QPushButton *>(QStringLiteral("v2ProjectDialogAcceptButton"));
+        QVERIFY(name && directory && source && bundlePath && nodes && create);
+        dialog.show();
+        QCOMPARE(source->currentData().toString(), QStringLiteral("builtin"));
+        QVERIFY(!bundlePath->isVisible());
+        name->setText(QStringLiteral("My First Project"));
+        directory->setText(project.path());
+        QVERIFY(waitUntil([&] { return create->isEnabled(); }));
+        QCOMPARE(dialog.targetId(), QStringLiteral("org.blueprint.qt/widgets"));
+        QCOMPARE(nodes->count(), 4);
+        const auto builtIn = QJsonDocument::fromJson(read(BlueprintV2ProjectDialog::builtInBundlePath())).object();
+        QVERIFY(!builtIn.isEmpty());
+        QCOMPARE(dialog.registry(), builtIn);
+        // New nodes need the editor's property defaults, absent from the offline generation fixture.
+        const auto descriptors = builtIn.value(QStringLiteral("descriptors")).toArray();
+        QVERIFY(!descriptors.isEmpty());
+        const auto definitions = descriptors.first().toObject().value(QStringLiteral("nodeDefinitions")).toArray();
+        QCOMPARE(definitions.size(), nodes->count());
+        for (const auto &entry : definitions) {
+            const auto schema = entry.toObject().value(QStringLiteral("propertiesSchema")).toObject();
+            const auto nameSchema = schema.value(QStringLiteral("properties")).toObject().value(QStringLiteral("name")).toObject();
+            QVERIFY(!nameSchema.value(QStringLiteral("default")).toString().isEmpty());
+        }
+        create->click();
+        QCOMPARE(dialog.result(), int(QDialog::Accepted));
+        QVERIFY(QDir(project.path()).isEmpty());
+
+        BlueprintV2Reader reader;
+        configure(reader);
+        QSignalSpy done(&reader, &BlueprintV2Reader::finished);
+        reader.createProject(dialog.directory(), dialog.projectId(), dialog.projectName(), dialog.targetId(), dialog.registry());
+        QVERIFY(waitForSignal(done, 1));
+        QVERIFY2(done.at(0).at(1).toString().isEmpty(), qPrintable(done.at(0).at(1).toString()));
+        const auto reply = done.at(0).at(0).toJsonObject();
+        QVERIFY(reply.value(QStringLiteral("writable")).toBool());
+        QVERIFY(reply.value(QStringLiteral("readResult")).toObject().value(QStringLiteral("semanticValid")).toBool());
+        QVERIFY(!read(project.filePath(QStringLiteral("blueprint.json"))).isEmpty());
+        QVERIFY(!QFile::exists(project.filePath(QStringLiteral("trust.json"))));
+    }
+
     void projectDialogKeepsInvalidInputOpen() {
         QTemporaryDir project;
         QTemporaryDir occupied;
@@ -230,16 +280,19 @@ private slots:
         auto *directory = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectDirectoryEdit"));
         auto *id = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectIdEdit"));
         auto *name = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectNameEdit"));
+        auto *source = dialog.findChild<QComboBox *>(QStringLiteral("v2ProjectLibrarySource"));
         auto *trust = dialog.findChild<QLineEdit *>(QStringLiteral("v2TrustedBundleEdit"));
         auto *targets = dialog.findChild<QComboBox *>(QStringLiteral("v2ProjectTargetCombo"));
         auto *create = dialog.findChild<QPushButton *>(QStringLiteral("v2ProjectDialogAcceptButton"));
-        QVERIFY(directory && id && name && trust && targets && create);
+        QVERIFY(directory && id && name && source && trust && targets && create);
         const QString trustPath = QDir(QStringLiteral(V2_GENERATION_FIXTURE_DIR)).filePath(QStringLiteral("trust.json"));
         directory->setText(project.path());
         id->setText(QStringLiteral("project 1"));
         name->setText(QStringLiteral("  Project One  "));
+        source->setCurrentIndex(source->findData(QStringLiteral("external")));
         trust->setText(trustPath);
         dialog.show();
+        QVERIFY(trust->isVisible());
         QVERIFY(waitUntil([&] { return create->isEnabled(); }));
         QSignalSpy accepted(&dialog, &QDialog::accepted);
         const auto checkBlocked = [&] {
@@ -298,19 +351,27 @@ private slots:
         auto *directory = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectDirectoryEdit"));
         auto *projectId = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectIdEdit"));
         auto *projectName = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectNameEdit"));
+        auto *source = dialog.findChild<QComboBox *>(QStringLiteral("v2ProjectLibrarySource"));
         auto *bundlePath = dialog.findChild<QLineEdit *>(QStringLiteral("v2TrustedBundleEdit"));
         auto *targets = dialog.findChild<QComboBox *>(QStringLiteral("v2ProjectTargetCombo"));
         auto *nodes = dialog.findChild<QListWidget *>(QStringLiteral("v2ProjectCatalogNodes"));
         auto *status = dialog.findChild<QLabel *>(QStringLiteral("v2ProjectCatalogStatus"));
         auto *accept = dialog.findChild<QPushButton *>(QStringLiteral("v2ProjectDialogAcceptButton"));
-        QVERIFY(directory && projectId && projectName && bundlePath && targets && nodes && status && accept);
+        QVERIFY(directory && projectId && projectName && source && bundlePath && targets && nodes && status && accept);
 
-        // The default zero-plugin catalog is valid but exposes no targets.
+        // Switching away from a loaded library immediately invalidates the old target and trust.
+        QVERIFY(waitUntil([&] { return targets->count() == 1; }));
+        source->setCurrentIndex(source->findData(QStringLiteral("none")));
+        QCOMPARE(source->currentData().toString(), QStringLiteral("none"));
+        QVERIFY(dialog.targetId().isEmpty());
+        QCOMPARE(nodes->count(), 0);
+        QVERIFY(dialog.registry().value(QStringLiteral("trustedLocks")).toArray().isEmpty());
         QVERIFY(waitUntil([&] { return targets->count() == 0 && status->text().contains(QStringLiteral("No trusted targets")); }, 20000));
         QVERIFY(!accept->isEnabled());
 
         directory->setText(project.path());
         projectId->setText(QStringLiteral("dialog-project"));
+        source->setCurrentIndex(source->findData(QStringLiteral("external")));
         bundlePath->setText(QDir(QStringLiteral(V2_GENERATION_FIXTURE_DIR)).filePath(QStringLiteral("trust.json")));
 
         QVERIFY(waitUntil([&] { return targets->count() == 1 && nodes->count() == 4; }, 20000));
@@ -339,7 +400,9 @@ private slots:
         QCOMPARE(dialog.result(), int(QDialog::Accepted));
 
         // An unreadable/invalid bundle clears the catalog and keeps Create disabled.
-        const QString invalidBundle = project.filePath(QStringLiteral("invalid.json"));
+        QTemporaryDir declarations;
+        QVERIFY(declarations.isValid());
+        const QString invalidBundle = declarations.filePath(QStringLiteral("invalid.json"));
         write(invalidBundle, QByteArrayLiteral("{\"descriptors\":"));
         bundlePath->setText(invalidBundle);
         QVERIFY(!accept->isEnabled());
@@ -350,6 +413,11 @@ private slots:
         }, 20000));
         QCOMPARE(dialog.registry().value(QStringLiteral("descriptors")).toArray().size(), 0);
         QCOMPARE(dialog.registry().value(QStringLiteral("trustedLocks")).toArray().size(), 0);
+
+        // A stale external path must never override the explicitly selected built-in library.
+        source->setCurrentIndex(source->findData(QStringLiteral("builtin")));
+        QVERIFY(waitUntil([&] { return accept->isEnabled(); }));
+        QCOMPARE(dialog.registry(), QJsonDocument::fromJson(read(BlueprintV2ProjectDialog::builtInBundlePath())).object());
     }
 };
 
