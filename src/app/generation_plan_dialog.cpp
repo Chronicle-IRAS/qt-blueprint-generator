@@ -3,7 +3,6 @@
 #include "ai/ai_provider_settings.h"
 #include "blueprint/blueprint_document.h"
 #include "generation/generation_service.h"
-#include "generation/review_store.h"
 #include "generation/workspace_io.h"
 
 #include <QDialogButtonBox>
@@ -19,11 +18,8 @@ namespace {
 enum class Decision { New, Pending, Accepted, Rejected, Invalid };
 
 Decision decision(const QString &workspace, const QString &nodeId, const QString &identity,
-                  const QJsonObject &manifest, const QString &sessionId = {})
+                  const QJsonObject &manifest, const std::optional<ReviewSession> &review)
 {
-    QString error;
-    const auto review = ReviewStore::loadLatest(workspace, nodeId, &error);
-    if (!error.isEmpty()) return Decision::Invalid;
     if (manifest.isEmpty()) {
         // Only a genuinely empty workspace can start without a valid manifest.
         const QDir directory(workspace);
@@ -47,8 +43,7 @@ Decision decision(const QString &workspace, const QString &nodeId, const QString
         return Decision::New;
     }
     if (manifest.value("blueprintSha256") != review->blueprintSha256
-        || review->sourceIdentity != identity || review->versions.isEmpty()
-        || (!sessionId.isEmpty() && review->id != sessionId))
+        || review->sourceIdentity != identity || review->versions.isEmpty())
         return Decision::Invalid;
     const auto &version = review->versions.last();
     const auto batch = batches.value(version.generationId).toObject();
@@ -83,6 +78,26 @@ Decision decision(const QString &workspace, const QString &nodeId, const QString
     if (cancelled && !rejected) return Decision::Invalid;
     return rejected ? Decision::Rejected : Decision::Accepted;
 }
+
+struct ModuleState {
+    GenerationPlanDialog::Request request;
+    Decision decision = Decision::Invalid;
+    ReviewStore::InitialStatus initial = ReviewStore::InitialStatus::Invalid;
+};
+
+ModuleState inspect(const QString &workspace, const QString &nodeId, const QString &identity,
+                    const QJsonObject &manifest)
+{
+    ModuleState state;
+    state.request.nodeId = nodeId;
+    QString error;
+    const auto inspection = ReviewStore::inspectInitial(workspace, nodeId, manifest, &error);
+    if (!error.isEmpty()) return state;
+    state.initial = inspection.status;
+    state.request.initialRevision = inspection.revision;
+    state.decision = decision(workspace, nodeId, identity, manifest, inspection.session);
+    return state;
+}
 }
 
 GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, const QString &workspace,
@@ -109,19 +124,25 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
     if (!WorkspaceIo::loadManifest(workspace, manifest, nullptr)) manifest = {};
     for (const auto &node : document.nodes) {
         if (node.type != NodeType::LogicModule && node.type != NodeType::UiPage) continue;
-        const auto state = decision(workspace, node.id, identity, manifest);
+        const auto module = inspect(workspace, node.id, identity, manifest);
+        const auto state = module.decision;
+        const bool selectable = state == Decision::New || state == Decision::Rejected;
         QString status;
         switch (state) {
         case Decision::New: status = tr("New"); break;
         case Decision::Pending: status = tr("Awaiting review"); break;
         case Decision::Accepted: status = tr("Accepted"); break;
-        case Decision::Rejected: status = tr("Rejected"); break;
+        case Decision::Rejected: status = tr("Rejected. Select this row and press Space to toggle retry."); break;
         case Decision::Invalid: status = tr("Review unavailable or outdated"); break;
         }
+        // A full history prevents creating a new lineage, not opening the last one.
+        const auto error = initialRequestError(module.initial);
+        if ((selectable || state == Decision::Invalid) && !error.isEmpty()) status = error;
         auto *item = new QListWidgetItem(tr("%1  ·  %2  ·  %3").arg(node.name, node.id, status), m_nodes);
         item->setData(Qt::UserRole, node.id);
         item->setData(Qt::UserRole + 1, state == Decision::Pending);
-        if (state == Decision::New || state == Decision::Rejected) {
+        if (selectable && error.isEmpty()) {
+            item->setData(Qt::UserRole + 2, QVariant::fromValue(module.request));
             item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
             item->setCheckState(state == Decision::New ? Qt::Checked : Qt::Unchecked);
         } else {
@@ -161,29 +182,44 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
     update();
 }
 
-QStringList GenerationPlanDialog::selectedNodes() const
+QVector<GenerationPlanDialog::Request> GenerationPlanDialog::selectedNodes() const
 {
-    QStringList ids;
+    QVector<Request> requests;
     for (int i = 0; i < m_nodes->count(); ++i) {
         const auto *item = m_nodes->item(i);
-        if (item->checkState() == Qt::Checked)
-            ids.append(item->data(Qt::UserRole).toString());
+        if (item->flags().testFlag(Qt::ItemIsUserCheckable) && item->checkState() == Qt::Checked)
+            requests.append(item->data(Qt::UserRole + 2).value<Request>());
     }
-    return ids;
+    return requests;
 }
 
-bool GenerationPlanDialog::canRequest(const QString &workspace, const QString &nodeId, const QString &identity)
+QString GenerationPlanDialog::initialRequestError(ReviewStore::InitialStatus status)
+{
+    switch (status) {
+    case ReviewStore::InitialStatus::Ready: return {};
+    case ReviewStore::InitialStatus::HistoryFull: return tr("Review history full. Use a new workspace.");
+    case ReviewStore::InitialStatus::PendingBatch:
+        return tr("Candidate missing its review. Keep this workspace and use a new one.");
+    case ReviewStore::InitialStatus::Invalid: return tr("Review unavailable or outdated");
+    }
+    Q_UNREACHABLE();
+}
+
+bool GenerationPlanDialog::canRequest(const QString &workspace, const Request &expected, const QString &identity)
 {
     QJsonObject manifest;
     if (!WorkspaceIo::loadManifest(workspace, manifest, nullptr)) manifest = {};
-    const auto state = decision(workspace, nodeId, identity, manifest);
-    return state == Decision::New || state == Decision::Rejected;
+    const auto current = inspect(workspace, expected.nodeId, identity, manifest);
+    return current.initial == ReviewStore::InitialStatus::Ready
+        && (current.decision == Decision::New || current.decision == Decision::Rejected)
+        && current.request.initialRevision == expected.initialRevision;
 }
 
 bool GenerationPlanDialog::accepted(const QString &workspace, const QString &nodeId, const QString &identity,
                                     const QString &sessionId)
 {
     QJsonObject manifest;
-    return !sessionId.isEmpty() && WorkspaceIo::loadManifest(workspace, manifest, nullptr)
-        && decision(workspace, nodeId, identity, manifest, sessionId) == Decision::Accepted;
+    if (sessionId.isEmpty() || !WorkspaceIo::loadManifest(workspace, manifest, nullptr)) return false;
+    const auto current = inspect(workspace, nodeId, identity, manifest);
+    return current.request.initialRevision.reviewId == sessionId && current.decision == Decision::Accepted;
 }

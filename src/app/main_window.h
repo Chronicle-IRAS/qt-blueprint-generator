@@ -10,6 +10,7 @@
 #include "app/blueprint_v2_history.h"
 #include "app/blueprint_v2_layout.h"
 #include "app/generation_controller.h"
+#include "app/generation_plan_dialog.h"
 #include "generation/review_store.h"
 #include "ui/theme.h"
 #include "workspace/build_service.h"
@@ -261,7 +262,7 @@ private:
     void advanceGenerationPlan();
     void finishPlannedReview(const QString &nodeId, const QString &sessionId);
     struct GenerationPlan {
-        QStringList remaining;
+        QVector<GenerationPlanDialog::Request> remaining;
         QString workspace;
         QString sourceIdentity;
         AiProviderSettings provider;

@@ -1,6 +1,7 @@
 #include "app/generation_controller.h"
 #include "ai/fake_ai_client.h"
 #include "generation/project_scaffolder.h"
+#include "generation/review_store.h"
 #include <QCryptographicHash>
 #include <QDirIterator>
 #include <QFile>
@@ -25,6 +26,12 @@ BlueprintDocument document()
 QByteArray response()
 {
     return R"({"nodeId":"logic","summary":"done","files":[{"path":"src/modules/logic/implementation/worker.cpp","content":"// candidate"}]})";
+}
+bool openReview(const QString &workspace, const QString &generation)
+{
+    const GenerationResult result{"logic", "other", {{"src/modules/logic/implementation/worker.cpp", {}, "// other"}}};
+    return GenerationService::persistCandidate(workspace, generation, result, "offline", "prompt")
+        && ReviewStore::openInitial(workspace, generation, result, "identity");
 }
 QByteArray read(const QString &path) { QFile f(path); if (!f.open(QIODevice::ReadOnly)) return {}; return f.readAll(); }
 QMap<QString, QByteArray> fileHashes(const QString &root)
@@ -196,6 +203,109 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.path()+"/generated-project/src/modules/logic/implementation/worker.cpp"));
         QVERIFY(read(dir.path()+"/generation-manifest.json").contains("pending"));
     }
+    void runtimeRechecksContextAfterGeneratingSignal()
+    {
+        QTemporaryDir dir;
+        QPointer<ManualClient> client;
+        GenerationController controller([&](const AiProviderSettings &, QObject *parent) {
+            client = new ManualClient(parent);
+            return client.data();
+        });
+        bool valid = true;
+        connect(&controller, &GenerationController::stateChanged, this, [&](GenerationController::State state) {
+            if (state == GenerationController::State::Generating) valid = false;
+        });
+        QVERIFY(!controller.startRuntime(document(), "logic", dir.path(), {}, [&](QString *) { return valid; }));
+        QCOMPARE(controller.state(), GenerationController::State::Failed);
+        QVERIFY(client && client->last.requestId.isNull());
+        QVERIFY(!controller.candidateBatch());
+    }
+    void runtimeRechecksCapacityAfterGeneratingSignal()
+    {
+        QTemporaryDir dir;
+        QVERIFY(ProjectScaffolder::createRuntime(document(), dir.path()));
+        for (int i = 1; i <= 15; ++i) {
+            const auto id = QStringLiteral("review_%1").arg(i);
+            QVERIFY(openReview(dir.path(), id));
+            QVERIFY(GenerationService::cancelCandidate(dir.path(), id, "logic"));
+        }
+        QPointer<ManualClient> client;
+        GenerationController controller([&](const AiProviderSettings &, QObject *parent) {
+            client = new ManualClient(parent);
+            return client.data();
+        });
+        bool filled = false;
+        connect(&controller, &GenerationController::stateChanged, this, [&](GenerationController::State state) {
+            if (state == GenerationController::State::Generating) filled = openReview(dir.path(), "last");
+        });
+        QVERIFY(!controller.startRuntime(document(), "logic", dir.path(), {}));
+        QVERIFY(filled);
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), "logic"), ReviewStore::InitialStatus::HistoryFull);
+        QCOMPARE(controller.state(), GenerationController::State::Failed);
+        QVERIFY(client && client->last.requestId.isNull());
+    }
+    void runtimeRechecksReviewAfterResponseGuard_data()
+    {
+        QTest::addColumn<bool>("replace");
+        QTest::newRow("different-review") << true;
+        QTest::newRow("same-review-batch-cancelled") << false;
+    }
+    void runtimeRechecksReviewAfterResponseGuard()
+    {
+        QFETCH(bool, replace);
+        QTemporaryDir dir;
+        QVERIFY(ProjectScaffolder::createRuntime(document(), dir.path()));
+        QVERIFY(openReview(dir.path(), "original"));
+        ManualClient *client = nullptr;
+        GenerationController controller([&](const AiProviderSettings &, QObject *parent) {
+            return client = new ManualClient(parent);
+        });
+        bool replying = false;
+        bool changed = false;
+        QMap<QString, QByteArray> afterChange;
+        const auto guard = [&](QString *) {
+            // Another editor commits just after the UI checked the planned review.
+            if (replying) {
+                changed = replace ? openReview(dir.path(), "replacement")
+                                  : GenerationService::cancelCandidate(dir.path(), "original", "logic");
+                afterChange = fileHashes(dir.path());
+            }
+            return true;
+        };
+        QVERIFY(controller.startRuntime(document(), "logic", dir.path(), {}, guard));
+        replying = true;
+        client->reply();
+        QVERIFY(changed);
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), "logic"), ReviewStore::InitialStatus::Ready);
+        QCOMPARE(controller.state(), GenerationController::State::Failed);
+        QVERIFY(!controller.candidateBatch());
+        QCOMPARE(fileHashes(dir.path()), afterChange);
+    }
+    void runtimeRechecksUnreviewedBatchBeforeRequestAndPersistence()
+    {
+        QTemporaryDir dir;
+        ManualClient *client = nullptr;
+        int calls = 0;
+        GenerationController controller([&](const AiProviderSettings &, QObject *parent) {
+            ++calls;
+            client = new ManualClient(parent);
+            return client;
+        });
+        QVERIFY(controller.startRuntime(document(), "logic", dir.path(), {}));
+        QVERIFY(client && !client->last.requestId.isNull());
+        // A second process persisted a result but has not opened its review.
+        const GenerationResult other{"logic", "other", {{"src/modules/logic/implementation/worker.cpp", {}, "// other"}}};
+        QVERIFY(GenerationService::persistCandidate(dir.path(), "other", other, "offline", "prompt"));
+        const auto before = fileHashes(dir.path());
+        client->reply();
+        QCOMPARE(controller.state(), GenerationController::State::Failed);
+        QVERIFY(!controller.candidateBatch());
+        QCOMPARE(fileHashes(dir.path()), before);
+        QVERIFY(!controller.startRuntime(document(), "logic", dir.path(), {}));
+        QCOMPARE(calls, 1);
+        QCOMPARE(fileHashes(dir.path()), before);
+    }
+
     void sanitizedFailure_data()
     {
         QTest::addColumn<AiErrorKind>("kind");

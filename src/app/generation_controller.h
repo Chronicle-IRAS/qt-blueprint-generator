@@ -27,7 +27,7 @@ public:
     Q_ENUM(State)
     // The returned client is owned by the controller, even if the factory omits its parent.
     using ClientFactory = std::function<IAiClient *(const AiProviderSettings &, QObject *)>;
-    // Optional guard rechecked before scaffold/candidate persistence (omitted by legacy callers).
+    // Runtime generation rechecks this guard before scaffolding, dispatch and persistence.
     using ContextGuard = std::function<bool(QString *error)>;
     explicit GenerationController(QObject *parent = nullptr);
     explicit GenerationController(ClientFactory factory, QObject *parent = nullptr);

@@ -4,6 +4,7 @@
 #include "generation/project_scaffolder.h"
 #include "generation/prompt_compiler.h"
 #include "generation/review_feedback_formatter.h"
+#include "generation/review_lock.h"
 #include "generation/review_store.h"
 #include "generation/workspace_io.h"
 #include <QDir>
@@ -175,6 +176,14 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
             "- UiPage factory must construct the actual QWidget from the supplied Inputs. Please copy values the page retains: the factory's Inputs reference is valid only during the call; do not retain this reference for asynchronous UI work.\n"
             "- Runtime owns factory results and passes nullptr parents. Do not introduce a second owner or delete the returned objects.\n"
             "- The protected controller binds direct predecessor outputs by exact port name/type, executes logic in flow order, then shows the terminal page. End means startup assembly completed.\n");
+    ReviewStore::InitialRevision initialRevision;
+    if (mode == ProjectScaffolder::Mode::LinearRuntime) {
+        QString error;
+        if (ReviewStore::initialStatus(workspace, nodeId, &error, &initialRevision) != ReviewStore::InitialStatus::Ready) {
+            finish(State::Failed, QT_TR_NOOP("Cannot start a new review: %1"), error);
+            return false;
+        }
+    }
     if (!m_factory) return fail(QT_TR_NOOP("AI client is unavailable."));
     auto *session = new QObject(this);
     IAiClient *client = m_factory(provider, session);
@@ -195,30 +204,48 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
     const QUuid token = m_token = QUuid::createUuid();
     const QString generationId = QStringLiteral("generation_") + token.toString(QUuid::Id128);
     const QString capturedWorkspace = m_workspace;
+    const auto reviewUnchanged = [mode, capturedWorkspace, nodeId, initialRevision](QString *error) {
+        if (mode != ProjectScaffolder::Mode::LinearRuntime) return true;
+        ReviewStore::InitialRevision current;
+        if (ReviewStore::initialStatus(capturedWorkspace, nodeId, error, &current) != ReviewStore::InitialStatus::Ready)
+            return false;
+        if (current == initialRevision) return true;
+        *error = tr("The review changed during generation.");
+        return false;
+    };
+    const auto contextValid = [this, token, contextGuard = std::move(contextGuard)] {
+        if (!contextGuard) return true;
+        QString error;
+        const QPointer<GenerationController> guard(this);
+        const bool ok = contextGuard(&error);
+        if (!guard || m_token != token || m_state != State::Generating) return false;
+        if (!ok)
+            finish(State::Failed, error.isEmpty() ? QT_TR_NOOP("The generation context changed.")
+                                                   : QT_TR_NOOP("The generation context changed: %1"), error);
+        return ok;
+    };
     connect(service, &GenerationService::generationSucceeded, this,
             [this, token, document, capturedWorkspace, provider, prompt = *prompt, generationId, mode, scaffold,
-             contextGuard = std::move(contextGuard)]
-            (const QUuid &, const GenerationResult &result) {
-        if (m_token != token || m_state != State::Generating) return;
-        if (contextGuard) {
-            QString guardError;
-            const QPointer<GenerationController> guard(this);
-            const bool ok = contextGuard(&guardError);
-            if (!guard || m_token != token || m_state != State::Generating) return;
-            if (!ok) {
-                if (guardError.isEmpty())
-                    finish(State::Failed, QT_TR_NOOP("The generation context changed."));
-                else
-                    finish(State::Failed, QT_TR_NOOP("The generation context changed: %1"), guardError);
-                return;
-            }
-        }
+             contextValid, reviewUnchanged](const QUuid &, const GenerationResult &result) {
+        if (m_token != token || m_state != State::Generating || !contextValid()) return;
         if (!scaffold(document, capturedWorkspace, nullptr)) {
             finish(State::Failed, QT_TR_NOOP("The workspace scaffold changed during generation."));
             return;
         }
-        if (!GenerationService::persistCandidate(capturedWorkspace, generationId, result, provider.model, prompt)) {
-            finish(State::Failed, QT_TR_NOOP("The generated candidate could not be safely saved."));
+        // Another editor could have used the last review slot during the request.
+        // Serialize only the final check and write, never provider calls or UI signals.
+        QString reviewError;
+        const auto persist = [&] {
+            std::optional<WorkspaceIo::ReviewLock> lock;
+            if (mode == ProjectScaffolder::Mode::LinearRuntime) {
+                lock.emplace(capturedWorkspace, result.nodeId);
+                if (!lock->acquire(&reviewError) || !reviewUnchanged(&reviewError)) return false;
+            }
+            return GenerationService::persistCandidate(capturedWorkspace, generationId, result, provider.model, prompt);
+        };
+        if (!persist()) {
+            finish(State::Failed, reviewError.isEmpty() ? QT_TR_NOOP("The generated candidate could not be safely saved.")
+                                                         : QT_TR_NOOP("Cannot start a new review: %1"), reviewError);
             return;
         }
         const CandidateBatch batch{generationId, capturedWorkspace, result, mode};
@@ -255,6 +282,13 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
     const QPointer<GenerationController> guard(this);
     emit stateChanged(m_state);
     if (!guard || m_token != token || m_state != State::Generating) return true;
+    // A synchronous observer may have changed the active plan before dispatch.
+    if (!contextValid()) return false;
+    QString reviewError;
+    if (!reviewUnchanged(&reviewError)) {
+        finish(State::Failed, QT_TR_NOOP("Cannot start a new review: %1"), reviewError);
+        return false;
+    }
     service->generate(*prompt, nodeId, QDir(capturedWorkspace).filePath("candidates/" + generationId + '/' + nodeId));
     return true;
 }

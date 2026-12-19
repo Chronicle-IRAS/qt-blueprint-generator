@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonObject>
 #include <QString>
 #include <QVector>
 
@@ -52,6 +53,32 @@ struct ReviewSession {
 // authority for candidate files and decisions. Line ranges are 1-based and inclusive.
 class ReviewStore final {
 public:
+    enum class InitialStatus { Ready, HistoryFull, PendingBatch, Invalid };
+    // File decisions live in the manifest and need not change the review revision.
+    struct InitialRevision {
+        QString reviewId;
+        QString generationId;
+        qint64 revision = 0;
+        QJsonObject batch;
+
+        bool operator==(const InitialRevision &other) const {
+            return reviewId == other.reviewId && generationId == other.generationId
+                && revision == other.revision && batch == other.batch;
+        }
+        bool operator!=(const InitialRevision &other) const { return !(*this == other); }
+    };
+    struct InitialInspection {
+        InitialStatus status = InitialStatus::Invalid;
+        InitialRevision revision;
+        std::optional<ReviewSession> session;
+    };
+    // Reuse the plan's validated manifest and read the review only once. The current
+    // session remains available even when starting another lineage is blocked.
+    static InitialInspection inspectInitial(const QString &workspace, const QString &nodeId,
+                                             const QJsonObject &manifest, QString *error = nullptr);
+    // Read-only preflight for a new lineage. Never gate resuming or regenerating a review on this.
+    static InitialStatus initialStatus(const QString &workspace, const QString &nodeId,
+                                       QString *error = nullptr, InitialRevision *revision = nullptr);
     // An absent record returns nullopt with an empty error. An invalid record is an error.
     static std::optional<ReviewSession> loadLatest(const QString &workspace, const QString &nodeId,
                                                    QString *error = nullptr);

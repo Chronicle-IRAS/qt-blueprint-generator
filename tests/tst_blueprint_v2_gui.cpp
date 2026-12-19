@@ -8,6 +8,7 @@
 #include <QStatusBar>
 #include "ai/ai_client.h"
 #include "app/candidate_review_dialog.h"
+#include "generation/generation_service.h"
 #include "generation/project_scaffolder.h"
 #include "workspace/build_service.h"
 #include <QtTest>
@@ -2152,6 +2153,163 @@ private slots:
    QCOMPARE(requests, (QStringList{"compute", "compute"}));
    QVERIFY(v2AcceptAllCandidates(w));
    QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+ }
+
+ void generationPlanRequiresFreshConsentAfterAnotherWindowCancels_data() {
+   QTest::addColumn<bool>("retry");
+   QTest::addColumn<bool>("duringPreview");
+   QTest::addColumn<bool>("sameBatch");
+   QTest::newRow("new-then-cancelled") << false << false << false;
+   QTest::newRow("retry-then-cancelled-again") << true << false << false;
+   QTest::newRow("cancelled-during-preview") << false << true << false;
+   QTest::newRow("rejected-batch-then-cancelled") << true << false << true;
+ }
+ void generationPlanRequiresFreshConsentAfterAnotherWindowCancels() {
+   QFETCH(bool, retry);
+   QFETCH(bool, duringPreview);
+   QFETCH(bool, sameBatch);
+   QTemporaryDir project, workspace;
+   QStringList requests, otherRequests;
+   const auto factory = [](QStringList &calls) {
+       return [&calls](const AiProviderSettings &, QObject *parent) {
+           auto *client = new V2CandidateClient(parent);
+           client->requestedNodes = &calls;
+           return client;
+       };
+   };
+   MainWindow first(factory(requests)), other(factory(otherRequests));
+   QVERIFY(prepareGeneration(first, project, workspace.path()));
+   configure(other);
+   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
+   QVERIFY(v2Open(other, project.path(), v2GenerationFixture("trust.json")));
+   QTRY_VERIFY_WITH_TIMEOUT(other.isV2GenerationAvailable(), 20000);
+   v2SelectSourceIndex(other, 2);
+   const auto resolveResult = [&](bool rejectOnly = false) {
+       auto *generate = other.findChild<QAction *>("generateSelectedNodeAction");
+       if (!generate->isEnabled()) return false;
+       generate->trigger();
+       if (!v2WaitFor([&] { return other.findChild<CandidateReviewDialog *>(); })) return false;
+       auto *dialog = other.findChild<CandidateReviewDialog *>();
+       dialog->findChild<QListWidget *>("candidateFiles")->setCurrentRow(0);
+       auto *button = dialog->findChild<QPushButton *>(rejectOnly ? "rejectCandidateButton" : "cancelRemainingButton");
+       if (!button || !button->isEnabled()) return false;
+       button->click();
+       if (rejectOnly) dialog->close();
+       return v2WaitFor([&] { return !other.findChild<CandidateReviewDialog *>(); });
+   };
+   if (retry) QVERIFY(resolveResult(sameBatch));
+   QVERIFY(v2UseGenerationPlan(first, [&](const PlanControls &ui) {
+       auto *result = ui.nodes->item(1);
+       QCOMPARE(result->checkState(), retry ? Qt::Unchecked : Qt::Checked);
+       if (retry) result->setCheckState(Qt::Checked);
+       if (duringPreview) QVERIFY(resolveResult());
+       ui.start->click();
+   }));
+   QTRY_VERIFY(first.findChild<CandidateReviewDialog *>());
+   if (sameBatch) {
+       // A second reviewer can cancel the batch without changing the review revision.
+       const auto review = ReviewStore::loadLatest(workspace.path(), "result");
+       QVERIFY(review && !review->versions.isEmpty());
+       QVERIFY(GenerationService::cancelCandidate(workspace.path(), review->versions.last().generationId, "result"));
+   } else if (!duringPreview) {
+       QVERIFY(resolveResult());
+   }
+   QCOMPARE(otherRequests, QStringList(retry && !sameBatch ? 2 : 1, QStringLiteral("result")));
+   const auto cancelled = read(workspace.filePath("reviews/result.json"));
+   QVERIFY(!cancelled.isEmpty());
+   QVERIFY(v2AcceptAllCandidates(first));
+   auto *plan = first.findChild<QAction *>("generationPlanAction");
+   QTRY_VERIFY(plan->isEnabled() || requests.size() > 1);
+   QCOMPARE(requests, QStringList{"compute"});
+   QCOMPARE(read(workspace.filePath("reviews/result.json")), cancelled);
+
+   // Only a fresh plan can authorize a retry of the replacement review.
+   QVERIFY(v2UseGenerationPlan(first, [](const PlanControls &ui) {
+       QCOMPARE(ui.nodes->item(1)->checkState(), Qt::Unchecked);
+       QVERIFY(!ui.start->isEnabled());
+       ui.nodes->setCurrentRow(1);
+       QTest::keyClick(ui.nodes, Qt::Key_Space);
+       QCOMPARE(ui.nodes->item(1)->checkState(), Qt::Checked);
+       QVERIFY(ui.start->isEnabled());
+       ui.start->click();
+   }));
+   QTRY_VERIFY(first.findChild<CandidateReviewDialog *>());
+   QCOMPARE(requests, (QStringList{"compute", "result"}));
+   QVERIFY(v2AcceptAllCandidates(first));
+   QTRY_VERIFY(!first.findChild<CandidateReviewDialog *>());
+ }
+
+ void generationPlanDiscardsLateReplyAfterAnotherWindowCancels() {
+   QTemporaryDir project, workspace;
+   QPointer<V2DeferredClient> client;
+   MainWindow first([&](const AiProviderSettings &, QObject *parent) {
+       client = new V2DeferredClient(parent);
+       return client.data();
+   });
+   MainWindow other([](const AiProviderSettings &, QObject *parent) { return new V2CandidateClient(parent); });
+   QVERIFY(prepareGeneration(first, project, workspace.path()));
+   configure(other);
+   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
+   QVERIFY(v2Open(other, project.path(), v2GenerationFixture("trust.json")));
+   QTRY_VERIFY_WITH_TIMEOUT(other.isV2GenerationAvailable(), 20000);
+   v2SelectSourceIndex(other, 1);
+   QVERIFY(v2UseGenerationPlan(first, [](const PlanControls &ui) { ui.start->click(); }));
+   QTRY_VERIFY(client && !client->request.requestId.isNull());
+   other.findChild<QAction *>("generateSelectedNodeAction")->trigger();
+   QTRY_VERIFY(other.findChild<CandidateReviewDialog *>());
+   other.findChild<QPushButton *>("cancelRemainingButton")->click();
+   QTRY_VERIFY(!other.findChild<CandidateReviewDialog *>());
+   const auto cancelled = files(workspace.path());
+   QVERIFY(client);
+   client->replyWithFixture();
+   auto *plan = first.findChild<QAction *>("generationPlanAction");
+   QTRY_VERIFY(plan->isEnabled() || first.findChild<CandidateReviewDialog *>());
+   QVERIFY(!first.findChild<CandidateReviewDialog *>());
+   QCOMPARE(files(workspace.path()), cancelled);
+ }
+
+ void generationPlanChecksHistoryBeforeSending() {
+   QTemporaryDir project, workspace;
+   QStringList requests;
+   MainWindow w([&](const AiProviderSettings &, QObject *parent) {
+       auto *client = new V2CandidateClient(parent);
+       client->requestedNodes = &requests;
+       return client;
+   });
+   QVERIFY(prepareGeneration(w, project, workspace.path()));
+   auto *generate = w.findChild<QAction *>("generateSelectedNodeAction");
+   for (int i = 0; i < 16; ++i) {
+       QVERIFY(generate->isEnabled());
+       generate->trigger();
+       QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+       if (i == 15) {
+           // A full history still permits resuming the pending final review.
+           w.findChild<CandidateReviewDialog *>()->close();
+           QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+           QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) {
+               ui.nodes->setCurrentRow(0);
+               QVERIFY(ui.resume->isEnabled());
+               ui.resume->click();
+           }));
+           QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+       }
+       w.findChild<QPushButton *>("cancelRemainingButton")->click();
+       QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+   }
+   QCOMPARE(requests.size(), 16);
+   const auto before = files(workspace.path());
+   QVERIFY(v2UseGenerationPlan(w, [](const PlanControls &ui) {
+       auto *full = ui.nodes->item(0);
+       QVERIFY(!full->flags().testFlag(Qt::ItemIsUserCheckable));
+       QVERIFY(full->text().contains(GenerationPlanDialog::tr("Review history full. Use a new workspace.")));
+       QCOMPARE(ui.nodes->item(1)->checkState(), Qt::Checked);
+       ui.nodes->item(1)->setCheckState(Qt::Unchecked);
+       QVERIFY(!ui.start->isEnabled());
+   }));
+   generate->trigger();
+   QCoreApplication::processEvents();
+   QCOMPARE(requests.size(), 16);
+   QCOMPARE(files(workspace.path()), before);
  }
 
  void generationPlanStopsOnModifiedAcceptanceAndMissingReview() {

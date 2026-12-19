@@ -7,7 +7,6 @@
 #include "app/blueprint_welcome_panel.h"
 #include "app/blueprint_v2_edit_dialog.h"
 #include "app/editor_example.h"
-#include "app/generation_plan_dialog.h"
 #include "workspace/runtime_launcher.h"
 #include "ui/theme.h"
 
@@ -2816,15 +2815,14 @@ void MainWindow::advanceGenerationPlan()
         || m_projectEpoch != plan.projectEpoch || m_v2DocumentEpoch != plan.documentEpoch
         || m_v2SemanticEpoch != plan.semanticEpoch || plan.workspace != m_workspacePathEdit->text().trimmed()
         || !sameProvider(settings, plan.provider)
-        || m_buildService->isRunning() || m_runtime->isRunning()
-        || !GenerationPlanDialog::canRequest(plan.workspace, plan.remaining.first(), plan.sourceIdentity)) {
+        || m_buildService->isRunning() || m_runtime->isRunning()) {
         m_plan.reset();
         m_v2View->setOperationStatus(tr("Generation stopped. Check the project, workspace and model before continuing."));
         updateGenerationUi();
         return;
     }
     // A provider may synchronously fail and clear the queue.
-    const auto id = plan.remaining.first();
+    const auto id = plan.remaining.first().nodeId;
     generateNode(id);
     if (m_plan && !m_reviewDialog && !m_v2ActiveGeneration) {
         m_plan.reset();
@@ -2834,7 +2832,7 @@ void MainWindow::advanceGenerationPlan()
 
 void MainWindow::finishPlannedReview(const QString &nodeId, const QString &sessionId)
 {
-    if (!m_plan || m_plan->remaining.isEmpty() || m_plan->remaining.first() != nodeId) return;
+    if (!m_plan || m_plan->remaining.isEmpty() || m_plan->remaining.first().nodeId != nodeId) return;
     if (!GenerationPlanDialog::accepted(m_plan->workspace, nodeId, m_plan->sourceIdentity, sessionId)) {
         m_plan.reset();
         m_v2View->setOperationStatus(tr("Queue stopped. Open the generation plan to review outstanding files."));
@@ -2900,8 +2898,16 @@ void MainWindow::generateNode(const QString &nodeId)
         return;
     const QString workspace = m_workspacePathEdit->text().trimmed();
     QString pathError;
-    if (!validateV2OutputPath(workspace, /*mustExist=*/true, compiled.directory, compiled.canonicalDirectory,
-                              tr("Generated workspace"), &pathError)) {
+    const bool validPath = validateV2OutputPath(workspace, /*mustExist=*/true, compiled.directory,
+                                                compiled.canonicalDirectory, tr("Generated workspace"), &pathError);
+    if (validPath && !m_plan) {
+        // Leave invalid workspaces to the scaffold checks below. They can name
+        // the exact untracked or modified file that prevented generation.
+        const auto initial = ReviewStore::initialStatus(workspace, nodeId);
+        if (initial == ReviewStore::InitialStatus::HistoryFull || initial == ReviewStore::InitialStatus::PendingBatch)
+            pathError = GenerationPlanDialog::initialRequestError(initial);
+    }
+    if (!validPath || !pathError.isEmpty()) {
         m_v2LastGenerationError = pathError;
         statusBar()->showMessage(pathError);
         m_v2View->setOperationStatus(pathError);
@@ -2934,12 +2940,23 @@ void MainWindow::generateNode(const QString &nodeId)
     updateV2BlueprintWatcher();
 
     QPointer<MainWindow> owner(this);
-    auto contextGuard = [owner, session](QString *error) -> bool {
+    const auto planned = m_plan ? std::optional{m_plan->remaining.first()} : std::nullopt;
+    auto contextGuard = [owner, session, planned](QString *error) -> bool {
         if (!owner) {
             if (error) *error = MainWindow::tr("The Blueprint window is no longer available.");
             return false;
         }
-        return owner->verifyV2SessionContext(session, error, /*invalidateOnFailure=*/true);
+        if (!owner->verifyV2SessionContext(session, error, /*invalidateOnFailure=*/true)) return false;
+        // Check the exact review displayed in the preview, before sending and
+        // again before persisting. Another instance may have cancelled a retry.
+        if (planned && (!owner->m_plan || !GenerationPlanDialog::canRequest(
+                session.workspace, *planned, owner->m_plan->sourceIdentity))) {
+            const auto reason = GenerationPlanDialog::tr("Review changed. Reopen the generation plan to confirm.");
+            owner->m_v2View->setOperationStatus(reason);
+            if (error) *error = reason;
+            return false;
+        }
+        return true;
     };
     const bool started = m_generationController->startRuntime(
         m_generationSnapshot, m_generationNodeId, workspace, session.provider,
@@ -3326,7 +3343,7 @@ void MainWindow::updateGenerationUi()
         }
         if (m_plan)
             status = tr("Queue %1/%2 · %3").arg(m_plan->total - m_plan->remaining.size() + 1)
-                         .arg(m_plan->total).arg(m_plan->remaining.first());
+                         .arg(m_plan->total).arg(m_plan->remaining.first().nodeId);
         m_generationStatus->setText(status);
         m_generationStatus->setToolTip(tooltip);
         return;

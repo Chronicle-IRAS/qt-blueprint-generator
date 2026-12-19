@@ -150,6 +150,8 @@ bool GenerationService::rejectCandidate(const QString &workspace, const QString 
                                         const QString &path, QString *error)
 {
     if (error) error->clear();
+    ReviewLock lock(workspace, node);
+    if (!lock.acquire(error)) return false;
     QJsonObject manifest, batch, file;
     if (!loadManifest(workspace, manifest, error) || !pendingBatch(manifest, generation, node, batch, error)
         || !pendingFile(manifest, batch, node, path, file, error)) return false;
@@ -160,6 +162,8 @@ bool GenerationService::rejectCandidate(const QString &workspace, const QString 
 bool GenerationService::cancelCandidate(const QString &workspace, const QString &generation, const QString &node, QString *error)
 {
     if (error) error->clear();
+    ReviewLock lock(workspace, node);
+    if (!lock.acquire(error)) return false;
     QJsonObject manifest, batch;
     if (!loadManifest(workspace, manifest, error) || !pendingBatch(manifest, generation, node, batch, error)) return false;
     batch["state"] = "cancelled";

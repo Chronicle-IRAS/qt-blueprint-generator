@@ -318,6 +318,16 @@ std::optional<Store> parseStore(const QString &nodeId, const QByteArray &bytes, 
     return store;
 }
 
+bool readStore(const QString &workspace, const QString &nodeId, std::optional<Store> &store, QString *error)
+{
+    if (error) error->clear();
+    std::optional<QByteArray> bytes;
+    if (!readRaw(workspace, nodeId, bytes, error)) return false;
+    if (!bytes) { store.reset(); return true; }
+    store = parseStore(nodeId, *bytes, error);
+    return store.has_value();
+}
+
 std::optional<ReviewSession> sessionFromStore(const Store &store)
 {
     if (store.lineages.isEmpty()) return std::nullopt;
@@ -466,6 +476,30 @@ bool alreadyHasGeneration(const Store &store, const QString &generationId)
     return false;
 }
 
+ReviewStore::InitialStatus classifyInitial(const QString &nodeId, const std::optional<Store> &store,
+                                          const QJsonObject &manifest)
+{
+    using Status = ReviewStore::InitialStatus;
+    if (manifest.isEmpty() && !store) return Status::Ready; // Before the first scaffold.
+    if (!manifest.value("modules").toArray().contains(nodeId)
+        || (store && manifest.value("blueprintSha256") != store->blueprintSha256))
+        return Status::Invalid;
+    // Persistence precedes review creation. A pending file can belong to an older
+    // version, so check all lineages before treating its batch as unlinked.
+    const auto batches = manifest.value("batches").toObject();
+    for (auto it = batches.begin(); it != batches.end(); ++it) {
+        const auto batch = it.value().toObject();
+        if (batch.value("nodeId") != nodeId || batch.value("state") != "active") continue;
+        const auto files = batch.value("files").toObject();
+        for (const auto &file : files) {
+            if (file.toObject().value("state") != "pending") continue;
+            if (!store || !alreadyHasGeneration(*store, it.key())) return Status::PendingBatch;
+            break;
+        }
+    }
+    return store && store->lineages.size() >= kMaxLineages ? Status::HistoryFull : Status::Ready;
+}
+
 QSet<QString> currentGenerationIds(const Store &store)
 {
     QSet<QString> ids;
@@ -579,19 +613,46 @@ bool sessionsEqual(const ReviewSession &left, const ReviewSession &right)
 
 } // namespace
 
+ReviewStore::InitialInspection ReviewStore::inspectInitial(const QString &workspace, const QString &nodeId,
+                                                           const QJsonObject &manifest, QString *error)
+{
+    std::optional<Store> store;
+    if (!readStore(workspace, nodeId, store, error)) return {};
+    InitialInspection inspection;
+    inspection.status = classifyInitial(nodeId, store, manifest);
+    if (store) {
+        inspection.session = sessionFromStore(*store);
+        const auto &session = *inspection.session;
+        const auto &generation = session.versions.constLast().generationId;
+        inspection.revision = {session.id, generation, session.revision,
+                               manifest.value("batches").toObject().value(generation).toObject()};
+    }
+    return inspection;
+}
+
+ReviewStore::InitialStatus ReviewStore::initialStatus(const QString &workspace, const QString &nodeId,
+                                                      QString *error, InitialRevision *revision)
+{
+    if (revision) *revision = {};
+    QJsonObject manifest;
+    if (!QDir(workspace).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)
+        && !loadManifest(workspace, manifest, error)) return InitialStatus::Invalid;
+    const auto inspection = inspectInitial(workspace, nodeId, manifest, error);
+    if (revision) *revision = inspection.revision;
+    const auto status = inspection.status;
+    if (status == InitialStatus::HistoryFull) fail(error, QStringLiteral("Review history is full"));
+    if (status == InitialStatus::PendingBatch) fail(error, QStringLiteral("A pending batch has no review"));
+    if (status == InitialStatus::Invalid && error && error->isEmpty())
+        fail(error, QStringLiteral("Review history does not match the workspace"));
+    return status;
+}
+
 std::optional<ReviewSession> ReviewStore::loadLatest(const QString &workspace, const QString &nodeId,
                                                      QString *error)
 {
-    if (error) error->clear();
-    if (!safeId(nodeId)) { fail(error, QStringLiteral("Invalid node ID")); return std::nullopt; }
-    std::optional<QByteArray> bytes;
-    if (!readRaw(workspace, nodeId, bytes, error)) return std::nullopt;
-    if (!bytes) return std::nullopt; // Absent record: nullopt with an empty error.
-    auto store = parseStore(nodeId, *bytes, error);
-    if (!store) return std::nullopt;
-    auto session = sessionFromStore(*store);
-    if (!session) { fail(error, QStringLiteral("Review metadata has no lineage")); return std::nullopt; }
-    return session;
+    std::optional<Store> store;
+    if (!readStore(workspace, nodeId, store, error) || !store) return std::nullopt;
+    return sessionFromStore(*store);
 }
 
 std::optional<ReviewSession> ReviewStore::openInitial(const QString &workspace, const QString &generationId,
