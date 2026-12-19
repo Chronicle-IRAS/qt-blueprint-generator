@@ -1032,6 +1032,7 @@ bool MainWindow::isV2WriteInFlight() const {
 void MainWindow::cancelV2Load() {
     if (isV2WriteInFlight()) return;
     ++m_v2LoadSerial;
+    m_creatingExample = false;
     m_pendingV2Directory.clear();
     m_pendingV2SaveSourceText.clear();
     m_pendingV2SaveExpectedSha256.clear();
@@ -1501,6 +1502,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             && returnedResultSha == expectedSha;
         const bool success = transportOk && payloadMatches;
         if (success) {
+            const bool leavingExample = m_offlineProject;
             resetProjectGenerationContext();
             cancelV2Catalog();
             ++m_v2InteractionEpoch;
@@ -1508,8 +1510,6 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             ++m_v2SemanticEpoch;
             clearV2Resume();
             m_v2Directory = targetDir;
-            m_offlineProject = EditorExample::isOfflineDirectory(targetDir)
-                || !EditorExample::pairedWorkspace(targetDir).isEmpty();
             m_v2CanonicalDirectory = resolveCanonicalPath(targetDir);
             m_v2Baseline = reply;
             m_v2Baseline["writable"] = true;
@@ -1525,6 +1525,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             m_v2CompileErrorCode.clear();
             m_v2LastGenerationError.clear();
             m_v2CompileState = V2CompileState::None;
+            const auto workspaceWarning = restoreExampleWorkspace(leavingExample);
             BlueprintV2Layout existingLayout;
             bool foundLayout = false;
             QString layoutError;
@@ -1547,7 +1548,8 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             }
             statusBar()->showMessage(copied ? tr("Blueprint saved to new directory.")
                 : tr("Blueprint saved, but its layout was not copied. %1").arg(layoutError));
-            if (m_v2View) m_v2View->setOperationStatus(statusBar()->currentMessage());
+            if (m_v2View) m_v2View->setOperationStatus(workspaceWarning.isEmpty()
+                ? statusBar()->currentMessage() : workspaceWarning);
             updateModePermissions();
             updateProjectTitle();
             const quint64 savedEpoch = m_projectEpoch;
@@ -1670,6 +1672,7 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     if(!alreadyConfirmed){
         if(!m_workspaceBrowser->requestCanDiscardChanges()||serial!=m_v2LoadSerial){emit v2LoadFinished(false);return;}
     }
+    const bool leavingExample = m_offlineProject;
     resetProjectGenerationContext();
     cancelV2Catalog();
     ++m_v2InteractionEpoch;
@@ -1682,8 +1685,6 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     if (!m_v2Mode) m_blueprintToolbar->show();
     layout()->activate();
     m_v2Mode=true;m_v2Directory=directory;m_v2CanonicalDirectory=resolveCanonicalPath(directory);m_v2Registry=registry;m_v2Baseline=reply;m_v2Accepted=reply;m_v2Edits={};m_v2Uncertain=false;
-    const auto exampleWorkspace = EditorExample::pairedWorkspace(directory);
-    m_offlineProject = !exampleWorkspace.isEmpty() || EditorExample::isOfflineDirectory(directory);
     m_v2EditorError.clear();
     m_v2CatalogNodes = {};
     m_v2History.reset(reply);
@@ -1694,14 +1695,7 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     m_v2CompileErrorCode.clear();
     m_v2LastGenerationError.clear();
     m_v2CompileState = V2CompileState::None;
-    // Reopening may select an existing review, but only openOfflineExample
-    // is allowed to populate a newly created workspace.
-    if (!exampleWorkspace.isEmpty()
-        && QFileInfo(QDir(exampleWorkspace).filePath("generation-manifest.json")).isFile()) {
-        m_exampleWorkspace = exampleWorkspace;
-        m_workspacePathEdit->setText(exampleWorkspace);
-        applyWorkspacePathEdit();
-    }
+    const auto workspaceWarning = restoreExampleWorkspace(leavingExample);
     BlueprintV2Layout loadedLayout;
     bool layoutFound = false;
     QString layoutError;
@@ -1729,6 +1723,7 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
         m_v2View->openDocument(reply["readResult"].toObject(),
                                (layoutOpened && layoutFound) ? &loadedLayout : nullptr);
     }
+    if (!workspaceWarning.isEmpty()) m_v2View->setOperationStatus(workspaceWarning);
     updateProjectTitle();
     if (!layoutOpened) {
         statusBar()->showMessage(
@@ -1980,6 +1975,37 @@ void MainWindow::chooseNewV2Project() {
         createV2Project(dialog.directory(), dialog.projectId(), dialog.projectName(), dialog.targetId(), dialog.registry());
     }
 }
+QString MainWindow::restoreExampleWorkspace(bool leavingExample)
+{
+    // Re-check the actual directories after asynchronous loading or setup.
+    // Only openOfflineExample may populate a newly created workspace.
+    const auto example = EditorExample::pairedPaths(m_v2Directory);
+    m_offlineProject = m_offlineProject || example.has_value()
+        || EditorExample::isOfflineDirectory(m_v2Directory);
+    if (!m_offlineProject && !leavingExample) return {};
+
+    // Never inherit a different project's build cache or export destination.
+    m_exampleWorkspace.clear();
+    m_buildDirectoryEdit->clear();
+    m_exportTargetEdit->clear();
+    const bool hasReview = example
+        && QFileInfo(QDir(example->workspace).filePath("generation-manifest.json")).isFile();
+    m_workspacePathEdit->setText(hasReview ? example->workspace : QString());
+    applyWorkspacePathEdit();
+    if (!m_offlineProject) return {};
+    if (!hasReview && m_creatingExample)
+        return tr("Preparing the offline review…");
+    if (!hasReview || m_workspacePathEdit->text() != example->workspace)
+        return tr("The offline review workspace is unavailable. Create a fresh example from the welcome screen.");
+
+    m_exampleWorkspace = example->workspace;
+    m_buildDirectoryEdit->setText(example->build);
+    m_exportTargetEdit->setText(example->exportDirectory);
+    if (example->build.isEmpty() || example->exportDirectory.isEmpty())
+        return tr("Some example folders could not be verified. Choose the missing paths in Output settings before building or exporting.");
+    return {};
+}
+
 void MainWindow::openOfflineExample(const QString &parentDirectory)
 {
     if (m_v2Mode || !m_v2Operation.isEmpty() || m_buildService->isRunning()
@@ -2001,9 +2027,12 @@ void MainWindow::openOfflineExample(const QString &parentDirectory)
     openV2Project(paths->project, paths->bundle);
     if (m_v2Operation != QLatin1String("load") || m_pendingV2Directory != paths->project)
         return;
+    m_creatingExample = true;
     connect(this, &MainWindow::v2CompileFinished, this,
             [this, paths = *paths, serial = m_v2LoadSerial, epoch = m_projectEpoch + 1](bool ok) {
-        if (!ok || serial != m_v2LoadSerial || epoch != m_projectEpoch || !canUseV2BuildExport()
+        if (serial != m_v2LoadSerial) return;
+        m_creatingExample = false;
+        if (!ok || epoch != m_projectEpoch || !canUseV2BuildExport()
             || m_v2Directory != paths.project || m_v2CompileContext->sourceSha256 != EditorExample::sourceDigest())
             return;
         const auto &context = *m_v2CompileContext;
@@ -2014,17 +2043,11 @@ void MainWindow::openOfflineExample(const QString &parentDirectory)
             m_v2View->setOperationStatus(tr("Could not prepare the offline review. %1").arg(detail));
             return;
         }
-        m_workspacePathEdit->setText(paths.workspace);
-        applyWorkspacePathEdit();
-        if (m_workspacePathEdit->text() != paths.workspace) {
-            updateGenerationUi();
-            return;
-        }
-        m_exampleWorkspace = paths.workspace;
-        m_buildDirectoryEdit->setText(paths.build);
-        m_exportTargetEdit->setText(paths.exportDirectory);
+        const auto warning = restoreExampleWorkspace(false);
         updateGenerationUi();
-        m_v2View->setOperationStatus(tr("Offline example ready. Review Compute and Result on the toolbar, accept each file, then build."));
+        m_v2View->setOperationStatus(warning.isEmpty()
+            ? tr("Offline example ready. Review Compute and Result on the toolbar, accept each file, then build.")
+            : warning);
     }, Qt::SingleShotConnection);
 }
 

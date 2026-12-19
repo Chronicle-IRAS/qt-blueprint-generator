@@ -454,6 +454,141 @@ private slots:
         QVERIFY(!w.isModified());
     }
 
+    void offlineExampleRechecksOutputsAfterLoading()
+    {
+        QTemporaryDir parent;
+        QVERIFY(parent.isValid());
+        MainWindow window;
+        window.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY), 25000);
+        // Replace the directory in the load callback, before the initial compile starts.
+        connect(&window, &MainWindow::v2LoadFinished, &window, [&](bool ok) {
+            QVERIFY(ok);
+            auto root = QFileInfo(window.projectDirectory()).absoluteDir();
+            QVERIFY(root.rename("build", "original-build"));
+            QVERIFY(root.mkdir("build"));
+        }, Qt::SingleShotConnection);
+        QSignalSpy compiled(&window, &MainWindow::v2CompileFinished);
+        window.openOfflineExample(parent.path());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+        QVERIFY(compiled.first().first().toBool());
+        const auto root = QFileInfo(window.projectDirectory()).absoluteDir();
+        QCOMPARE(window.findChild<QLineEdit *>("workspacePathEdit")->text(), root.filePath("workspace"));
+        QVERIFY(window.findChild<QLineEdit *>("buildDirectoryEdit")->text().isEmpty());
+        QCOMPARE(window.findChild<QLineEdit *>("exportTargetEdit")->text(), root.filePath("export"));
+        QVERIFY(QDir(root.filePath("build")).isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System));
+        QVERIFY(ReviewStore::loadLatest(root.filePath("workspace"), "compute").has_value());
+        auto *review = window.findChild<QAction *>("reviewExampleComputeAction");
+        QVERIFY(review && review->isVisible() && review->isEnabled());
+    }
+
+    void savingExampleAsOrdinaryProjectClearsPaths()
+    {
+        QTemporaryDir parent, target;
+        QVERIFY(parent.isValid() && target.isValid());
+        int requests = 0;
+        MainWindow window([&](const AiProviderSettings &, QObject *owner) {
+            return new CountingClient(requests, owner);
+        });
+        window.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY), 25000);
+        QSignalSpy compiled(&window, &MainWindow::v2CompileFinished);
+        window.openOfflineExample(parent.path());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+        QVERIFY(compiled.takeFirst().first().toBool());
+        const auto fields = {"workspacePathEdit", "buildDirectoryEdit", "exportTargetEdit"};
+        for (auto name : fields)
+            QVERIFY(!window.findChild<QLineEdit *>(name)->text().isEmpty());
+        QSignalSpy saved(&window, &MainWindow::v2SaveAsFinished);
+        QVERIFY(window.saveProjectAs(target.path()));
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 30000);
+        QVERIFY(saved.first().first().toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+        QVERIFY(compiled.first().first().toBool());
+        QCOMPARE(window.projectDirectory(), target.path());
+        for (auto name : fields)
+            QVERIFY(window.findChild<QLineEdit *>(name)->text().isEmpty());
+        QVERIFY(window.isV2GenerationAvailable());
+        auto *plan = window.findChild<QAction *>("generationPlanAction");
+        QVERIFY(plan && plan->isVisible() && plan->isEnabled());
+        QCOMPARE(requests, 0);
+    }
+
+    void reopeningExampleWithoutManifestDoesNotPrepareReviews()
+    {
+        QTemporaryDir parent;
+        QVERIFY(parent.isValid());
+        const auto paths = EditorExample::create(parent.path());
+        QVERIFY(paths.has_value());
+        int requests = 0;
+        MainWindow window([&](const AiProviderSettings &, QObject *owner) {
+            return new CountingClient(requests, owner);
+        });
+        QVERIFY(EditorFixture::open(window, paths->project));
+        for (auto name : {"workspacePathEdit", "buildDirectoryEdit", "exportTargetEdit"})
+            QVERIFY(window.findChild<QLineEdit *>(name)->text().isEmpty());
+        const auto status = window.findChild<QLabel *>("v2OperationStatus")->text();
+        QVERIFY2(status.contains("offline review", Qt::CaseInsensitive), qPrintable(status));
+        QVERIFY(!window.findChild<QAction *>("reviewExampleComputeAction")->isVisible());
+        QVERIFY(!window.findChild<QAction *>("generationPlanAction")->isEnabled());
+        QVERIFY(!window.isV2GenerationAvailable());
+        QCOMPARE(requests, 0);
+        for (const auto &path : {paths->workspace, paths->build, paths->exportDirectory})
+            QVERIFY(QDir(path).isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System));
+    }
+
+    void pairedExampleOutputsRequireOriginalDirectories()
+    {
+        QTemporaryDir parent;
+        QVERIFY(parent.isValid());
+        const auto example = EditorExample::create(parent.path());
+        QVERIFY(example);
+        QDir root = QFileInfo(example->project).absoluteDir();
+        const auto marker = root.filePath(".qtblueprint-offline-example.json");
+        const auto original = EditorFixture::read(marker);
+        const auto check = [&](const QString &build, const QString &output) {
+            const auto pair = EditorExample::pairedPaths(example->project);
+            QVERIFY(pair);
+            QCOMPARE(pair->workspace, example->workspace);
+            QCOMPARE(EditorExample::pairedWorkspace(example->project), example->workspace);
+            QCOMPARE(pair->build, build);
+            QCOMPARE(pair->exportDirectory, output);
+            QVERIFY(EditorExample::isOfflineDirectory(example->project));
+        };
+        check(example->build, example->exportDirectory);
+
+        // Old markers identify only the project and workspace. Existing output
+        // folders alone are insufficient, and reopening never upgrades metadata.
+        auto record = QJsonDocument::fromJson(original).object();
+        record.remove("build");
+        record.remove("export");
+        const auto legacy = WorkspaceIo::json(record);
+        QFile file(marker);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(legacy), legacy.size());
+        file.close();
+        check({}, {});
+        QCOMPARE(EditorFixture::read(marker), legacy);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(original), original.size());
+        file.close();
+
+        QVERIFY(root.rename("build", "old-build"));
+        QVERIFY(root.mkdir("build"));
+        check({}, example->exportDirectory);
+        QVERIFY(root.rename("export", "old-export"));
+        check({}, {});
+        QVERIFY(!root.exists("export"));
+        QVERIFY(QDir(example->build).isEmpty());
+#ifdef Q_OS_WIN
+        QCOMPARE(QProcess::execute("cmd.exe", {"/c", "mklink", "/J", QDir::toNativeSeparators(example->exportDirectory),
+                                               QDir::toNativeSeparators(root.filePath("old-export"))}), 0);
+#else
+        QVERIFY(QFile::link(root.filePath("old-export"), example->exportDirectory));
+#endif
+        // The link resolves to the original identity but must not be restored.
+        check({}, {});
+        QCOMPARE(EditorFixture::read(marker), original);
+    }
+
     void offlineExampleSurvivesReopenAndWorkspaceChanges_data()
     {
         QTest::addColumn<bool>("legacy");
@@ -509,16 +644,30 @@ private slots:
             checkOfflineGeneration(first, requests);
 
             MainWindow second(factory);
+            // Switching projects must not carry existing build/export targets
+            // into an offline example, even if its old marker lacks their IDs.
+            QVERIFY(EditorFixture::install(second, ordinaryProject.path()));
+            QVERIFY(second.createOutputFolders(parent.path()));
+            QVERIFY(!second.findChild<QLineEdit *>("exportTargetEdit")->text().isEmpty());
             QVERIFY(EditorFixture::open(second, project));
             auto *path = second.findChild<QLineEdit *>("workspacePathEdit");
             QCOMPARE(path->text(), workspace);
+            const auto root = QFileInfo(project).absoluteDir();
+            QCOMPARE(second.findChild<QLineEdit *>("buildDirectoryEdit")->text(),
+                     legacy ? QString() : root.filePath("build"));
+            QCOMPARE(second.findChild<QLineEdit *>("exportTargetEdit")->text(),
+                     legacy ? QString() : root.filePath("export"));
+            if (legacy)
+                QVERIFY(!second.findChild<QLabel *>("v2OperationStatus")->text().isEmpty());
             checkOfflineGeneration(second, requests);
             path->setText(ordinaryWorkspace.path());
             checkOfflineGeneration(second, requests);
             QVERIFY(QDir(ordinaryWorkspace.path()).isEmpty());
 
             // Identical Blueprint bytes in an ordinary project are eligible for AI.
-            QVERIFY(EditorFixture::install(second, ordinaryProject.path()));
+            QVERIFY(EditorFixture::open(second, ordinaryProject.path()));
+            QVERIFY(second.findChild<QLineEdit *>("buildDirectoryEdit")->text().isEmpty());
+            QVERIFY(second.findChild<QLineEdit *>("exportTargetEdit")->text().isEmpty());
             path->setText(workspace);
             QVERIFY(second.findChild<QAction *>("prepareOutputAction")->isEnabled());
             checkOfflineGeneration(second, requests);
@@ -536,6 +685,11 @@ private slots:
         source.close();
         MainWindow restarted(factory);
         QVERIFY(EditorFixture::open(restarted, project));
+        const auto root = QFileInfo(project).absoluteDir();
+        QCOMPARE(restarted.findChild<QLineEdit *>("buildDirectoryEdit")->text(),
+                 legacy ? QString() : root.filePath("build"));
+        QCOMPARE(restarted.findChild<QLineEdit *>("exportTargetEdit")->text(),
+                 legacy ? QString() : root.filePath("export"));
         restarted.findChild<QLineEdit *>("workspacePathEdit")->setText(ordinaryWorkspace.path());
         checkOfflineGeneration(restarted, requests);
         QCOMPARE(EditorFixture::read(source.fileName()), edited);

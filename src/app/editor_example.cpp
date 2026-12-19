@@ -48,9 +48,12 @@ bool writeMarker(const QDir &root, const Paths &paths)
 {
     const auto project = WorkspaceFilePolicy::entryIdentity(paths.project);
     const auto workspace = WorkspaceFilePolicy::entryIdentity(paths.workspace);
-    const auto bytes = WorkspaceIo::json({{"project", project}, {"workspace", workspace}});
+    const auto build = WorkspaceFilePolicy::entryIdentity(paths.build);
+    const auto output = WorkspaceFilePolicy::entryIdentity(paths.exportDirectory);
+    const auto bytes = WorkspaceIo::json({{"project", project}, {"workspace", workspace},
+                                         {"build", build}, {"export", output}});
     QFile file(root.filePath(marker));
-    return !project.isEmpty() && !workspace.isEmpty()
+    return !project.isEmpty() && !workspace.isEmpty() && !build.isEmpty() && !output.isEmpty()
         && file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
         && file.write(bytes) == bytes.size() && file.flush();
 }
@@ -128,13 +131,13 @@ bool isOfflineDirectory(const QString &directory)
     return hasOfflineBatches(canonical);
 }
 
-QString pairedWorkspace(const QString &project)
+std::optional<Paths> pairedPaths(const QString &project)
 {
     const auto canonical = QFileInfo(project).canonicalFilePath();
     if (canonical.isEmpty())
         return {};
     const auto root = QFileInfo(canonical).absoluteDir();
-    const auto paths = examplePaths(root);
+    auto paths = examplePaths(root);
     if (QDir(canonical) != QDir(paths.project)
         || !WorkspaceIo::checkPath(paths.workspace, "generation-manifest.json", nullptr))
         return {};
@@ -143,15 +146,36 @@ QString pairedWorkspace(const QString &project)
     const auto workspaceId = record.value("workspace").toString();
     if (!projectId.isEmpty() && !workspaceId.isEmpty()
         && WorkspaceFilePolicy::entryIdentity(canonical) == projectId
-        && WorkspaceFilePolicy::entryIdentity(paths.workspace) == workspaceId)
-        return paths.workspace;
+        && WorkspaceFilePolicy::entryIdentity(paths.workspace) == workspaceId) {
+        // Identity alone follows links. Require the original directory at its
+        // expected path, and never interpret marker content as a filesystem path.
+        const auto keepOriginal = [&](QString &path) {
+            const QFileInfo dir(path);
+            const auto expected = record.value(dir.fileName()).toString();
+            if (expected.isEmpty() || !WorkspaceIo::checkPath(root.path(), dir.fileName(), nullptr)
+                || !dir.isDir() || WorkspaceFilePolicy::entryIdentity(path) != expected)
+                path.clear();
+        };
+        keepOriginal(paths.build);
+        keepOriginal(paths.exportDirectory);
+        return paths;
+    }
 
     // Older examples and copied pairs have no matching directory IDs. A
     // matching blueprint alone is also a perfectly ordinary editable fixture.
     if (WorkspaceIo::checkPath(root.path(), "trust.json", nullptr)
-        && unchanged(paths.bundle, "trust.json") && hasOfflineBatches(paths.workspace))
-        return paths.workspace;
+        && unchanged(paths.bundle, "trust.json") && hasOfflineBatches(paths.workspace)) {
+        paths.build.clear();
+        paths.exportDirectory.clear();
+        return paths;
+    }
     return {};
+}
+
+QString pairedWorkspace(const QString &project)
+{
+    const auto paths = pairedPaths(project);
+    return paths ? paths->workspace : QString();
 }
 
 QString sourceDigest()

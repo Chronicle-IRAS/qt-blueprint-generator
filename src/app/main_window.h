@@ -233,6 +233,7 @@ private:
     std::function<bool()> m_createOriginUnchanged;
     QString m_v2BaselineSourceText, m_v2BaselineSha256;
     quint64 m_v2LoadSerial = 0;
+    bool m_creatingExample = false;
     V2CompileState m_v2CompileState = V2CompileState::None;
     QString m_v2CompileError;
     QString m_v2CompileErrorCode;
@@ -289,6 +290,7 @@ private:
     void updateProjectTitle();
     bool chooseSaveProjectDirectory();
     void resetProjectGenerationContext();
+    QString restoreExampleWorkspace(bool leavingExample);
     QMenu *m_fileMenu = nullptr;
     BlueprintWelcomePanel *m_welcome = nullptr;
     bool isOfflineContext(const QString &workspace) const;

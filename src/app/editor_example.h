@@ -22,6 +22,9 @@ bool checkParentDirectory(const QString &parent, QString *error);
 bool checkOutputParentDirectory(const QString &parentDirectory, QString *error,
                                 const QStringList &configuredOutputs = {});
 bool isOfflineDirectory(const QString &directory);
+// Only verified output directories are populated. Legacy examples may have
+// a paired workspace but no recorded build or export directory identity.
+std::optional<Paths> pairedPaths(const QString &project);
 QString pairedWorkspace(const QString &project);
 std::optional<Paths> create(const QString &parent, QString *error = nullptr);
 

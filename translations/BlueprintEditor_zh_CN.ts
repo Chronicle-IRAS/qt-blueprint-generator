@@ -450,6 +450,9 @@ Read-only snapshot
         <message><source>Chinese</source><translation>中文</translation></message>
         <message><source>Build and export</source><translation>构建与导出</translation></message>
         <message><source>Output settings</source><translation>输出设置</translation></message>
+        <message><source>Preparing the offline review…</source><translation>正在准备离线审阅…</translation></message>
+        <message><source>The offline review workspace is unavailable. Create a fresh example from the welcome screen.</source><translation>找不到可用的离线审阅工作区。请在欢迎页新建一份示例。</translation></message>
+        <message><source>Some example folders could not be verified. Choose the missing paths in Output settings before building or exporting.</source><translation>部分示例目录无法核实。构建或导出前，请在“输出设置”中补选缺少的路径。</translation></message>
         <message><source>Show or hide workspace paths, CMake options and build output</source><translation>显示或隐藏工作区路径、CMake 选项和构建日志</translation></message>
         <message><source>Workspace root containing generated-project</source><translation>包含 generated-project 的工作区根目录</translation></message>
         <message><source>Browse...</source><translation>浏览...</translation></message>
