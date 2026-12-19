@@ -391,6 +391,33 @@ private slots:
         QVERIFY(EditorExample::checkOutputParentDirectory(root.path(), &error));
     }
 
+    void offlineExampleDoesNotConsumePreparedOutputs()
+    {
+        QTemporaryDir parent, project;
+        QVERIFY(parent.isValid() && project.isValid());
+        MainWindow window;
+        QVERIFY(EditorFixture::install(window, project.path()));
+        QVERIFY(window.createOutputFolders(parent.path()));
+        const QDir root = QFileInfo(window.findChild<QLineEdit *>("exportTargetEdit")->text()).absoluteDir();
+        QString error;
+        // A separate welcome window knows nothing about this window's configured paths.
+        for (const auto &name : {"export", "workspace", "build"}) {
+            const QDir output(root.filePath(name));
+            QVERIFY(!EditorExample::create(output.path(), &error));
+            QVERIFY(!error.isEmpty());
+            QVERIFY(output.isEmpty());
+        }
+        QVERIFY(!EditorExample::create(root.path(), &error));
+        QVERIFY(root.mkpath("build/intermediate/objects"));
+        const auto nested = root.filePath("build/intermediate/objects");
+        QVERIFY(!EditorExample::create(nested, &error));
+        QVERIFY(QDir(nested).isEmpty());
+        const auto example = EditorExample::create(parent.path(), &error);
+        QVERIFY2(example, qPrintable(error));
+        QCOMPARE(QFileInfo(QFileInfo(example->project).absolutePath()).absolutePath(), parent.path());
+        QVERIFY(QDir(root.filePath("export")).isEmpty());
+    }
+
     void offlineExampleRequiresExplicitReview_data()
     {
         QTest::addColumn<bool>("resultFirst");

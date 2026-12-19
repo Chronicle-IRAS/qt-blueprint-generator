@@ -243,7 +243,7 @@ bool checkOutputParentDirectory(const QString &parentDirectory, QString *error,
 
 std::optional<Paths> create(const QString &parent, QString *error)
 {
-    if (!checkParentDirectory(parent, error)) return std::nullopt;
+    if (!checkOutputParentDirectory(parent, error)) return std::nullopt;
     // Exclusive creation, automatic cleanup on failure, persistent on success.
     QTemporaryDir folder(QDir(parent).filePath("QtBlueprint-XXXXXX"));
     if (!folder.isValid()) {
