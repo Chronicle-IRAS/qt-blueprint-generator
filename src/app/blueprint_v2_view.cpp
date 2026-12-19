@@ -1378,13 +1378,17 @@ public:
             return;
         }
         const qreal target = clampInteractiveZoom(current * factor);
+        // Restored layouts can be outside the interactive zoom range. Do not
+        // let clamping reverse the requested direction or dirty an unchanged view.
+        if (qFuzzyCompare(current, target) || (factor > 1.0 && target < current)
+            || (factor < 1.0 && target > current)) {
+            return;
+        }
         const QPointF anchoredScenePoint = mapToScene(viewportAnchor);
         if (m_prepareZoomCallback) {
             m_prepareZoomCallback(anchoredScenePoint, target);
         }
-        if (!qFuzzyCompare(current, target)) {
-            setTransform(QTransform::fromScale(target, target));
-        }
+        setTransform(QTransform::fromScale(target, target));
         const QPoint drift = mapFromScene(anchoredScenePoint) - viewportAnchor;
         if (!drift.isNull()) {
             horizontalScrollBar()->setValue(horizontalScrollBar()->value() + drift.x());
@@ -3173,6 +3177,7 @@ void BlueprintV2View::applyFitToNodes(bool markUserChanged)
     if (bounds.isNull()) {
         return;
     }
+    const auto before = m_view->viewportTransform();
     m_suppressLayoutNotifications = true;
     m_view->fitInView(bounds.adjusted(-FitMargin, -FitMargin, FitMargin, FitMargin), Qt::KeepAspectRatio);
     const qreal zoom = m_view->transform().m11();
@@ -3186,7 +3191,7 @@ void BlueprintV2View::applyFitToNodes(bool markUserChanged)
         m_view->centerOn(fitCenter);
     }
     m_suppressLayoutNotifications = false;
-    if (markUserChanged) {
+    if (markUserChanged && !qFuzzyCompare(before, m_view->viewportTransform())) {
         handleUserViewportChanged();
     }
 }
@@ -3196,12 +3201,13 @@ void BlueprintV2View::applyViewportTransform(const QPointF &center, double zoom,
     if (!isFinitePoint(center) || !std::isfinite(zoom) || zoom <= 0.0) {
         return;
     }
+    const auto before = m_view->viewportTransform();
     m_suppressLayoutNotifications = true;
     expandSceneRect(&center, zoom);
     m_view->setTransform(QTransform::fromScale(zoom, zoom));
     m_view->centerOn(center);
     m_suppressLayoutNotifications = false;
-    if (markUserChanged) {
+    if (markUserChanged && !qFuzzyCompare(before, m_view->viewportTransform())) {
         handleUserViewportChanged();
     }
 }

@@ -45,6 +45,7 @@
 #include <QToolButton>
 #include <QToolTip>
 #include <QTreeWidget>
+#include <QWheelEvent>
 #include <QtTest/QtTest>
 
 #include <cmath>
@@ -654,6 +655,59 @@ private slots:
         QTest::keyClick(gv, Qt::Key_Home);
         QVERIFY(pointsNear(view.viewportCenter(), center));
         QCOMPARE(view.viewportZoom(), zoom);
+    }
+
+    void unchangedViewportDoesNotDirtyLayout_data()
+    {
+        QTest::addColumn<int>("key");
+        QTest::addColumn<double>("restoredZoom");
+        QTest::newRow("fit") << int(Qt::Key_Home) << 1.0;
+        QTest::newRow("reset") << int(Qt::Key_0) << 1.0;
+        QTest::newRow("zoom-in-at-limit") << int(Qt::Key_Plus) << BlueprintV2View::MaxZoom;
+        QTest::newRow("zoom-out-at-limit") << int(Qt::Key_Minus) << BlueprintV2View::MinZoom;
+        QTest::newRow("restored-above-limit") << int(Qt::Key_Plus) << 4.0;
+        QTest::newRow("restored-below-limit") << int(Qt::Key_Minus) << 0.1;
+    }
+
+    void unchangedViewportDoesNotDirtyLayout()
+    {
+        QFETCH(int, key);
+        QFETCH(double, restoredZoom);
+        BlueprintV2Layout saved;
+        saved.center = {120, 180};
+        saved.zoom = restoredZoom;
+        BlueprintV2View view;
+        view.resize(900, 600);
+        view.show();
+        view.activateWindow();
+        view.openDocument(makeSampleReadResult(), &saved);
+        auto *gv = view.graphicsView();
+        gv->setFocus();
+        QCoreApplication::processEvents();
+        if (key == Qt::Key_Home) view.fitView();
+        else if (key == Qt::Key_0) view.resetView();
+        else QCOMPARE(view.viewportZoom(), restoredZoom);
+        view.setLayoutModified(false);
+        QCoreApplication::processEvents();
+        const auto before = view.exportLayout();
+        QSignalSpy changed(&view, &BlueprintV2View::layoutChanged);
+        QTest::keyClick(gv, Qt::Key(key), key == Qt::Key_Home ? Qt::NoModifier : Qt::ControlModifier);
+        if (key == Qt::Key_Plus || key == Qt::Key_Minus) {
+            const QPoint anchor(30, 30);
+            QWheelEvent wheel(anchor, gv->viewport()->mapToGlobal(anchor), QPoint(),
+                              QPoint(0, key == Qt::Key_Plus ? 120 : -120), Qt::NoButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(gv->viewport(), &wheel);
+        }
+        QCOMPARE(view.viewportZoom(), before.zoom);
+        QVERIFY(pointsNear(view.viewportCenter(), before.center));
+        QCOMPARE(changed.size(), 0);
+        QVERIFY(!view.isLayoutModified());
+
+        QTest::keyClick(gv, key == Qt::Key_Plus ? Qt::Key_Minus : Qt::Key_Plus, Qt::ControlModifier);
+        QVERIFY(key == Qt::Key_Plus ? view.viewportZoom() < before.zoom : view.viewportZoom() > before.zoom);
+        QVERIFY(view.isLayoutModified());
+        QCOMPARE(changed.size(), 1);
     }
 
     void nodeLibraryCategorySearchAndCreateAtPosition()

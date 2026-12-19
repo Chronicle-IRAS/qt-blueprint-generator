@@ -1209,6 +1209,32 @@ private slots:
    QVERIFY(v2PointsNear(restored.viewportCenter(), captured.center, 2.0));
    QVERIFY(qAbs(restored.viewportZoom() - captured.zoom) <= 1e-6);
  }
+ void v2SavingFittedLayoutKeepsViewportAndRepeatedHomeClean() {
+   QTemporaryDir project; QVERIFY(project.isValid());
+   MainWindow w; configure(w); w.resize(1440, 840); w.show(); w.activateWindow();
+   QVERIFY(v2Open(w, v2GenerationProject(project), v2GenerationFixture("trust.json")));
+   QTRY_VERIFY_WITH_TIMEOUT(w.isV2GenerationAvailable(), 20000);
+   auto *view = w.v2View();
+   auto *graphics = view->graphicsView();
+   auto *save = w.findChild<QPushButton *>("v2SaveLayoutButton");
+   QVERIFY(graphics && save && save->isEnabled());
+   view->setViewportState(QPointF(-3000, 4000), 2.0);
+   view->fitView();
+   QCoreApplication::processEvents();
+   const auto size = graphics->viewport()->size();
+   const auto fitted = view->exportLayout();
+   save->click();
+   QCoreApplication::processEvents();
+   QVERIFY(!w.isV2LayoutModified());
+   QCOMPARE(graphics->viewport()->size(), size);
+   graphics->setFocus();
+   QTest::keyClick(graphics, Qt::Key_Home);
+   QCoreApplication::processEvents();
+   QCOMPARE(view->viewportZoom(), fitted.zoom);
+   QVERIFY(v2PointsNear(view->viewportCenter(), fitted.center));
+   QVERIFY(!w.isV2LayoutModified());
+   QVERIFY(!w.isV2SemanticModified());
+ }
  void v2LayoutExternalArrivalFailsClosedUntilReopen() {
    QTemporaryDir project; QVERIFY(project.isValid());
    const QByteArray original = read(fixture("blueprint.json"));
