@@ -5,8 +5,6 @@
 #include "app/review_diff_model.h"
 #include "app/review_diff_widget.h"
 #include "blueprint/blueprint_document.h"
-#include "editor/blueprint_scene.h"
-#include "editor/node_item.h"
 #include "generation/generation_service.h"
 #include "generation/project_scaffolder.h"
 #include "generation/review_store.h"
@@ -196,40 +194,6 @@ public:
     }
 };
 
-void populateSchema1Window(MainWindow &window, const QString &workspace)
-{
-    window.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace);
-    for (const auto &entry : {
-             qMakePair(QStringLiteral("start"), NodeType::Start),
-             qMakePair(QStringLiteral("logic"), NodeType::LogicModule),
-             qMakePair(QStringLiteral("end"), NodeType::End),
-         }) {
-        BlueprintNode node;
-        node.id = entry.first;
-        node.type = entry.second;
-        node.name = entry.first;
-        node.description = QStringLiteral("Complete module contract");
-        QVERIFY(window.scene()->addNode(node, {}));
-    }
-    QVERIFY(window.scene()->connectNodes(QStringLiteral("start"), QStringLiteral("logic")));
-    QVERIFY(window.scene()->connectNodes(QStringLiteral("logic"), QStringLiteral("end")));
-    window.scene()->nodeItem(QStringLiteral("logic"))->setSelected(true);
-    window.show();
-}
-
-QJsonObject schema1CandidateResponse(const QString &summary, const QString &workerContent)
-{
-    return QJsonObject{
-        {QStringLiteral("nodeId"), QStringLiteral("logic")},
-        {QStringLiteral("summary"), summary},
-        {QStringLiteral("files"), QJsonArray{
-            QJsonObject{
-                {QStringLiteral("path"), kWorkerPath},
-                {QStringLiteral("content"), workerContent},
-            },
-        }},
-    };
-}
 
 QString v2FixturePath(const QString &relative)
 {
@@ -1138,128 +1102,6 @@ private slots:
         versionCombo->setCurrentIndex(0);
         QVERIFY(banner->isVisible());
         QVERIFY(banner->text().contains(QStringLiteral("只读")));
-    }
-
-    // 6. MainWindow Schema 1 smoke: generate -> review -> comment -> submit -> regenerate in-place ->
-    //    close -> fresh MainWindow restart -> resumeReviewAction -> accept & mismatch guard
-    void mainWindowSchema1ReviewRegenerateAndResumeSmoke()
-    {
-        QTemporaryDir projectDir;
-        QTemporaryDir workspaceDir;
-        QVERIFY(projectDir.isValid() && workspaceDir.isValid());
-
-        const QString v1Code = QStringLiteral("// schema1 v1\nint run() { return 1; }\n");
-        const QString v2Code = QStringLiteral("// schema1 v2\nint run() { return 2; }\n");
-
-        // Session 1: Generate v1 -> comment -> submit -> regenerate in-place to v2 -> close dialog
-        {
-            DeferredFakeClient *activeClient = nullptr;
-            MainWindow window([&](const AiProviderSettings &, QObject *parent) {
-                activeClient = new DeferredFakeClient(parent);
-                return activeClient;
-            });
-            QVERIFY(window.setLanguage(QStringLiteral("en")));
-            populateSchema1Window(window, workspaceDir.path());
-            QVERIFY(window.saveProjectAs(projectDir.path()));
-
-            auto *generateAction = window.findChild<QAction *>(QStringLiteral("generateSelectedNodeAction"));
-            QVERIFY(generateAction && generateAction->isEnabled());
-            generateAction->trigger();
-            QVERIFY(activeClient != nullptr);
-
-            activeClient->emitJsonResponse(schema1CandidateResponse(QStringLiteral("Schema1 v1"), v1Code));
-
-            QPointer<CandidateReviewDialog> dialog = window.findChild<CandidateReviewDialog *>();
-            QVERIFY(dialog != nullptr);
-
-            auto *versionCombo = dialog->findChild<QComboBox *>(QStringLiteral("reviewVersionCombo"));
-            auto *commentEdit = dialog->findChild<QPlainTextEdit *>(QStringLiteral("commentTextEdit"));
-            auto *addBtn = dialog->findChild<QPushButton *>(QStringLiteral("addCommentButton"));
-            auto *submitBtn = dialog->findChild<QPushButton *>(QStringLiteral("submitReviewButton"));
-            QVERIFY(versionCombo && commentEdit && addBtn && submitBtn);
-            QCOMPARE(versionCombo->count(), 1);
-
-            commentEdit->setPlainText(QStringLiteral("Return 2 instead of 1"));
-            addBtn->click();
-            QVERIFY(submitBtn->isEnabled());
-
-            DeferredFakeClient *prevClient = activeClient;
-            submitBtn->click();
-            QVERIFY(dialog->isRegenerating());
-            QVERIFY(activeClient != nullptr && activeClient != prevClient);
-            QVERIFY(activeClient->lastRequest.prompt.contains(QStringLiteral("Return 2 instead of 1")));
-
-            // Complete regeneration -> SAME dialog pointer updates in place to v2
-            activeClient->emitJsonResponse(schema1CandidateResponse(QStringLiteral("Schema1 v2"), v2Code));
-            QCOMPARE(window.findChild<CandidateReviewDialog *>(), dialog.data());
-            QVERIFY(!dialog->isRegenerating());
-            QCOMPARE(versionCombo->count(), 2);
-            QCOMPARE(versionCombo->currentIndex(), 1);
-
-            // Close dialog without accepting -> pending v2 remains resumable
-            dialog->reject();
-            QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
-            QVERIFY(!QFileInfo::exists(workspaceDir.filePath(QStringLiteral("generated-project/") + kWorkerPath)));
-        }
-
-        // Session 2: Fresh MainWindow (restart simulation) -> resumeReviewAction -> accept v2
-        {
-            MainWindow window2;
-            QVERIFY(window2.setLanguage(QStringLiteral("en")));
-            QVERIFY(window2.openProject(projectDir.path()));
-            window2.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspaceDir.path());
-            window2.scene()->nodeItem(QStringLiteral("logic"))->setSelected(true);
-            window2.show();
-
-            auto *resumeAction = window2.findChild<QAction *>(QStringLiteral("resumeReviewAction"));
-            QVERIFY(resumeAction && resumeAction->isEnabled());
-            resumeAction->trigger();
-
-            QPointer<CandidateReviewDialog> resumed = window2.findChild<CandidateReviewDialog *>();
-            QVERIFY(resumed != nullptr);
-            auto *versionCombo = resumed->findChild<QComboBox *>(QStringLiteral("reviewVersionCombo"));
-            auto *commentsList = resumed->findChild<QListWidget *>(QStringLiteral("reviewCommentsList"));
-            auto *acceptBtn = resumed->findChild<QPushButton *>(QStringLiteral("acceptCandidateButton"));
-            QCOMPARE(versionCombo->count(), 2);
-            QCOMPARE(versionCombo->currentIndex(), 1);
-            QCOMPARE(commentsList->count(), 1);
-            QVERIFY(commentsList->item(0)->text().contains(QStringLiteral("Outdated")));
-            QVERIFY(commentsList->item(0)->text().contains(QStringLiteral("Return 2 instead of 1")));
-
-            QVERIFY(acceptBtn->isEnabled());
-            acceptBtn->click();
-            QCOMPARE(readBytes(workspaceDir.filePath(QStringLiteral("generated-project/") + kWorkerPath)),
-                     v2Code.toUtf8());
-
-            resumed->reject();
-            QTRY_VERIFY(!window2.findChild<CandidateReviewDialog *>());
-        }
-
-        // Session 3: Mismatched blueprint blocks resumeReviewAction without writing to workspace
-        {
-            MainWindow window3;
-            QVERIFY(window3.setLanguage(QStringLiteral("en")));
-            QVERIFY(window3.openProject(projectDir.path()));
-            window3.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspaceDir.path());
-            // Mutate blueprint semantics by adding an extra node
-            BlueprintNode extra;
-            extra.id = QStringLiteral("extra");
-            extra.type = NodeType::LogicModule;
-            extra.name = QStringLiteral("Extra");
-            extra.description = QStringLiteral("Changed blueprint");
-            QVERIFY(window3.scene()->addNode(extra, QPointF(300, 300)));
-            window3.scene()->clearSelection();
-            window3.scene()->nodeItem(QStringLiteral("logic"))->setSelected(true);
-            window3.show();
-
-            const QByteArray manifestBefore = readBytes(workspaceDir.filePath(QStringLiteral("generation-manifest.json")));
-            auto *resumeAction = window3.findChild<QAction *>(QStringLiteral("resumeReviewAction"));
-            QVERIFY(resumeAction && resumeAction->isEnabled());
-            resumeAction->trigger();
-
-            QVERIFY(!window3.findChild<CandidateReviewDialog *>());
-            QCOMPARE(readBytes(workspaceDir.filePath(QStringLiteral("generation-manifest.json"))), manifestBefore);
-        }
     }
 
     // 7. MainWindow Blueprint v2 smoke: open/compile -> generate -> comment -> submit ->

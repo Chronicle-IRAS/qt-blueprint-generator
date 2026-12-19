@@ -162,6 +162,21 @@ it("creates a minimal legal empty single-unit project using the independent P2B 
   expect(await fs.readFile(path.join(directory, "blueprint.json"))).toEqual(bytesBefore);
 });
 
+it("rejects blank creation fields in both the protocol and direct API without writing", async () => {
+  const directory = await emptyDirectory();
+  for (const key of ["projectId", "projectName", "targetId", "directory"]) {
+    for (const value of ["", " \t "]) {
+      const fields = { directory, projectId: "p", projectName: "P", targetId: "org.blueprint.qt/widgets", [key]: value };
+      expect((await request("create", fields)).result).toMatchObject({
+        status: "failed", code: "PROTOCOL_INVALID", writeState: "not-written",
+      });
+      expect(await create(fields.directory, fields.projectId, fields.projectName, fields.targetId, p2bRegistry()))
+        .toMatchObject({ status: "failed", writeState: "not-written" });
+    }
+  }
+  expect(await fs.readdir(directory)).toEqual([]);
+});
+
 it("create rejects unknown targets, invalid fields and unsuitable directories without writing", async () => {
   const directory = await emptyDirectory();
   const unknown = await request("create", {

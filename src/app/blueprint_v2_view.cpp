@@ -1358,9 +1358,9 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
 
     actionsRow->addStretch(1);
 
-    m_editButton = new QPushButton(tr("Edit v2 values…"), this);
+    m_editButton = new QPushButton(tr("Edit properties…"), this);
     m_editButton->setObjectName(QStringLiteral("v2EditValuesButton"));
-    connect(m_editButton, &QPushButton::clicked, this, &BlueprintV2View::editRequested);
+    connect(m_editButton, &QPushButton::clicked, this, &BlueprintV2View::editPropertiesRequested);
     actionsRow->addWidget(m_editButton);
     layout->addLayout(actionsRow);
 
@@ -1490,12 +1490,6 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_propertiesTitle->setObjectName(QStringLiteral("v2PropertiesTitle"));
     propertiesHeader->addWidget(m_propertiesTitle);
     propertiesHeader->addStretch(1);
-    m_editPropertiesButton = new QPushButton(tr("Edit Properties…"), propertiesContainer);
-    m_editPropertiesButton->setObjectName(QStringLiteral("v2EditPropertiesButton"));
-    m_editPropertiesButton->setEnabled(false);
-    connect(m_editPropertiesButton, &QPushButton::clicked, this,
-            &BlueprintV2View::editPropertiesRequested);
-    propertiesHeader->addWidget(m_editPropertiesButton);
     propertiesLayout->addLayout(propertiesHeader);
 
     m_properties = new QPlainTextEdit(propertiesContainer);
@@ -1921,7 +1915,6 @@ void BlueprintV2View::retranslateUi()
     m_librarySearchEdit->setPlaceholderText(tr("Search nodes…"));
     m_addNodeButton->setText(tr("Add to Canvas"));
     m_propertiesTitle->setText(tr("Properties"));
-    m_editPropertiesButton->setText(tr("Edit Properties…"));
     if (m_libraryCategoryCombo && m_libraryCategoryCombo->count() > 0) {
         const QSignalBlocker blocked(m_libraryCategoryCombo);
         m_libraryCategoryCombo->setItemText(0, tr("All Categories"));
@@ -2049,25 +2042,28 @@ void BlueprintV2View::updateBannerAndButtons()
     QString bannerText;
     QString bannerTip;
     const bool effectiveWritable = m_writable || (m_hasEditorState && m_topologyEditable);
-    if (effectiveWritable) {
+    if (!m_hasDocument) {
+        bannerText = tr("No project open");
+        bannerTip = tr("Create a project (Ctrl+N) or open a project (Ctrl+O).");
+    } else if (effectiveWritable) {
         if (m_generationAvailable) {
-            bannerText = tr("Blueprint v2 — Restricted editing · Qt runtime generation, build and export available");
+            bannerText = tr("Blueprint — Editing · Qt runtime generation, build and export available");
             bannerTip = bannerText;
         } else {
-            bannerText = tr("Blueprint v2 — Restricted editing · Generation, build and export unavailable");
+            bannerText = tr("Blueprint — Editing · Generation, build and export unavailable");
             bannerTip = bannerText;
         }
     } else {
         if (m_generationAvailable) {
-            bannerText = tr("Blueprint v2 — Read-only · Qt runtime generation available")
+            bannerText = tr("Blueprint — Read-only · Qt runtime generation available")
                          + (m_readOnlyReason.isEmpty() ? QString()
                                                        : QStringLiteral(" · ") + m_readOnlyReason);
-            bannerTip = tr("Blueprint v2 — Read-only · Saving unavailable · Qt runtime generation, build and export available");
+            bannerTip = tr("Blueprint — Read-only · Saving unavailable · Qt runtime generation, build and export available");
         } else {
-            bannerText = tr("Blueprint v2 — Read-only")
+            bannerText = tr("Blueprint — Read-only")
                          + (m_readOnlyReason.isEmpty() ? QString()
                                                        : QStringLiteral(" · ") + m_readOnlyReason);
-            bannerTip = tr("Blueprint v2 — Read-only · Generation, saving, build and export unavailable");
+            bannerTip = tr("Blueprint — Read-only · Generation, saving, build and export unavailable");
         }
     }
     if (!m_generationAvailable && !m_generationHint.isEmpty()) {
@@ -2075,13 +2071,9 @@ void BlueprintV2View::updateBannerAndButtons()
     }
     m_banner->setText(bannerText);
     m_banner->setToolTip(bannerTip);
-    m_editButton->setText(tr("Edit v2 values…"));
+    m_editButton->setText(tr("Edit properties…"));
     m_editButton->setEnabled(canEditProperties());
 
-    if (m_editPropertiesButton) {
-        m_editPropertiesButton->setText(tr("Edit Properties…"));
-        m_editPropertiesButton->setEnabled(canEditProperties());
-    }
 
     if (m_undoButton) {
         m_undoButton->setText(tr("Undo"));
@@ -2107,8 +2099,8 @@ void BlueprintV2View::updateBannerAndButtons()
     m_saveLayoutButton->setEnabled(m_layoutSaveEnabled && !m_busy);
     m_saveLayoutButton->setToolTip(
         m_layoutSaveEnabled
-            ? tr("Save external Blueprint v2 node positions and viewport (does not modify blueprint.json)")
-            : tr("Layout saving is disabled until the Blueprint v2 project is reopened"));
+            ? tr("Save external Blueprint node positions and viewport (does not modify blueprint.json)")
+            : tr("Layout saving is disabled until the Blueprint project is reopened"));
 }
 
 void BlueprintV2View::showSelection()
@@ -3088,6 +3080,6 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
     if (appliedPendingPlacement) {
         m_layoutDirty = true;
         updateBannerAndButtons();
-        emit layoutChanged();
+        emit layoutChanged(appliedPendingPlacement);
     }
 }

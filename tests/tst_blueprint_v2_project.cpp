@@ -189,6 +189,77 @@ private slots:
         QVERIFY(!done.at(2).at(1).toString().isEmpty());
     }
 
+    void projectDialogKeepsInvalidInputOpen() {
+        QTemporaryDir project;
+        QTemporaryDir occupied;
+        QVERIFY(project.isValid() && occupied.isValid());
+        const auto existing = occupied.filePath(QStringLiteral("blueprint.json"));
+        write(existing, QByteArrayLiteral("keep"));
+        BlueprintV2ProjectDialog dialog;
+        configure(dialog);
+        auto *directory = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectDirectoryEdit"));
+        auto *id = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectIdEdit"));
+        auto *name = dialog.findChild<QLineEdit *>(QStringLiteral("v2ProjectNameEdit"));
+        auto *trust = dialog.findChild<QLineEdit *>(QStringLiteral("v2TrustedBundleEdit"));
+        auto *targets = dialog.findChild<QComboBox *>(QStringLiteral("v2ProjectTargetCombo"));
+        auto *create = dialog.findChild<QPushButton *>(QStringLiteral("v2ProjectDialogAcceptButton"));
+        QVERIFY(directory && id && name && trust && targets && create);
+        const QString trustPath = QDir(QStringLiteral(V2_GENERATION_FIXTURE_DIR)).filePath(QStringLiteral("trust.json"));
+        directory->setText(project.path());
+        id->setText(QStringLiteral("project 1"));
+        name->setText(QStringLiteral("  Project One  "));
+        trust->setText(trustPath);
+        dialog.show();
+        QVERIFY(waitUntil([&] { return create->isEnabled(); }));
+        QSignalSpy accepted(&dialog, &QDialog::accepted);
+        const auto checkBlocked = [&] {
+            QVERIFY(!create->isEnabled());
+            dialog.accept();
+            QVERIFY(dialog.isVisible());
+            QCOMPARE(accepted.count(), 0);
+            QCOMPARE(trust->text(), trustPath);
+            QCOMPARE(dialog.registry(), bundle());
+        };
+        for (auto *field : {directory, id, name}) {
+            const QString original = field->text();
+            for (const auto &blank : {QString(), QStringLiteral(" \t ")}) {
+                field->setText(blank);
+                checkBlocked();
+                QCOMPARE(field->text(), blank);
+            }
+            field->setText(original);
+            QVERIFY(create->isEnabled());
+        }
+        for (const auto &path : {QStringLiteral("relative"), project.filePath(QStringLiteral("missing")),
+                                 existing, occupied.path()}) {
+            directory->setText(path);
+            checkBlocked();
+            QCOMPARE(dialog.directory(), path);
+        }
+        QCOMPARE(read(existing), QByteArrayLiteral("keep"));
+        directory->setText(project.path());
+        targets->setCurrentIndex(-1);
+        checkBlocked();
+        targets->addItem(QStringLiteral("No target"), QStringLiteral("   "));
+        targets->setCurrentIndex(targets->count() - 1);
+        checkBlocked();
+        targets->setCurrentIndex(0);
+        QVERIFY(create->isEnabled());
+        // The directory may have changed after the button was enabled.
+        write(project.filePath(QStringLiteral(".hidden")), QByteArrayLiteral("keep"));
+        create->click();
+        checkBlocked();
+        QTemporaryDir replacement;
+        QVERIFY(replacement.isValid());
+        directory->setText(replacement.path());
+        QVERIFY(create->isEnabled());
+        QCOMPARE(dialog.projectId(), QStringLiteral("project 1"));
+        QCOMPARE(dialog.projectName(), QStringLiteral("  Project One  "));
+        QCOMPARE(dialog.targetId(), QStringLiteral("org.blueprint.qt/widgets"));
+        create->click();
+        QCOMPARE(accepted.count(), 1);
+    }
+
     void projectDialogUsesOwnReaderCatalogAndBundle() {
         QTemporaryDir project;
         QVERIFY(project.isValid());

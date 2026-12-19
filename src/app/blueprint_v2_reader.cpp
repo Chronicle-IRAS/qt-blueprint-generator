@@ -238,7 +238,7 @@ void BlueprintV2Reader::dispatch(QJsonObject request) {
     m_requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     if (m_node.isEmpty() || !QFileInfo::exists(m_entry)) {
         const auto id = m_requestId;
-        QTimer::singleShot(0, this, [this, id] { if (id == m_requestId) fail(tr("Reader runtime unavailable. Install Node and run npm ci, then build the blueprint_v2_reader target.")); });
+        QTimer::singleShot(0, this, [this, id] { if (id == m_requestId) fail(tr("Reader unavailable. Install Node.js 24.18.1 or later in the 24.x series on PATH. From the repository root run npm --prefix tools/schema-contracts ci --include=dev and cmake --build build --target BlueprintEditor.")); });
         return;
     }
     request["requestId"]=m_requestId;

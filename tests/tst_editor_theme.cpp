@@ -26,10 +26,6 @@
 #include "app/main_window.h"
 #include "app/ai_settings_dialog.h"
 #include "app/candidate_review_dialog.h"
-#include "editor/blueprint_scene.h"
-#include "editor/edge_item.h"
-#include "editor/node_item.h"
-#include "editor/node_properties_editor.h"
 
 class EditorThemeTest : public QObject {
     Q_OBJECT
@@ -93,58 +89,6 @@ private slots:
         // borders stay soft against the window and the accent: the dark theme keeps them as
         // subtle as the light one, so those pairs are excluded on purpose.
     }
-    void customItemsFollowTheActiveTheme() {
-        BlueprintDocument document;
-        BlueprintScene scene(&document);
-        QGraphicsView view;
-        view.setScene(&scene);
-        BlueprintNode first;
-        first.id = QStringLiteral("first");
-        first.type = NodeType::LogicModule;
-        first.name = QStringLiteral("First");
-        BlueprintNode second = first;
-        second.id = QStringLiteral("second");
-        second.name = QStringLiteral("Second");
-        QVERIFY(scene.addNode(first, QPointF(0, 0)));
-        QVERIFY(scene.addNode(second, QPointF(320, 0)));
-        QVERIFY(scene.connectNodes(QStringLiteral("first"), QStringLiteral("second")));
-        QCOMPARE(document.edges.size(), 1);
-        QVERIFY(document.edges.constFirst().label.isEmpty());
-        NodeItem *firstItem = scene.nodeItem(QStringLiteral("first"));
-        EdgeItem *edge = scene.edgeItem(document.edges.constFirst().id);
-        QVERIFY(firstItem && edge);
-
-        // One scene unit maps to one image pixel, so a scene point can be sampled directly.
-        const QRectF region(0, 0, 700, 400);
-        auto render = [&scene, region](EditorTheme::Theme theme) {
-            EditorTheme::setTheme(*qApp, theme);
-            QImage image(700, 400, QImage::Format_ARGB32_Premultiplied);
-            image.fill(Qt::transparent);
-            QPainter painter(&image);
-            // Antialiasing off: every assertion samples a flat fill, not a blended edge.
-            painter.setRenderHint(QPainter::Antialiasing, false);
-            scene.render(&painter, region, region);
-            painter.end();
-            return image;
-        };
-        auto pixelAt = [](const QImage &image, const QPointF &point) {
-            return image.pixelColor(qRound(point.x()), qRound(point.y()));
-        };
-
-        for (auto theme : {EditorTheme::Theme::Light, EditorTheme::Theme::Dark}) {
-            const QImage image = render(theme);
-            const auto &c = EditorTheme::colors(theme);
-            // Inside the first node body: below the header band, clear of the text rows at
-            // y 30..84 and of the port circles on the left and right edge.
-            QCOMPARE(pixelAt(image, firstItem->scenePos() + QPointF(150, 70)), c.nodeBody);
-            // Empty canvas past both nodes, and off the grid lines drawn every 24 units.
-            QCOMPARE(pixelAt(image, QPointF(590, 290)), c.canvas);
-            // The edge runs from (180, 48) to (320, 48), so its midpoint lies on the stroke.
-            const QPointF midpoint = edge->path().pointAtPercent(0.5);
-            QCOMPARE(qRound(midpoint.y()), 48);
-            QCOMPARE(pixelAt(image, midpoint), c.edge);
-        }
-    }
     // Reapplied after every slot: a failing assertion above must not leave the rest of the
     // binary running under the dark theme.
     void cleanup() { EditorTheme::setTheme(*qApp, EditorTheme::Theme::Light); }
@@ -171,27 +115,6 @@ private slots:
             const QImage shot = container.grab().toImage();
             QCOMPARE(shot.pixelColor(enabled->geometry().center()), c.surface);
             QCOMPARE(shot.pixelColor(disabled->geometry().center()), c.disabledSurface);
-        }
-    }
-    void inspectorBoundsTextColumns() {
-        NodePropertiesEditor editor("inspector");
-        const auto tables = editor.findChildren<QTableWidget *>("portItemsTable");
-        QCOMPARE(tables.size(), 2);
-        for (auto *table : tables) {
-            QCOMPARE(table->horizontalHeader()->sectionResizeMode(0), QHeaderView::Stretch);
-            QCOMPARE(table->horizontalHeader()->sectionResizeMode(1), QHeaderView::Stretch);
-        }
-        const auto addButtons = editor.findChildren<QPushButton *>("addPortButton");
-        QCOMPARE(addButtons.size(), 2);
-        for (auto *button : addButtons) button->click();
-        editor.resize(340, 760);
-        editor.show();
-        QTest::qWait(20);
-        for (auto *table : tables) {
-            QCOMPARE(table->rowCount(), 1);
-            auto *button = qobject_cast<QPushButton *>(table->cellWidget(0, 3));
-            QVERIFY(button);
-            QVERIFY(table->rowHeight(0) >= button->sizeHint().height());
         }
     }
     void buildFormScrollsIndependently() {
