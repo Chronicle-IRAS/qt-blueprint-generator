@@ -171,10 +171,27 @@ bool checkParentDirectory(const QString &parent, QString *error)
     return true;
 }
 
-bool checkOutputParentDirectory(const QString &parentDirectory, QString *error)
+bool checkOutputParentDirectory(const QString &parentDirectory, QString *error,
+                                const QStringList &configuredOutputs)
 {
     if (!checkParentDirectory(parentDirectory, error))
         return false;
+
+    // Custom paths may be empty of generated files and need not share a parent.
+    // Use directory identities as well as paths to catch aliases and junctions.
+    QStringList paths, identities;
+    for (const auto &output : configuredOutputs) {
+        const auto path = QDir::fromNativeSeparators(output.trimmed());
+        if (!QDir::isAbsolutePath(path)) continue;
+        paths.append(QDir::cleanPath(path));
+        const auto id = WorkspaceFilePolicy::entryIdentity(paths.last());
+        if (!id.isEmpty()) identities.append(id);
+    }
+#ifdef Q_OS_WIN
+    constexpr auto pathCase = Qt::CaseInsensitive;
+#else
+    constexpr auto pathCase = Qt::CaseSensitive;
+#endif
 
     // A fresh output folder has no manifest yet. Check only the selected
     // directory and its ancestors so existing siblings never block creation.
@@ -184,7 +201,10 @@ bool checkOutputParentDirectory(const QString &parentDirectory, QString *error)
         const bool outputLayout = QFileInfo(dir.filePath("workspace")).isDir()
             && QFileInfo(dir.filePath("build")).isDir()
             && QFileInfo(dir.filePath("export")).isDir();
-        if (namedOutput || outputLayout)
+        const bool cmakeBuild = QFileInfo(dir.filePath("CMakeCache.txt")).isFile()
+            && QFileInfo(dir.filePath("CMakeFiles")).isDir();
+        if (namedOutput || outputLayout || cmakeBuild || paths.contains(dir.absolutePath(), pathCase)
+            || (!identities.isEmpty() && identities.contains(WorkspaceFilePolicy::entryIdentity(dir.absolutePath()))))
             return WorkspaceIo::fail(error, QCoreApplication::translate(
                 "EditorExample", "Choose a folder outside existing output folders."));
     } while (dir.cdUp());

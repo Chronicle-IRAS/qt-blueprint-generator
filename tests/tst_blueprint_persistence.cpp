@@ -9,6 +9,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QToolBar>
 
@@ -164,6 +165,48 @@ private slots:
         QVERIFY(status->text().contains("Check failed"));
     }
 
+    void unconfirmedStartupPathDoesNotBlockOutputs()
+    {
+        QTemporaryDir parent, project;
+        QVERIFY(parent.isValid() && project.isValid());
+        const auto original = QDir::currentPath();
+        const auto restore = qScopeGuard([&] { QDir::setCurrent(original); });
+        QVERIFY(QDir::setCurrent(parent.path()));
+        MainWindow window;
+        QVERIFY(EditorFixture::install(window, project.path()));
+        QCOMPARE(window.findChild<QLineEdit *>("workspacePathEdit")->text(), QDir::currentPath());
+        QVERIFY(QDir().mkdir("outputs"));
+        QVERIFY(window.createOutputFolders(parent.filePath("outputs")));
+    }
+
+    void outputParentRespectsCustomPaths()
+    {
+        QTemporaryDir parent, project;
+        QVERIFY(parent.isValid() && project.isValid());
+        MainWindow window;
+        QVERIFY(EditorFixture::install(window, project.path()));
+        const QDir root(parent.path());
+        const QStringList fields{"workspacePathEdit", "buildDirectoryEdit", "exportTargetEdit"};
+        const QStringList names{"my data", "compiled", "release"};
+        for (int i = 0; i < fields.size(); ++i) {
+            QVERIFY(root.mkpath(names[i] + "/intermediate/objects"));
+            const auto path = QDir::toNativeSeparators(root.filePath(names[i] + "/intermediate/../"));
+            window.findChild<QLineEdit *>(fields[i])->setText(path);
+        }
+        for (const auto &name : names) {
+            const QDir output(root.filePath(name));
+            QVERIFY(!window.createOutputFolders(output.path()));
+            QVERIFY(!window.createOutputFolders(output.filePath("intermediate/objects")));
+            QVERIFY(QDir(output.filePath("intermediate/objects")).isEmpty());
+            QCOMPARE(output.entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList{"intermediate"});
+        }
+        for (int i = 0; i < fields.size(); ++i)
+            QCOMPARE(window.findChild<QLineEdit *>(fields[i])->text(),
+                     QDir::toNativeSeparators(root.filePath(names[i] + "/intermediate/../")));
+        QVERIFY(root.mkdir("release-copy"));
+        QVERIFY(window.createOutputFolders(root.filePath("release-copy")));
+    }
+
     void outputParentRecognizesIncompleteAndRenamedOutputs()
     {
         QTemporaryDir parent;
@@ -185,6 +228,18 @@ private slots:
         QVERIFY(!EditorExample::checkOutputParentDirectory(root.filePath("archive/build/debug"), &error));
         QVERIFY(root.mkdir("archive-copy"));
         QVERIFY(EditorExample::checkOutputParentDirectory(root.filePath("archive-copy"), &error));
+        QVERIFY(root.mkpath("standalone/CMakeFiles"));
+        QFile cache(root.filePath("standalone/CMakeCache.txt"));
+        QVERIFY(cache.open(QIODevice::WriteOnly));
+        cache.close();
+        QVERIFY(!EditorExample::checkOutputParentDirectory(root.filePath("standalone/CMakeFiles"), &error));
+#ifdef Q_OS_WIN
+        const auto alias = root.filePath("ARCHIVE-COPY");
+#else
+        const auto alias = root.filePath("linked");
+        QVERIFY(QFile::link(root.filePath("archive-copy"), alias));
+#endif
+        QVERIFY(!EditorExample::checkOutputParentDirectory(root.filePath("archive-copy"), &error, {alias}));
         QVERIFY(EditorExample::checkOutputParentDirectory(root.path(), &error));
     }
 

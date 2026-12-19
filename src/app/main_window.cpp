@@ -3403,7 +3403,13 @@ bool MainWindow::createOutputFolders(const QString &parentDirectory)
     if (!m_prepareOutputAction->isEnabled() || !canUseV2BuildExport() || parentDirectory.isEmpty())
         return false;
     QString error;
-    if (!EditorExample::checkOutputParentDirectory(parentDirectory, &error)) {
+    // The startup working directory is just a suggested value until applied.
+    // Do not reject all of its children when the app starts in a projects folder.
+    const auto active = m_workspaceBrowser->workspacePath();
+    QStringList outputs{active, m_buildDirectoryEdit->text(), m_exportTargetEdit->text()};
+    if (m_workspacePathEdit->text() != QDir::currentPath() || m_workspacePathEdit->isModified())
+        outputs.append(m_workspacePathEdit->text());
+    if (!EditorExample::checkOutputParentDirectory(parentDirectory, &error, outputs)) {
         m_v2View->setOperationStatus(error);
         return false;
     }
