@@ -22,6 +22,7 @@
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QHelpEvent>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -34,6 +35,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -41,6 +43,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <QtTest/QtTest>
 
@@ -1174,6 +1177,8 @@ private slots:
     void edgeLabelsRespectAvailableSpace()
     {
         BlueprintV2View view;
+        view.resize(1280, 760);
+        view.show();
         const auto sample = makeSampleReadResult().value("document").toObject();
         const auto nodes = sample.value("nodes").toArray();
         auto relation = sample.value("edges").toArray().first().toObject();
@@ -1213,10 +1218,38 @@ private slots:
         QVERIFY(hasLabel(1.0));
         QVERIFY(!hasLabel(0.5));
         QVERIFY(edge->shape().contains(edge->line().center()));
-        other->setPos(edge->line().center().x() + 32, 0);
+        // Both positions lie to the right of the midpoint. Only the right
+        // end of the label is touched, but both halves must be repainted.
+        const auto midpoint = edge->line().center();
+        const auto away = midpoint.x() + 180;
+        other->setPos(away, 0);
+        view.setViewportState(midpoint, 1.0);
+        QCoreApplication::processEvents();
+        // Observe actual viewport updates: Qt can repaint an item directly
+        // without emitting QGraphicsScene::changed.
+        struct PaintProbe : QObject {
+            QPoint point;
+            bool painted = false;
+            bool eventFilter(QObject *, QEvent *event) override
+            {
+                if (event->type() == QEvent::Paint && static_cast<QPaintEvent *>(event)->region().contains(point))
+                    painted = true;
+                return false;
+            }
+        } probe;
+        probe.point = view.graphicsView()->mapFromScene(midpoint);
+        auto *viewport = view.graphicsView()->viewport();
+        QVERIFY(viewport->rect().contains(probe.point));
+        viewport->installEventFilter(&probe);
+        other->setPos(midpoint.x() + 32, 0);
+        QTRY_VERIFY(probe.painted);
         QVERIFY(!hasLabel(1.0));
-        other->setPos(0, 480);
+        probe.painted = false;
+        other->setPos(away, 0);
+        QTRY_VERIFY(probe.painted);
+        viewport->removeEventFilter(&probe);
         QVERIFY(hasLabel(1.0));
+        other->setPos(0, 480);
         target->setPos(384, 0);
         QVERIFY(!hasLabel(1.0));
         QVERIFY(edge->toolTip().contains(" · flow"));
@@ -1314,11 +1347,34 @@ private slots:
         QVERIFY(!channelLine->data(0).isValid());
         QVERIFY(!channelLine->data(1).isValid());
         const QPoint chanMidVp = gv->mapFromScene(channelLine->line().center());
+        const auto hover = [gv, chanMidVp] {
+            QHelpEvent help(QEvent::ToolTip, chanMidVp, gv->viewport()->mapToGlobal(chanMidVp));
+            QApplication::sendEvent(gv->viewport(), &help);
+            const auto text = QToolTip::text();
+            QToolTip::hideText();
+            return text;
+        };
+        QVERIFY(channelLine->shape().isEmpty());
+        QVERIFY(hover().contains("chan-meta"));
         QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, chanMidVp);
         QVERIFY(view.selectedEdgeIds().isEmpty());
         gv->setFocus();
         QTest::keyClick(gv, Qt::Key_Delete);
         QCOMPARE(topoSpy.size(), 2);
+
+        // A coincident channel must not override a real edge's tip or selection.
+        const auto doc = sample.value("document").toObject();
+        const auto channels = withChannel.value("document").toObject().value("channels").toArray();
+        view.openDocument(makeReadResult(doc.value("nodes").toArray(), doc.value("edges").toArray(), channels), &layout);
+        view.setEditorState(true, false, false, {});
+        QCoreApplication::processEvents();
+        QVERIFY(hover().contains("e-start-compute"));
+        QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, chanMidVp);
+        QCOMPARE(view.selectedEdgeIds(), QStringList{"e-start-compute"});
+        QTest::keyClick(gv, Qt::Key_Delete);
+        QCOMPARE(topoSpy.size(), 3);
+        QCOMPARE(topoSpy.last().first().toJsonArray().first().toObject().value("edgeId").toString(),
+                 QStringLiteral("e-start-compute"));
     }
 
     void marqueeMultiDeleteWithExplicitIncidentEdgeConfirmation()

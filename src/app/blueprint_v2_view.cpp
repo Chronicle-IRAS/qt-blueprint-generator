@@ -17,6 +17,7 @@
 #include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
+#include <QGraphicsSceneHelpEvent>
 #include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsTextItem>
@@ -50,6 +51,7 @@
 #include <QStyle>
 #include <QStyleOptionGraphicsItem>
 #include <QToolButton>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -137,6 +139,8 @@ public:
     using QGraphicsScene::QGraphicsScene;
 
 protected:
+    void helpEvent(QGraphicsSceneHelpEvent *event) override;
+
     void drawBackground(QPainter *painter, const QRectF &rect) override
     {
         const auto &colors = EditorTheme::colors();
@@ -970,6 +974,16 @@ public:
 
     const QString &edgeId() const { return m_edgeId; }
     bool isChannel() const { return m_isChannel; }
+    bool channelAt(const QPointF &scenePos) const
+    {
+        return m_isChannel && m_hitPath.contains(mapFromScene(scenePos));
+    }
+
+    void updateLabelUnder(const QRectF &area)
+    {
+        if (m_labelRect.intersects(area))
+            scene()->update(m_labelRect.adjusted(-1, -1, 1, 1));
+    }
 
     void applyThemeColors()
     {
@@ -1130,8 +1144,36 @@ private:
     QRectF m_labelRect;
 };
 
+void V2GraphicsScene::helpEvent(QGraphicsSceneHelpEvent *event)
+{
+    // Channels have an empty shape so they never capture clicks or hide a
+    // selectable edge. Only fall back to their strokes for a tooltip.
+    const auto point = event->scenePos();
+    if (!itemAt(point, QTransform())) {
+        const auto nearby = items(point, Qt::IntersectsItemBoundingRect);
+        for (const auto *item : nearby) {
+            const auto *edge = dynamic_cast<const V2EdgeItem *>(item);
+            if (edge && edge->channelAt(point)) {
+                QToolTip::showText(event->screenPos(), edge->toolTip(), event->widget());
+                event->accept();
+                return;
+            }
+        }
+    }
+    QGraphicsScene::helpEvent(event);
+}
+
 QVariant V2NodeItem::itemChange(GraphicsItemChange change, const QVariant &value)
 {
+    // A node touching just one end of an unrelated label hides the whole
+    // label. Invalidate its full extent both before and after a move.
+    if ((change == ItemPositionChange || change == ItemPositionHasChanged)
+        && scene() && !scene()->signalsBlocked()) {
+        const auto area = sceneBoundingRect();
+        const auto nearby = scene()->items(area, Qt::IntersectsItemBoundingRect);
+        for (auto *item : nearby)
+            if (auto *edge = dynamic_cast<V2EdgeItem *>(item)) edge->updateLabelUnder(area);
+    }
     if (change == ItemPositionChange && !m_suppressSnap
         && (!m_groupDrag || !m_groupDrag->active)
         && m_gridSnapQuery && m_gridSnapQuery()) {
