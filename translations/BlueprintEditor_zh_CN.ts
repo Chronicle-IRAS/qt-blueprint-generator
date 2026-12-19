@@ -86,6 +86,7 @@
         <message><source>Create</source><translation>创建</translation></message>
         <message><source>Cancel</source><translation>取消</translation></message>
         <message><source>Cannot read the trusted declaration bundle.</source><translation>无法读取可信声明文件。</translation></message>
+        <message><source>Cannot read the external JSON file. Check the full path, including leading and trailing spaces.</source><translation>无法读取外部 JSON 文件。请核对完整路径，包括开头和末尾的空格。</translation></message>
         <message><source>Invalid trusted declaration bundle JSON.</source><translation>可信声明文件的 JSON 无效。</translation></message>
         <message><source>Invalid trusted declaration bundle: descriptors and trustedLocks are required.</source><translation>可信声明文件必须包含 descriptors 和 trustedLocks。</translation></message>
         <message><source>Catalog unavailable: %1</source><translation>节点库不可用：%1</translation></message>
@@ -314,6 +315,8 @@ Read-only snapshot
         <message><source>Fix blueprint validation errors before generating.</source><translation>请先修正蓝图校验错误，再生成代码。</translation></message>
         <message><source>The generation context changed.</source><translation>生成上下文已改变。</translation></message>
         <message><source>The generation context changed: %1</source><translation>生成上下文已改变：%1</translation></message>
+        <message><source>Cannot start a new review: %1</source><translation>无法开始新的审阅。%1</translation></message>
+        <message><source>The review changed during generation.</source><translation>生成期间审阅记录已变化，请重新确认。</translation></message>
         <message><source>Could not initialize workspace scaffold: %1</source><translation>无法初始化工作区工程骨架：%1</translation></message>
         <message><source>Could not read the workspace contracts.</source><translation>无法读取工作目录中的接口契约。</translation></message>
         <message><source>The workspace blueprint contract is invalid.</source><translation>工作目录中的蓝图契约无效。</translation></message>
@@ -347,8 +350,11 @@ Read-only snapshot
         <message><source>New</source><translation>新模块</translation></message>
         <message><source>Awaiting review</source><translation>待审阅</translation></message>
         <message><source>Accepted</source><translation>已接受</translation></message>
-        <message><source>Rejected</source><translation>已拒绝</translation></message>
+        <message><source>Rejected. Select this row and press Space to toggle retry.</source><translation>已拒绝。选中本行后按空格键勾选或取消重试。</translation></message>
         <message><source>Review unavailable or outdated</source><translation>审阅记录不可用或已过期</translation></message>
+        <message><source>Review history full. Use a new workspace.</source><translation>审阅记录已满。请换用新工作区。</translation></message>
+        <message><source>Candidate missing its review. Keep this workspace and use a new one.</source><translation>候选缺少审阅记录。请保留原工作区，换用新工作区。</translation></message>
+        <message><source>Review changed. Reopen the generation plan to confirm.</source><translation>审阅状态已改变。请重新打开生成计划并确认。</translation></message>
         <message><source>%1  ·  %2  ·  %3</source><translation>%1  ·  %2  ·  %3</translation></message>
         <message><source>Each request sends module instructions and contracts to the provider and may incur charges. Accept all files and close each review to continue. Closing early or rejecting a file stops the queue.</source><translation>每次请求都会向服务提供方发送模块说明和契约，可能产生费用。接受当前模块的全部文件并关闭审阅窗口后，才会继续生成。提前关闭窗口或拒绝文件会停止队列。</translation></message>
         <message><source>Resume review</source><translation>恢复审阅</translation></message>
