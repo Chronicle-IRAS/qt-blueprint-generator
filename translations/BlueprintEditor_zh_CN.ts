@@ -47,6 +47,7 @@
     </context>
     <context>
         <name>BlueprintV2ProjectDialog</name>
+        <message><source>Choose an existing empty project directory using an absolute path.</source><translation>请选择已有的空目录，并使用绝对路径。</translation></message>
         <message><source>New Blueprint project</source><translation>新建蓝图 工程</translation></message>
         <message><source>Browse...</source><translation>浏览…</translation></message>
         <message><source>Project directory</source><translation>工程目录</translation></message>
@@ -71,7 +72,7 @@
     <context>
         <name>BlueprintV2Reader</name>
         <message><source>Save outcome unknown. Inspect the file and explicitly reload before saving again.</source><translation>保存结果未知。请检查磁盘文件，并显式重新加载后再保存。</translation></message>
-        <message><source>Reader runtime unavailable. Install Node and run npm ci, then build the blueprint_v2_reader target.</source><translation>读取器运行环境不可用。请安装 Node 并执行 npm ci，然后构建 blueprint_v2_reader 目标。</translation></message>
+        <message><source>Reader unavailable. Install Node.js 24.18.1 or later in the 24.x series on PATH. From the repository root run npm --prefix tools/schema-contracts ci --include=dev and cmake --build build --target BlueprintEditor.</source><translation>读取器不可用。请安装 Node.js 24.18.1 或更高的 24.x 版本并加入 PATH。在仓库根目录执行 npm --prefix tools/schema-contracts ci --include=dev，再执行 cmake --build build --target BlueprintEditor。</translation></message>
         <message><source>Reader request exceeds the size limit.</source><translation>读取请求超出大小上限。</translation></message>
         <message><source>Reader reply exceeds the size limit.</source><translation>读取器回复超出大小上限。</translation></message>
         <message><source>Reader exceeded its diagnostic output limit.</source><translation>读取器诊断输出超出大小上限。</translation></message>

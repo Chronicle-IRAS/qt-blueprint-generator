@@ -33,6 +33,7 @@ private:
 
     BlueprintV2Reader *m_reader = nullptr;
     QLineEdit *m_directory = nullptr;
+    QLabel *m_directoryHint = nullptr;
     QLineEdit *m_projectId = nullptr;
     QLineEdit *m_projectName = nullptr;
     QLineEdit *m_bundle = nullptr;
