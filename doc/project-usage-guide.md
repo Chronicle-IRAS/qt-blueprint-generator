@@ -92,6 +92,16 @@ cmake --build $buildRoot
 & (Join-Path $buildRoot 'BlueprintEditor.exe')
 ```
 
+### 4.1 在 Windows 上生成可直接启动的预览版
+
+在已配置的构建目录上执行以下命令。构建会调用 Qt 的 `windeployqt`，复制编辑器、Qt 运行库和插件、Node 及 Reader，并用随附的 Node 验证 Reader 能读取目录。
+
+```powershell
+cmake --build $buildRoot --target stage_windows_editor
+```
+
+首次输出到 `$buildRoot/windows-preview`，已有预览版时会新建带时间戳的目录。按构建日志末尾的路径启动 `BlueprintEditor.exe`，请保留整个目录。预览版打开和编辑蓝图无需单独设置 Node 的 PATH。构建生成的应用仍需要本机安装 CMake、编译器、Qt 开发包和构建工具。使用本节开头配置好的 PowerShell 环境时，可先设置 `$env:CMAKE_GENERATOR = 'Ninja'` 和 `$env:CMAKE_PREFIX_PATH = $qtRoot`，再启动预览版。
+
 ## 5. 编辑蓝图
 
 <a id="510-只读查看-blueprint-v2"></a>
