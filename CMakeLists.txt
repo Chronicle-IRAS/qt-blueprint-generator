@@ -71,11 +71,17 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/blueprint_v2_project_dialog.h
     src/app/blueprint_v2_view.cpp
     src/app/blueprint_v2_view.h
+    src/app/blueprint_welcome_panel.cpp
+    src/app/blueprint_welcome_panel.h
     src/app/blueprint_v2_canvas_helpers.h
     src/app/blueprint_v2_layout.cpp
     src/app/blueprint_v2_layout.h
     src/app/blueprint_v2_edit_dialog.cpp
     src/app/blueprint_v2_edit_dialog.h
+    src/app/editor_example.cpp
+    src/app/editor_example.h
+    src/app/generation_plan_dialog.cpp
+    src/app/generation_plan_dialog.h
     src/app/workspace_browser_widget.cpp
     src/app/workspace_browser_widget.h
     src/workspace/workspace_file_policy.cpp
@@ -108,9 +114,33 @@ qt_add_library(BlueprintEditorCore STATIC
     src/workspace/external_code_importer.h
     src/workspace/build_service.cpp
     src/workspace/build_service.h
+    src/workspace/runtime_launcher.cpp
+    src/workspace/runtime_launcher.h
     src/workspace/project_exporter.cpp
     src/workspace/project_exporter.h
     src/workspace/project_exporter_recovery_p.h
+)
+
+set(editor_example_root "${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation")
+set(editor_example_candidates
+    "${editor_example_root}/candidates/compute.cpp"
+    "${editor_example_root}/candidates/result.cpp"
+)
+# The implementations are reviewable source text, never editor translation units.
+set_source_files_properties(${editor_example_candidates} PROPERTIES HEADER_FILE_ONLY TRUE SKIP_AUTOGEN TRUE)
+qt_add_resources(BlueprintEditorCore "offline_editor_example"
+    PREFIX "/editor-example"
+    BASE "${editor_example_root}"
+    FILES
+        "${editor_example_root}/blueprint.json"
+        "${editor_example_root}/trust.json"
+        ${editor_example_candidates}
+)
+
+qt_add_resources(BlueprintEditorCore "qt_editor_catalog"
+    PREFIX "/qt-editor-catalog"
+    BASE "${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor"
+    FILES "${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor/trust.json"
 )
 
 target_include_directories(BlueprintEditorCore PUBLIC
@@ -135,6 +165,16 @@ if(BUILD_BLUEPRINT_EDITOR)
     if(WIN32)
         enable_language(RC)
         target_sources(BlueprintEditor PRIVATE resources/BlueprintEditor.rc)
+        set_target_properties(BlueprintEditor PROPERTIES WIN32_EXECUTABLE TRUE)
+        add_custom_target(stage_windows_editor
+            COMMAND "${CMAKE_COMMAND}"
+                "-Deditor=$<TARGET_FILE:BlueprintEditor>"
+                "-Dnode=${BLUEPRINT_NODE_EXECUTABLE}"
+                "-Dreader=${reader_output}"
+                "-Ddeploy=$<TARGET_FILE_DIR:Qt6::Core>/windeployqt.exe"
+                "-Ddestination=${PROJECT_BINARY_DIR}/windows-preview"
+                -P "${PROJECT_SOURCE_DIR}/cmake/StageWindowsEditor.cmake"
+            DEPENDS BlueprintEditor VERBATIM)
     endif()
 
     target_link_libraries(BlueprintEditor PRIVATE

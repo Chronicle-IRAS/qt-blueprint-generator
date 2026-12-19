@@ -5,7 +5,9 @@
 #include "blueprint/blueprint_validator.h"
 #include "generation/generation_service.h"
 #include "generation/project_scaffolder.h"
+#include <QLockFile>
 #include <functional>
+#include <memory>
 
 struct CandidateBatch
 {
@@ -27,7 +29,7 @@ public:
     Q_ENUM(State)
     // The returned client is owned by the controller, even if the factory omits its parent.
     using ClientFactory = std::function<IAiClient *(const AiProviderSettings &, QObject *)>;
-    // Optional guard rechecked before scaffold/candidate persistence (omitted by legacy callers).
+    // Runtime generation rechecks this guard before scaffolding, dispatch and persistence.
     using ContextGuard = std::function<bool(QString *error)>;
     explicit GenerationController(QObject *parent = nullptr);
     explicit GenerationController(ClientFactory factory, QObject *parent = nullptr);
@@ -61,12 +63,14 @@ private:
     bool startInMode(BlueprintDocument document, QString nodeId, QString workspace,
                      AiProviderSettings provider, ProjectScaffolder::Mode mode,
                      ContextGuard contextGuard = {});
+    bool contextStillValid(const QUuid &token, const ContextGuard &contextGuard);
     void finish(State state, const char *safeError = nullptr, const QString &localDetail = {});
     ClientFactory m_factory;
     State m_state = State::Idle;
     const char *m_error = nullptr;
     QString m_errorDetail;
     QPointer<QObject> m_session;
+    std::unique_ptr<QLockFile> m_regenerationLock;
     QUuid m_token;
     BlueprintDocument m_document;
     QString m_workspace;

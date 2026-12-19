@@ -117,6 +117,13 @@ endif()
                                {"protectedFiles", protectedFiles}, {"files", QJsonObject{}}, {"batches", QJsonObject{}}};
     std::optional<QByteArray> existing;
     if (!read(workspace, "generation-manifest.json", existing, error)) return false;
+    // Verifying an existing scaffold is read-only. Two first-time creators must
+    // recheck after acquiring the write lock before installing any files.
+    std::unique_ptr<QLockFile> writer;
+    if (!existing) {
+        writer = lockManifest(workspace, error);
+        if (!writer || !read(workspace, "generation-manifest.json", existing, error)) return false;
+    }
     if (existing) {
         QJsonObject old;
         if (!loadManifest(workspace, old, error)) return false;

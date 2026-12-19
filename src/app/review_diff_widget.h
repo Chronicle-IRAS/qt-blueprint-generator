@@ -12,6 +12,7 @@ class QEvent;
 class QLabel;
 class QPaintEvent;
 class QResizeEvent;
+class QScrollBar;
 class QTableWidget;
 
 class ReviewCodeEdit : public QPlainTextEdit
@@ -64,14 +65,21 @@ protected:
     void changeEvent(QEvent *event) override;
 
 private:
+    class CodeDelegate;
+
     void applyHeaders();
     void applyRowStyles();
     void updateGutterWidths();
+    void measureCodeWidths();
+    void updateCodeScrollRange();
     void handleSelectionChanged();
     QString formatRightLineText(int line, int commentCount) const;
 
     QLabel *m_noticeLabel = nullptr;
     QTableWidget *m_table = nullptr;
+    QScrollBar *m_codeScrollBar = nullptr;
+    CodeDelegate *m_leftCode = nullptr;
+    CodeDelegate *m_rightCode = nullptr;
 
     ReviewDiffResult m_diff;
     QVector<int> m_candidateLineToRow;

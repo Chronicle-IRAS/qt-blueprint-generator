@@ -16,6 +16,7 @@ class BlueprintV2ProjectDialog final : public QDialog {
 public:
     explicit BlueprintV2ProjectDialog(QWidget *parent = nullptr);
 
+    static QString builtInBundlePath();
     QString directory() const;
     QString projectId() const;
     QString projectName() const;
@@ -36,6 +37,8 @@ private:
     QLabel *m_directoryHint = nullptr;
     QLineEdit *m_projectId = nullptr;
     QLineEdit *m_projectName = nullptr;
+    QString m_suggestedId;
+    QComboBox *m_librarySource = nullptr;
     QLineEdit *m_bundle = nullptr;
     QComboBox *m_targets = nullptr;
     QListWidget *m_nodes = nullptr;

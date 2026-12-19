@@ -1,5 +1,6 @@
 #include "workspace/workspace_file_policy.h"
 #include "generation/workspace_io.h"
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -14,6 +15,24 @@
 #endif
 
 namespace WorkspaceFilePolicy {
+bool validatePathSpelling(const QString &path, QString *error)
+{
+    if (path.contains(QChar::Null))
+        return WorkspaceIo::fail(error, QStringLiteral("Path contains a null character"));
+#ifdef Q_OS_WIN
+    // Win32 strips ASCII spaces and periods from names. Other whitespace,
+    // including U+3000, is part of the actual name and must be preserved.
+    const auto parts = QDir::fromNativeSeparators(path).split('/', Qt::SkipEmptyParts);
+    for (const auto &part : parts) {
+        if (part == "." || part == "..") continue;
+        if (part.endsWith(' ') || part.endsWith('.'))
+            return WorkspaceIo::fail(error, QCoreApplication::translate(
+                "WorkspaceFilePolicy", "Check the path. File and folder names cannot end in a space or a period on Windows."));
+    }
+#endif
+    return true;
+}
+
 bool safeRelative(const QString &path)
 {
     if (path.isEmpty() || QDir::isAbsolutePath(path) || path.contains('\\') || path.contains(':')) return false;
@@ -29,6 +48,7 @@ bool safeRelative(const QString &path)
 bool rootPath(const QString &workspace, QString &canonicalRoot)
 {
     canonicalRoot.clear();
+    if (!validatePathSpelling(workspace)) return false;
     if (!WorkspaceIo::checkPath(workspace, "generated-project", nullptr)) return false;
     const QFileInfo info(QDir(workspace).filePath("generated-project"));
     if (!info.isDir()) return false;

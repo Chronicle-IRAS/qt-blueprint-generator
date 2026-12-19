@@ -318,6 +318,16 @@ std::optional<Store> parseStore(const QString &nodeId, const QByteArray &bytes, 
     return store;
 }
 
+bool readStore(const QString &workspace, const QString &nodeId, std::optional<Store> &store, QString *error)
+{
+    if (error) error->clear();
+    std::optional<QByteArray> bytes;
+    if (!readRaw(workspace, nodeId, bytes, error)) return false;
+    if (!bytes) { store.reset(); return true; }
+    store = parseStore(nodeId, *bytes, error);
+    return store.has_value();
+}
+
 std::optional<ReviewSession> sessionFromStore(const Store &store)
 {
     if (store.lineages.isEmpty()) return std::nullopt;
@@ -466,6 +476,30 @@ bool alreadyHasGeneration(const Store &store, const QString &generationId)
     return false;
 }
 
+ReviewStore::InitialStatus classifyInitial(const QString &nodeId, const std::optional<Store> &store,
+                                          const QJsonObject &manifest)
+{
+    using Status = ReviewStore::InitialStatus;
+    if (manifest.isEmpty() && !store) return Status::Ready; // Before the first scaffold.
+    if (!manifest.value("modules").toArray().contains(nodeId)
+        || (store && manifest.value("blueprintSha256") != store->blueprintSha256))
+        return Status::Invalid;
+    // Persistence precedes review creation. A pending file can belong to an older
+    // version, so check all lineages before treating its batch as unlinked.
+    const auto batches = manifest.value("batches").toObject();
+    for (auto it = batches.begin(); it != batches.end(); ++it) {
+        const auto batch = it.value().toObject();
+        if (batch.value("nodeId") != nodeId || batch.value("state") != "active") continue;
+        const auto files = batch.value("files").toObject();
+        for (const auto &file : files) {
+            if (file.toObject().value("state") != "pending") continue;
+            if (!store || !alreadyHasGeneration(*store, it.key())) return Status::PendingBatch;
+            break;
+        }
+    }
+    return store && store->lineages.size() >= kMaxLineages ? Status::HistoryFull : Status::Ready;
+}
+
 QSet<QString> currentGenerationIds(const Store &store)
 {
     QSet<QString> ids;
@@ -474,10 +508,8 @@ QSet<QString> currentGenerationIds(const Store &store)
 }
 
 bool validatePredecessorUnchanged(const QString &workspace, const QString &nodeId, const VersionData &tip,
-                                  QString *error)
+                                  const QJsonObject &manifest, QString *error)
 {
-    QJsonObject manifest;
-    if (!loadManifest(workspace, manifest, error)) return false;
     const QJsonObject batch = manifest.value("batches").toObject().value(tip.generationId).toObject();
     if (batch.isEmpty() || batch.value("nodeId").toString() != nodeId || batch.value("state").toString() != "active")
         return fail(error, QStringLiteral("Predecessor candidate batch is missing or inactive"));
@@ -495,6 +527,21 @@ bool validatePredecessorUnchanged(const QString &workspace, const QString &nodeI
             return fail(error, QStringLiteral("Predecessor candidate file changed on disk: ") + file.relativePath);
     }
     return true;
+}
+
+bool validateFeedbackTarget(const QString &workspace, const Store &store, QString *error)
+{
+    const auto &versions = store.lineages.last().versions;
+    if (versions.size() >= kMaxVersionsPerLineage)
+        return fail(error, QStringLiteral("Review version limit reached"));
+    QJsonObject manifest;
+    if (!loadManifest(workspace, manifest, error)) return false;
+    // A new batch can be between persistence and review creation. Full lineage
+    // history still permits further versions of an existing review.
+    const auto initial = classifyInitial(store.nodeId, store, manifest);
+    if (initial != ReviewStore::InitialStatus::Ready && initial != ReviewStore::InitialStatus::HistoryFull)
+        return fail(error, QStringLiteral("Review no longer matches the active candidate"));
+    return validatePredecessorUnchanged(workspace, store.nodeId, versions.last(), manifest, error);
 }
 
 bool verifyRegenerationGuards(const VersionData &tip, const QVector<FileData> &files, QString *error)
@@ -579,19 +626,46 @@ bool sessionsEqual(const ReviewSession &left, const ReviewSession &right)
 
 } // namespace
 
+ReviewStore::InitialInspection ReviewStore::inspectInitial(const QString &workspace, const QString &nodeId,
+                                                           const QJsonObject &manifest, QString *error)
+{
+    std::optional<Store> store;
+    if (!readStore(workspace, nodeId, store, error)) return {};
+    InitialInspection inspection;
+    inspection.status = classifyInitial(nodeId, store, manifest);
+    if (store) {
+        inspection.session = sessionFromStore(*store);
+        const auto &session = *inspection.session;
+        const auto &generation = session.versions.constLast().generationId;
+        inspection.revision = {session.id, generation, session.revision,
+                               manifest.value("batches").toObject().value(generation).toObject()};
+    }
+    return inspection;
+}
+
+ReviewStore::InitialStatus ReviewStore::initialStatus(const QString &workspace, const QString &nodeId,
+                                                      QString *error, InitialRevision *revision)
+{
+    if (revision) *revision = {};
+    QJsonObject manifest;
+    if (!QDir(workspace).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)
+        && !loadManifest(workspace, manifest, error)) return InitialStatus::Invalid;
+    const auto inspection = inspectInitial(workspace, nodeId, manifest, error);
+    if (revision) *revision = inspection.revision;
+    const auto status = inspection.status;
+    if (status == InitialStatus::HistoryFull) fail(error, QStringLiteral("Review history is full"));
+    if (status == InitialStatus::PendingBatch) fail(error, QStringLiteral("A pending batch has no review"));
+    if (status == InitialStatus::Invalid && error && error->isEmpty())
+        fail(error, QStringLiteral("Review history does not match the workspace"));
+    return status;
+}
+
 std::optional<ReviewSession> ReviewStore::loadLatest(const QString &workspace, const QString &nodeId,
                                                      QString *error)
 {
-    if (error) error->clear();
-    if (!safeId(nodeId)) { fail(error, QStringLiteral("Invalid node ID")); return std::nullopt; }
-    std::optional<QByteArray> bytes;
-    if (!readRaw(workspace, nodeId, bytes, error)) return std::nullopt;
-    if (!bytes) return std::nullopt; // Absent record: nullopt with an empty error.
-    auto store = parseStore(nodeId, *bytes, error);
-    if (!store) return std::nullopt;
-    auto session = sessionFromStore(*store);
-    if (!session) { fail(error, QStringLiteral("Review metadata has no lineage")); return std::nullopt; }
-    return session;
+    std::optional<Store> store;
+    if (!readStore(workspace, nodeId, store, error) || !store) return std::nullopt;
+    return sessionFromStore(*store);
 }
 
 std::optional<ReviewSession> ReviewStore::openInitial(const QString &workspace, const QString &generationId,
@@ -645,6 +719,7 @@ bool ReviewStore::saveComment(const QString &workspace, ReviewSession &session, 
     if (!lock.acquire(error)) return false;
     Store store;
     if (!loadForMutation(workspace, session.nodeId, session, store, error)) return false;
+    if (!validateFeedbackTarget(workspace, store, error)) return false;
     VersionData &tip = store.lineages.last().versions.last();
     if (!tip.submissionId.isEmpty()) { fail(error, QStringLiteral("Submission already committed")); return false; }
     if (anchor.generationId != tip.generationId) { fail(error, QStringLiteral("Comment targets a superseded generation")); return false; }
@@ -731,6 +806,11 @@ bool ReviewStore::deleteComment(const QString &workspace, ReviewSession &session
     return false;
 }
 
+bool ReviewStore::atVersionLimit(const ReviewSession &session)
+{
+    return session.versions.size() >= kMaxVersionsPerLineage;
+}
+
 bool ReviewStore::submit(const QString &workspace, ReviewSession &session, QString *error)
 {
     if (error) error->clear();
@@ -738,6 +818,8 @@ bool ReviewStore::submit(const QString &workspace, ReviewSession &session, QStri
     if (!lock.acquire(error)) return false;
     Store store;
     if (!loadForMutation(workspace, session.nodeId, session, store, error)) return false;
+    // Committing feedback disables acceptance until a new version is linked.
+    if (!validateFeedbackTarget(workspace, store, error)) return false;
     VersionData &tip = store.lineages.last().versions.last();
     if (!tip.submissionId.isEmpty()) {
         // A committed submission can be retried after a provider failure; state is unchanged.
@@ -761,12 +843,9 @@ bool ReviewStore::submit(const QString &workspace, ReviewSession &session, QStri
     return true;
 }
 
-bool ReviewStore::verifySubmission(const QString &workspace, const ReviewSession &session, QString *error)
+namespace {
+bool loadSubmission(const QString &workspace, const ReviewSession &session, Store &store, QString *error)
 {
-    if (error) error->clear();
-    ReviewLock lock(workspace, session.nodeId);
-    if (!lock.acquire(error)) return false;
-    Store store;
     if (!loadForMutation(workspace, session.nodeId, session, store, error)) return false;
     if (store.lineages.last().versions.last().submissionId.isEmpty()) { fail(error, QStringLiteral("Submission is not committed")); return false; }
     const QSet<QString> generationIds = currentGenerationIds(store);
@@ -778,6 +857,22 @@ bool ReviewStore::verifySubmission(const QString &workspace, const ReviewSession
     if (!expected) { fail(error, QStringLiteral("Review metadata has no lineage")); return false; }
     if (!sessionsEqual(session, *expected)) { fail(error, QStringLiteral("Submission snapshot does not match persisted metadata")); return false; }
     return true;
+}
+} // namespace
+
+bool ReviewStore::verifySubmission(const QString &workspace, const ReviewSession &session, QString *error)
+{
+    if (error) error->clear();
+    ReviewLock lock(workspace, session.nodeId);
+    Store store;
+    return lock.acquire(error) && loadSubmission(workspace, session, store, error);
+}
+
+bool ReviewStore::canRegenerate(const QString &workspace, const ReviewSession &session, QString *error)
+{
+    if (error) error->clear();
+    Store store;
+    return loadSubmission(workspace, session, store, error) && validateFeedbackTarget(workspace, store, error);
 }
 
 bool ReviewStore::appendVersion(const QString &workspace, ReviewSession &session, const QString &generationId,
@@ -793,7 +888,9 @@ bool ReviewStore::appendVersion(const QString &workspace, ReviewSession &session
     if (store.lineages.last().versions.size() >= kMaxVersionsPerLineage) { fail(error, QStringLiteral("Too many versions in lineage")); return false; }
     const VersionData &tip = store.lineages.last().versions.last();
     if (tip.submissionId.isEmpty()) { fail(error, QStringLiteral("Latest review must be submitted before regenerating")); return false; }
-    if (!validatePredecessorUnchanged(workspace, store.nodeId, tip, error)) return false;
+    QJsonObject manifest;
+    if (!loadManifest(workspace, manifest, error)
+        || !validatePredecessorUnchanged(workspace, store.nodeId, tip, manifest, error)) return false;
 
     BatchFiles batch;
     if (!consumeBatch(workspace, store.nodeId, generationId, result, batch, error)) return false;
@@ -838,13 +935,16 @@ std::optional<QByteArray> ReviewStore::readCandidate(const QString &workspace, c
 }
 
 bool ReviewStore::canApply(const QString &workspace, const QString &nodeId, const QString &generationId,
-                           QString *error)
+                           QString *error, const ReviewSession *expectedReview)
 {
     if (error) error->clear();
     if (!safeId(nodeId) || !safeId(generationId)) { fail(error, QStringLiteral("Invalid generation or node ID")); return false; }
     std::optional<QByteArray> bytes;
     if (!readRaw(workspace, nodeId, bytes, error)) return false;
-    if (!bytes) { if (error) error->clear(); return true; } // No review state: preserve pre-P2C behavior.
+    if (!bytes) {
+        if (expectedReview) return fail(error, QStringLiteral("Review metadata is missing"));
+        return true; // No review state: preserve pre-P2C behavior.
+    }
     auto store = parseStore(nodeId, *bytes, error);
     if (!store) return false;
     if (store->lineages.isEmpty()) { fail(error, QStringLiteral("Review metadata has no lineage")); return false; }
@@ -854,6 +954,15 @@ bool ReviewStore::canApply(const QString &workspace, const QString &nodeId, cons
     }
     if (!tip.submissionId.isEmpty())
         return fail(error, QStringLiteral("Submitted review feedback is pending regeneration."));
+    if (expectedReview) {
+        if (expectedReview->nodeId != nodeId || expectedReview->id != store->lineages.last().id
+            || expectedReview->revision != store->revision || expectedReview->versions.isEmpty()
+            || expectedReview->versions.constLast().generationId != generationId)
+            return fail(error, QStringLiteral("Review session is stale"));
+        for (const auto &comment : store->comments)
+            if (comment.generationId == generationId && comment.submissionId.isEmpty())
+                return fail(error, QStringLiteral("The current candidate has draft review comments"));
+    }
     return true;
 }
 

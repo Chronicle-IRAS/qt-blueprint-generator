@@ -24,6 +24,10 @@ public:
         ReviewSession session;
         RegenerateHandler regenerate;
         CancelRegenerateHandler cancelRegenerate;
+        bool allowComments = true;
+        QString providerModel;
+        QString providerOrigin;
+        bool requireProviderConfirmation = false;
     };
 
     // Legacy constructor: optional review integration disabled; preserves all existing behavior.
@@ -41,6 +45,7 @@ public:
                           ContextGuard contextGuard = {});
 
     void invalidateContext();
+    void setFollowingGenerationPending(bool pending);
     void handleRegenerationSucceeded(const CandidateBatch &batch);
     void handleRegenerationFailed(const QString &errorMessage);
     void handleRegenerationCancelled();
@@ -50,6 +55,8 @@ public:
 
     ~CandidateReviewDialog() override;
     void reject() override;
+signals:
+    void stopFollowingGenerationRequested();
 protected:
     void changeEvent(QEvent *event) override;
 private:

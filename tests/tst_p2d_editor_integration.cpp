@@ -18,7 +18,6 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
-#include <QFormLayout>
 #include <QGraphicsItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
@@ -119,17 +118,9 @@ QLineEdit *findPropertyEdit(QDialog *dialog, const QString &propertyName)
 {
     if (!dialog)
         return nullptr;
-    auto *form = dialog->findChild<QFormLayout *>();
-    const QString expectedPrefix = QStringLiteral("Property %1 ").arg(propertyName);
     for (QLineEdit *edit : dialog->findChildren<QLineEdit *>()) {
-        if (!edit->objectName().startsWith(QLatin1String("v2Property_")))
-            continue;
-        if (form) {
-            if (auto *label = qobject_cast<QLabel *>(form->labelForField(edit))) {
-                if (label->text().startsWith(expectedPrefix))
-                    return edit;
-            }
-        }
+        if (edit->property("propertyName").toString() == propertyName)
+            return edit;
     }
     return nullptr;
 }
@@ -787,7 +778,7 @@ private slots:
         QVERIFY(editViaDialog(w, [](QDialog *dialog) {
             auto *nameProp = findPropertyEdit(dialog, QStringLiteral("name"));
             if (!nameProp) return false;
-            nameProp->setText(QStringLiteral("\"ResultStable\""));
+            nameProp->setText(QStringLiteral("ResultStable"));
             return true;
         }));
         QVERIFY(w.isV2SemanticModified());
@@ -811,10 +802,10 @@ private slots:
             auto *nameProp = findPropertyEdit(dialog, QStringLiteral("name"));
             if (!nameProp) return false;
             seenBeforeSecondEdit = nameProp->text();
-            nameProp->setText(QStringLiteral("\"ResultAfterShift\""));
+            nameProp->setText(QStringLiteral("ResultAfterShift"));
             return true;
         }));
-        QCOMPARE(seenBeforeSecondEdit, QStringLiteral("\"ResultStable\""));
+        QCOMPARE(seenBeforeSecondEdit, QStringLiteral("ResultStable"));
 
         // 4) Add a new node "extra" (inherits declared defaults + override, becomes sourceIndex 3) and connect it.
         // Every input port has at most 1 connection (maxConnections=1).
@@ -842,10 +833,10 @@ private slots:
             auto *nameProp = findPropertyEdit(dialog, QStringLiteral("name"));
             if (!nameProp) return false;
             seenExtraInitial = nameProp->text();
-            nameProp->setText(QStringLiteral("\"ExtraEdited\""));
+            nameProp->setText(QStringLiteral("ExtraEdited"));
             return true;
         }));
-        QCOMPARE(seenExtraInitial, QStringLiteral("\"ExtraInitial\""));
+        QCOMPARE(seenExtraInitial, QStringLiteral("ExtraInitial"));
 
         // 5) Invalid topology edit (wrong incident edgeIds) must be rejected without mutating accepted state.
         QVERIFY(!w.isV2LayoutModified());
@@ -875,6 +866,65 @@ private slots:
         QCOMPARE(nodes.at(3).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("extra"));
         QCOMPARE(nodes.at(3).toObject().value(QStringLiteral("properties")).toObject().value(QStringLiteral("name")).toString(),
                  QStringLiteral("ExtraEdited"));
+    }
+
+    void missingDataInputCanBeRepairedUndoneAndSaved()
+    {
+        QTemporaryDir projectDir;
+        QVERIFY(projectDir.isValid());
+        auto document = QJsonDocument::fromJson(qtProjectJsonWithEditorLocks()).object();
+        auto edges = document.value("edges").toArray();
+        for (int i = 0; i < edges.size(); ++i) {
+            if (edges.at(i).toObject().value("id") == "data-message") {
+                edges.removeAt(i);
+                break;
+            }
+        }
+        document.insert(QStringLiteral("edges"), edges);
+        const auto path = projectDir.filePath(QStringLiteral("blueprint.json"));
+        const auto original = QJsonDocument(document).toJson();
+        writeBytes(path, original);
+
+        MainWindow w;
+        configure(w);
+        QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
+        w.openV2Project(projectDir.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 25000);
+        QVERIFY(!compiled.constFirst().at(0).toBool());
+        auto *hint = w.findChild<QLabel *>(QStringLiteral("v2MissingInputHint"));
+        auto *repair = w.findChild<QPushButton *>(QStringLiteral("v2ConnectInputButton"));
+        QVERIFY(hint && !hint->isHidden());
+        QVERIFY(hint->text().contains(QStringLiteral("result.message-in")));
+        QVERIFY(hint->text().contains(QStringLiteral("compute.message-out")));
+        QVERIFY(repair && !repair->isHidden() && repair->isEnabled());
+
+        QSignalSpy previewed(&w, &MainWindow::v2PreviewFinished);
+        repair->click();
+        QTRY_COMPARE_WITH_TIMEOUT(previewed.size(), 1, 25000);
+        QVERIFY(previewed.constFirst().at(0).toBool());
+        QVERIFY(w.canUndoV2());
+        QVERIFY(hint->isHidden() && repair->isHidden());
+        QCOMPARE(readBytes(path), original);
+
+        w.undoV2();
+        QVERIFY(!w.isV2SemanticModified());
+        QVERIFY(!w.canUndoV2() && w.canRedoV2());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 2, 25000);
+        QVERIFY(!compiled.at(1).at(0).toBool());
+        QVERIFY(!hint->isHidden() && !repair->isHidden());
+
+        w.redoV2();
+        QVERIFY(w.isV2SemanticModified());
+        QVERIFY(hint->isHidden() && repair->isHidden());
+        QSignalSpy saved(&w, &MainWindow::v2SaveFinished);
+        QVERIFY(w.saveProject());
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 25000);
+        QVERIFY(saved.constFirst().at(0).toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 3, 25000);
+        QVERIFY(compiled.at(2).at(0).toBool());
+        QVERIFY(hint->isHidden() && repair->isHidden());
+        QCOMPARE(QJsonDocument::fromJson(readBytes(path)).object().value("edges").toArray().size(),
+                 edges.size() + 1);
     }
 
     void groupedTransactionUndoRedoAndSaveCheckpoint()
@@ -929,7 +979,7 @@ private slots:
         QVERIFY(editViaDialog(w, [](QDialog *dialog) {
             auto *nameProp = findPropertyEdit(dialog, QStringLiteral("name"));
             if (!nameProp) return false;
-            nameProp->setText(QStringLiteral("\"ExtraV2\""));
+            nameProp->setText(QStringLiteral("ExtraV2"));
             return true;
         }));
         // Tx4: remove "extra" + its incident edge as ONE grouped transaction

@@ -163,6 +163,83 @@ private slots:
         QVERIFY(error.isEmpty());
     }
 
+    void initialStatusTracksUnlinkedBatchesWithoutBlockingHistory()
+    {
+        using Status = ReviewStore::InitialStatus;
+        QTemporaryDir dir;
+        QString error = QStringLiteral("sentinel");
+        ReviewStore::InitialRevision revision;
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), nodeId, &error, &revision), Status::Ready);
+        QVERIFY(revision == ReviewStore::InitialRevision{});
+        QVERIFY(error.isEmpty());
+        QVERIFY(QDir(dir.path()).isEmpty());
+        QVERIFY(scaffold(dir.path()));
+        const auto value = result(QString::fromUtf8(originalContent));
+        QVERIFY(persist(dir.path(), "first", value));
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), nodeId), Status::PendingBatch);
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), "page"), Status::Ready);
+        auto first = ReviewStore::openInitial(dir.path(), "first", value, "identity", &error);
+        QVERIFY2(first, qPrintable(error));
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), nodeId), Status::Ready);
+        QVERIFY(ReviewStore::submit(dir.path(), *first, &error));
+        QVERIFY(persist(dir.path(), "second", value));
+        QVERIFY(ReviewStore::appendVersion(dir.path(), *first, "second", value, &error));
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), nodeId), Status::Ready);
+        QVERIFY(GenerationService::cancelCandidate(dir.path(), "second", nodeId));
+        QVERIFY(persist(dir.path(), "unlinked", value));
+        const auto before = readFile(metadataPath(dir.path()));
+        QJsonObject manifest;
+        QVERIFY(WorkspaceIo::loadManifest(dir.path(), manifest, &error));
+        const auto inspection = ReviewStore::inspectInitial(dir.path(), nodeId, manifest, &error);
+        QVERIFY2(inspection.session, qPrintable(error));
+        QCOMPARE(inspection.session->versions.last().generationId, QStringLiteral("second"));
+        QCOMPARE(inspection.status, Status::PendingBatch);
+        QVERIFY(error.isEmpty());
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), nodeId), Status::PendingBatch);
+        QCOMPARE(readFile(metadataPath(dir.path())), before);
+        QVERIFY(GenerationService::cancelCandidate(dir.path(), "unlinked", nodeId));
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), nodeId), Status::Ready);
+    }
+
+    void fullHistoryStillAllowsExistingReviewAndRegeneration()
+    {
+        using Status = ReviewStore::InitialStatus;
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const auto value = result(QString::fromUtf8(originalContent));
+        QString error;
+        for (int index = 1; index <= 16; ++index) {
+            const auto id = QStringLiteral("generation_%1").arg(index);
+            QCOMPARE(ReviewStore::initialStatus(dir.path(), nodeId), Status::Ready);
+            QVERIFY(persist(dir.path(), id, value));
+            QVERIFY(ReviewStore::openInitial(dir.path(), id, value, "identity", &error));
+            if (index < 16) QVERIFY(GenerationService::cancelCandidate(dir.path(), id, nodeId));
+        }
+        const auto before = readFile(metadataPath(dir.path()));
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), nodeId, &error), Status::HistoryFull);
+        QCOMPARE(readFile(metadataPath(dir.path())), before);
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), "page"), Status::Ready);
+        QJsonObject manifest;
+        QVERIFY(WorkspaceIo::loadManifest(dir.path(), manifest, &error));
+        auto inspection = ReviewStore::inspectInitial(dir.path(), nodeId, manifest, &error);
+        auto &latest = inspection.session;
+        const auto &revision = inspection.revision;
+        QVERIFY2(latest, qPrintable(error));
+        QVERIFY(error.isEmpty());
+        QCOMPARE(inspection.status, Status::HistoryFull);
+        QCOMPARE(revision.reviewId, latest->id);
+        QCOMPARE(revision.generationId, latest->versions.last().generationId);
+        QCOMPARE(revision.revision, latest->revision);
+        QCOMPARE(revision.batch.value("state").toString(), QStringLiteral("active"));
+        QVERIFY(ReviewStore::submit(dir.path(), *latest, &error));
+        QVERIFY(persist(dir.path(), "revision", value));
+        QVERIFY(ReviewStore::appendVersion(dir.path(), *latest, "revision", value, &error));
+        QCOMPARE(latest->versions.size(), 2);
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), nodeId), Status::HistoryFull);
+        QVERIFY(persist(dir.path(), "orphan", value));
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), nodeId), Status::PendingBatch);
+    }
+
     void openInitialPersistsAndReloads()
     {
         QTemporaryDir dir;
@@ -336,6 +413,27 @@ private slots:
         QVERIFY(persist(dir.path(), "generation_2", second));
         QVERIFY(!ReviewStore::appendVersion(dir.path(), *session, "generation_2", second, &error));
         QVERIFY(!error.isEmpty());
+    }
+
+    void decidedFileBlocksLateFeedback()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const QString other = QStringLiteral("tests/logic/helper.cpp");
+        auto value = result(QString::fromUtf8(originalContent));
+        value.files.append(GeneratedFile{other, {}, QStringLiteral("// helper")});
+        QVERIFY(persist(dir.path(), "first", value));
+        auto session = ReviewStore::openInitial(dir.path(), "first", value, "identity");
+        QVERIFY(session);
+        // Another window resolves a different file before the author saves.
+        QVERIFY(GenerationService::rejectCandidate(dir.path(), "first", nodeId, other));
+        const auto before = readFile(metadataPath(dir.path()));
+        QVERIFY(!ReviewStore::saveComment(dir.path(), *session, anchorFor(*session), "too late"));
+        QVERIFY(!ReviewStore::submit(dir.path(), *session));
+        QCOMPARE(readFile(metadataPath(dir.path())), before);
+        auto preview = GenerationService::previewCandidate(dir.path(), "first", nodeId, candidatePath);
+        QVERIFY(preview);
+        QVERIFY(GenerationService::acceptCandidate(dir.path(), *preview));
     }
 
     void submitRejectsChangedBaseline()
@@ -578,6 +676,8 @@ private slots:
         QString error;
         QVERIFY(!ReviewStore::loadLatest(dir.path(), nodeId, &error).has_value());
         QVERIFY(!error.isEmpty());
+        QCOMPARE(ReviewStore::initialStatus(dir.path(), nodeId, &error), ReviewStore::InitialStatus::Invalid);
+        QVERIFY(!error.isEmpty());
         QVERIFY(!ReviewStore::canApply(dir.path(), nodeId, "generation_1", &error));
         QVERIFY(!error.isEmpty());
     }
@@ -651,7 +751,16 @@ private slots:
         QVERIFY2(ReviewStore::verifySubmission(dir.path(), *session, &error), qPrintable(error));
     }
 
-    void acceptRespectsFirstReviewLockBeforeMetadataExists()
+    void staleDecisionsLeaveEmptyWorkspaceUntouched()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(!GenerationService::rejectCandidate(dir.path(), "missing", nodeId, candidatePath));
+        QVERIFY(!GenerationService::cancelCandidate(dir.path(), "missing", nodeId));
+        QVERIFY(QDir(dir.path()).isEmpty());
+    }
+
+    void decisionsRespectFirstReviewLockBeforeMetadataExists()
     {
         QTemporaryDir dir;
         QVERIFY(scaffold(dir.path()));
@@ -667,6 +776,10 @@ private slots:
         const auto manifest = dir.filePath("generation-manifest.json");
         const auto before = readFile(manifest);
         QVERIFY(!GenerationService::acceptCandidate(dir.path(), *preview, true, std::nullopt, &error));
+        QVERIFY(error.contains("busy"));
+        QVERIFY(!GenerationService::rejectCandidate(dir.path(), "generation_1", nodeId, candidatePath, &error));
+        QVERIFY(error.contains("busy"));
+        QVERIFY(!GenerationService::cancelCandidate(dir.path(), "generation_1", nodeId, &error));
         QVERIFY(error.contains("busy"));
         QCOMPARE(readFile(manifest), before);
         QVERIFY(!QFile::exists(formalFile(dir.path())));
