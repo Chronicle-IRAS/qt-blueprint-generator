@@ -34,7 +34,7 @@
 - MinGW 13.1
 - CMake 3.22 或更高版本
 - Ninja
-- Node.js 24.22.3 和 npm，加入 PATH
+- Node.js 24.x（至少 24.18.1）和 npm 11.x（至少 11.16.0），加入 PATH
 
 下面的命令使用本项目已经验证过的 Qt 安装位置。如果 Qt 安装在其他目录，需要修改 `$qtRoot`、`$mingwRoot` 和 `$ninjaRoot`。
 
@@ -55,7 +55,7 @@ $env:PATH = "$qtRoot\bin;$mingwRoot\bin;$ninjaRoot;$env:PATH"
 在同一个 PowerShell 窗口执行：
 
 ```powershell
-npm --prefix tools/schema-contracts ci
+npm --prefix tools/schema-contracts ci --include=dev
 npm --prefix tools/schema-contracts run typecheck
 npm --prefix tools/schema-contracts test
 cmake -S . -B $buildRoot -G Ninja `
@@ -69,7 +69,16 @@ ctest --test-dir $buildRoot -C Debug --output-on-failure
 
 正常情况下会运行全部已注册的 CTest。测试使用 Fake AI 或离线网络替身，不读取真实 API 密钥，也不会产生模型费用。人工真实集成程序从不注册为 CTest。
 
-以后重新编译只需在已经设置好 `PATH` 的终端运行：
+正式编辑器和测试都需要 Reader。若提示 `Blueprint Reader unavailable`，先用 `node -v` 核对版本，重新执行上面的 npm 安装及 CMake 配置、构建命令。若切换了 Node 安装路径，在配置命令中加上 `-U BLUEPRINT_NODE_EXECUTABLE`。运行时请保留可执行文件旁的 `v2-reader` 目录，并确保 PATH 中能找到 Node。
+
+仅构建 C++ 库时，可使用独立构建目录跳过 Reader。该模式不提供编辑器或回归测试。
+
+```powershell
+cmake -S . -B build-core -G Ninja -DCMAKE_PREFIX_PATH="$qtRoot" -DBUILD_BLUEPRINT_EDITOR=OFF -DBUILD_TESTING=OFF
+cmake --build build-core --target BlueprintEditorCore
+```
+
+以后重新编译编辑器只需在已经设置好 `PATH` 的终端运行：
 
 ```powershell
 cmake --build $buildRoot

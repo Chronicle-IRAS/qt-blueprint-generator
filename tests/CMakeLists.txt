@@ -94,7 +94,7 @@ target_include_directories(tst_p2c_review_ui PRIVATE "${CMAKE_CURRENT_BINARY_DIR
 target_link_libraries(tst_p2c_review_ui PRIVATE BlueprintEditorCore Qt6::Test)
 target_compile_definitions(tst_p2c_review_ui PRIVATE
     V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
-    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
     V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
 if(TARGET blueprint_v2_reader)
     add_dependencies(tst_p2c_review_ui blueprint_v2_reader)
@@ -556,7 +556,7 @@ if(TARGET blueprint_v2_reader)
     add_dependencies(tst_blueprint_v2_canvas blueprint_v2_reader)
     target_compile_definitions(tst_blueprint_v2_canvas PRIVATE
         V2_EDITOR_TRUST_FILE="${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor/trust.json"
-        V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+        V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
         V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
 endif()
 add_test(NAME blueprint_v2_canvas COMMAND tst_blueprint_v2_canvas -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_v2_canvas-qt.txt,txt")
@@ -580,7 +580,7 @@ target_link_libraries(tst_blueprint_v2_gui PRIVATE BlueprintEditorCore Qt6::Test
 target_compile_definitions(tst_blueprint_v2_gui PRIVATE
     V2_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/plugin-descriptors"
     V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
-    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
     V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}"
     RUNTIME_CMAKE_COMMAND="${CMAKE_COMMAND}"
     RUNTIME_CMAKE_GENERATOR="${CMAKE_GENERATOR}"
@@ -599,7 +599,7 @@ qt_add_executable(tst_blueprint_v2_project tst_blueprint_v2_project.cpp)
 target_link_libraries(tst_blueprint_v2_project PRIVATE BlueprintEditorCore Qt6::Test)
 target_compile_definitions(tst_blueprint_v2_project PRIVATE
     V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
-    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
     V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
 if(TARGET blueprint_v2_reader)
     add_dependencies(tst_blueprint_v2_project blueprint_v2_reader)
@@ -612,7 +612,7 @@ qt_add_executable(tst_blueprint_v2_runtime tst_blueprint_v2_runtime.cpp)
 target_link_libraries(tst_blueprint_v2_runtime PRIVATE BlueprintEditorCore Qt6::Test)
 target_compile_definitions(tst_blueprint_v2_runtime PRIVATE
     V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
-    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
     V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
 if(TARGET blueprint_v2_reader)
     add_dependencies(tst_blueprint_v2_runtime blueprint_v2_reader)
@@ -626,7 +626,7 @@ qt_add_executable(tst_p2d_editor_integration tst_p2d_editor_integration.cpp)
 target_link_libraries(tst_p2d_editor_integration PRIVATE BlueprintEditorCore Qt6::Test)
 target_compile_definitions(tst_p2d_editor_integration PRIVATE
     V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
-    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
     V2_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/plugin-descriptors"
     V2_EDITOR_TRUST_FILE="${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor/trust.json"
     V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
@@ -653,7 +653,7 @@ set_tests_properties(review_store PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscr
 foreach(single_editor_test IN ITEMS blueprint_persistence workspace_main_integration generation_workflow theme_switch)
     target_compile_definitions(tst_${single_editor_test} PRIVATE
         V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
-        V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+        V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
         V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
     if(TARGET blueprint_v2_reader)
         add_dependencies(tst_${single_editor_test} blueprint_v2_reader)
@@ -693,3 +693,7 @@ set_tests_properties(validation_diagnostics_dialog PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
 )
+
+add_test(NAME reader_dependencies
+    COMMAND "${CMAKE_COMMAND}" "-Dnode=${BLUEPRINT_NODE_EXECUTABLE}"
+        "-Dcheck=${reader_check}" -P "${CMAKE_CURRENT_SOURCE_DIR}/reader_dependencies.cmake")

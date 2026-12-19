@@ -4,8 +4,10 @@
 #include <QAbstractItemView>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -28,6 +30,22 @@ QString suggestProjectId(const QString &name, const QString &suffix) {
     if (stem.endsWith(QLatin1Char('-'))) stem.chop(1);
     if (stem.isEmpty()) stem = QStringLiteral("project");
     return stem + QLatin1Char('-') + suffix;
+}
+
+// Give immediate feedback for common mistakes. The store still checks the
+// full path, its ancestors and the destination again when creating the file.
+bool isEmptyProjectDirectory(const QString &path) {
+    const QString local = QDir::fromNativeSeparators(path);
+    if (!QDir::isAbsolutePath(local) || local.startsWith(QStringLiteral("//")) ||
+        local.startsWith(QLatin1Char(':'))) return false;
+#ifdef Q_OS_WIN
+    if (local.mid(1, 2) != QStringLiteral(":/")) return false;
+#endif
+    const auto parts = local.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (parts.contains(QStringLiteral(".")) || parts.contains(QStringLiteral(".."))) return false;
+    const QFileInfo info(local);
+    return info.isDir() && !info.isSymLink() && info.isReadable() &&
+           QDir(local).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
 }
 
 QJsonObject emptyRegistry() {
@@ -90,6 +108,9 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     directoryLayout->addWidget(m_directory);
     directoryLayout->addWidget(directoryBrowse);
     form->addRow(tr("Project directory"), directoryRow);
+    m_directoryHint = new QLabel(tr("Choose an existing empty project directory using an absolute path."), this);
+    m_directoryHint->setWordWrap(true);
+    form->addRow(m_directoryHint);
 
     auto *bundleRow = new QWidget(this);
     auto *bundleLayout = new QHBoxLayout(bundleRow);
@@ -173,8 +194,7 @@ QJsonObject BlueprintV2ProjectDialog::registry() const { return m_registry; }
 
 QString BlueprintV2ProjectDialog::targetId() const {
     if (!m_targets || m_targets->currentIndex() < 0) return {};
-    const auto data = m_targets->currentData().toString();
-    return data.isEmpty() ? m_targets->currentText() : data;
+    return m_targets->currentData().toString();
 }
 
 void BlueprintV2ProjectDialog::setConfiguration(const QString &node, const QString &entry) {
@@ -183,7 +203,9 @@ void BlueprintV2ProjectDialog::setConfiguration(const QString &node, const QStri
 }
 
 void BlueprintV2ProjectDialog::accept() {
-    if (canCreate()) QDialog::accept();
+    updateAcceptState();
+    if (!m_accept->isEnabled()) return;
+    QDialog::accept();
 }
 
 void BlueprintV2ProjectDialog::scheduleCatalog() {
@@ -303,15 +325,12 @@ void BlueprintV2ProjectDialog::handleReaderFinished(const QJsonObject &reply, co
     updateAcceptState();
 }
 
-bool BlueprintV2ProjectDialog::canCreate() const {
-    return m_bundleValid && !m_catalogPending &&
-        !m_directory->text().trimmed().isEmpty() &&
-        !m_projectName->text().trimmed().isEmpty() &&
-        !m_projectId->text().trimmed().isEmpty() &&
-        !targetId().isEmpty();
-}
-
 void BlueprintV2ProjectDialog::updateAcceptState() {
     m_targets->setEnabled(m_targets->count() > 0 && !m_catalogPending);
-    m_accept->setEnabled(canCreate());
+    const bool validDirectory = isEmptyProjectDirectory(directory());
+    m_directoryHint->setVisible(!validDirectory);
+    const bool ready = m_bundleValid && !m_catalogPending && validDirectory &&
+        !projectId().trimmed().isEmpty() && !projectName().trimmed().isEmpty() &&
+        !targetId().trimmed().isEmpty();
+    m_accept->setEnabled(ready);
 }
