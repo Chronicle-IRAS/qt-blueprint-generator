@@ -165,6 +165,35 @@ QString manifestFileState(const QString &workspace, const QString &generationId,
         .value(QStringLiteral("state")).toString();
 }
 
+// Keep the active candidate real and build the archived prefix in one metadata
+// write. These checks only read the current files, not the old candidate trees.
+std::optional<ReviewSession> longReview(const QTemporaryDir &dir, int count, bool submitted = false)
+{
+    const auto candidate = makeV1Candidate();
+    if (!dir.isValid() || !ProjectScaffolder::create(makeSchema1Blueprint(), dir.path())
+        || !GenerationService::persistCandidate(dir.path(), "current", candidate, "test", "prompt"))
+        return std::nullopt;
+    auto session = ReviewStore::openInitial(dir.path(), "current", candidate, "identity");
+    if (!session || (submitted && !ReviewStore::submit(dir.path(), *session))) return std::nullopt;
+    const auto path = dir.filePath("reviews/logic.json");
+    auto metadata = QJsonDocument::fromJson(readBytes(path)).object();
+    auto lineage = metadata.value("lineages").toArray().first().toObject();
+    auto current = lineage.value("versions").toArray().first().toObject();
+    QJsonArray versions;
+    for (int i = 1; i < count; ++i) {
+        auto old = current;
+        old["generationId"] = QStringLiteral("archived_%1").arg(i);
+        old["submissionId"] = QStringLiteral("submission_%1").arg(i);
+        versions.append(old);
+        current["parentGenerationId"] = old.value("generationId");
+    }
+    versions.append(current);
+    lineage["versions"] = versions;
+    metadata["lineages"] = QJsonArray{lineage};
+    if (!writeBytes(path, QJsonDocument(metadata).toJson())) return std::nullopt;
+    return ReviewStore::loadLatest(dir.path(), "logic");
+}
+
 QString collectDiffColumnText(QTableWidget *table, int column)
 {
     QStringList lines;
@@ -891,6 +920,116 @@ private slots:
                  v2.files[1].content.toUtf8());
         QCOMPARE(manifestFileState(wsDir.path(), QStringLiteral("gen_v2"), kTestPath),
                  QStringLiteral("accepted"));
+    }
+
+    void reviewDialogStopsAtVersionLimit()
+    {
+        QTemporaryDir dir;
+        auto session = longReview(dir, 63);
+        QVERIFY(session);
+        QVERIFY(ReviewStore::submit(dir.path(), *session));
+        const auto candidate = makeV2Candidate();
+        QVERIFY(GenerationService::persistCandidate(dir.path(), "final", candidate, "test", "prompt"));
+        QVERIFY(ReviewStore::appendVersion(dir.path(), *session, "final", candidate));
+        QVERIFY(GenerationService::cancelCandidate(dir.path(), "current", "logic"));
+        QCOMPARE(session->versions.size(), 64);
+        CandidateReviewDialog::ReviewIntegration integration;
+        integration.session = *session;
+        integration.regenerate = [](const ReviewSession &, QString *) { return true; };
+        CandidateReviewDialog dialog(makeSchema1Blueprint(), dir.path(), std::move(integration));
+        dialog.show();
+        auto *versions = dialog.findChild<QComboBox *>("reviewVersionCombo");
+        auto *add = dialog.findChild<QPushButton *>("addCommentButton");
+        auto *banner = dialog.findChild<QLabel *>("reviewBanner");
+        auto *accept = dialog.findChild<QPushButton *>("acceptCandidateButton");
+        auto *reject = dialog.findChild<QPushButton *>("rejectCandidateButton");
+        auto *files = dialog.findChild<QListWidget *>("candidateFiles");
+        QVERIFY(versions && add && banner && accept && reject && files);
+        QVERIFY(!add->isEnabled());
+        QVERIFY(banner->text().contains("version limit"));
+        versions->setCurrentIndex(62);
+        QVERIFY(!accept->isEnabled() && !reject->isEnabled());
+        versions->setCurrentIndex(63);
+        files->setCurrentRow(0);
+        QVERIFY(accept->isEnabled());
+        accept->click();
+        files->setCurrentRow(1);
+        QVERIFY(reject->isEnabled());
+        reject->click();
+        QCOMPARE(manifestFileState(dir.path(), "final", kWorkerPath), QStringLiteral("accepted"));
+        QCOMPARE(manifestFileState(dir.path(), "final", kTestPath), QStringLiteral("rejected"));
+    }
+
+    void versionLimitRejectsNewFeedback()
+    {
+        QTemporaryDir dir;
+        auto session = longReview(dir, 64);
+        QVERIFY(session);
+        const auto path = dir.filePath("reviews/logic.json");
+        const auto before = readBytes(path);
+        const auto &file = session->versions.last().files.first();
+        ReviewAnchor anchor{"current", file.relativePath, file.candidateSha256, 1, 1};
+        QVERIFY(!ReviewStore::saveComment(dir.path(), *session, anchor, "one more revision"));
+        QVERIFY(!ReviewStore::submit(dir.path(), *session));
+        QCOMPARE(readBytes(path), before);
+        QVERIFY(ReviewStore::canApply(dir.path(), "logic", "current"));
+    }
+
+    void versionLimitBlocksLegacyRetry()
+    {
+        QTemporaryDir dir;
+        const auto session = longReview(dir, 64, true);
+        QVERIFY(session && !session->versions.last().submissionId.isEmpty());
+        const auto before = readBytes(dir.filePath("reviews/logic.json"));
+        const auto manifest = readBytes(dir.filePath("generation-manifest.json"));
+        int calls = 0;
+        GenerationController controller([&](const AiProviderSettings &, QObject *parent) {
+            ++calls;
+            return new DeferredFakeClient(parent);
+        });
+        QVERIFY(!controller.regenerate(makeSchema1Blueprint(), dir.path(), {},
+                                       ProjectScaffolder::Mode::ModulesOnly, *session));
+        QCOMPARE(calls, 0);
+        QVERIFY(controller.errorMessage().contains("version limit"));
+        CandidateReviewDialog::ReviewIntegration integration;
+        integration.session = *session;
+        integration.regenerate = [](const ReviewSession &, QString *) { return true; };
+        CandidateReviewDialog dialog(makeSchema1Blueprint(), dir.path(), std::move(integration));
+        dialog.show();
+        auto *retry = dialog.findChild<QPushButton *>("retryRegenerationButton");
+        auto *banner = dialog.findChild<QLabel *>("reviewBanner");
+        QVERIFY(retry && banner);
+        QVERIFY(!retry->isEnabled());
+        QVERIFY(banner->text().contains("new workspace"));
+        QCOMPARE(readBytes(dir.filePath("reviews/logic.json")), before);
+        QCOMPARE(readBytes(dir.filePath("generation-manifest.json")), manifest);
+    }
+
+    void failedRegenerationCannotMixReviews()
+    {
+        QTemporaryDir dir;
+        const auto session = longReview(dir, 1, true);
+        QVERIFY(session);
+        CandidateReviewDialog::ReviewIntegration integration;
+        integration.session = *session;
+        integration.regenerate = [](const ReviewSession &, QString *) { return true; };
+        CandidateReviewDialog dialog(makeSchema1Blueprint(), dir.path(), std::move(integration));
+        dialog.show();
+        auto *versions = dialog.findChild<QComboBox *>("reviewVersionCombo");
+        auto *retry = dialog.findChild<QPushButton *>("retryRegenerationButton");
+        auto *accept = dialog.findChild<QPushButton *>("acceptCandidateButton");
+        auto *banner = dialog.findChild<QLabel *>("reviewBanner");
+        QVERIFY(versions && retry && accept && banner);
+        retry->click();
+        QVERIFY(dialog.isRegenerating());
+        const auto other = makeV2Candidate();
+        QVERIFY(GenerationService::persistCandidate(dir.path(), "replacement", other, "test", "prompt"));
+        QVERIFY(ReviewStore::openInitial(dir.path(), "replacement", other, "identity"));
+        dialog.handleRegenerationFailed("stale response");
+        QCOMPARE(versions->currentData().toString(), QStringLiteral("current"));
+        QVERIFY(!retry->isEnabled() && !accept->isEnabled());
+        QVERIFY(banner->text().contains("resume"));
+        QCOMPARE(manifestFileState(dir.path(), "replacement", kWorkerPath), QStringLiteral("pending"));
     }
 
     // 4. Failure, cancellation, retry without re-submitting, close/resume draft persistence, cancelRemaining

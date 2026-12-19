@@ -5,7 +5,9 @@
 #include "blueprint/blueprint_validator.h"
 #include "generation/generation_service.h"
 #include "generation/project_scaffolder.h"
+#include <QLockFile>
 #include <functional>
+#include <memory>
 
 struct CandidateBatch
 {
@@ -61,12 +63,14 @@ private:
     bool startInMode(BlueprintDocument document, QString nodeId, QString workspace,
                      AiProviderSettings provider, ProjectScaffolder::Mode mode,
                      ContextGuard contextGuard = {});
+    bool contextStillValid(const QUuid &token, const ContextGuard &contextGuard);
     void finish(State state, const char *safeError = nullptr, const QString &localDetail = {});
     ClientFactory m_factory;
     State m_state = State::Idle;
     const char *m_error = nullptr;
     QString m_errorDetail;
     QPointer<QObject> m_session;
+    std::unique_ptr<QLockFile> m_regenerationLock;
     QUuid m_token;
     BlueprintDocument m_document;
     QString m_workspace;

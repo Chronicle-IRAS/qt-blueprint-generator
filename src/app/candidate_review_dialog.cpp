@@ -83,7 +83,6 @@ struct CandidateReviewDialog::Impl {
         Regenerated,
         RegenerationFailed,
         RegenerationCancelled,
-        ApplyBlocked,
         ReloadError,
     };
 
@@ -416,9 +415,6 @@ struct CandidateReviewDialog::Impl {
             case ReviewStatusKind::RegenerationCancelled:
                 message = CandidateReviewDialog::tr("Regeneration was cancelled. Retry regeneration or review the previous version.");
                 break;
-            case ReviewStatusKind::ApplyBlocked:
-                message = CandidateReviewDialog::tr("Cannot apply candidate: %1").arg(reviewStatusDetail);
-                break;
             case ReviewStatusKind::ReloadError:
                 message = CandidateReviewDialog::tr("Cannot reload review session: %1").arg(reviewStatusDetail);
                 break;
@@ -495,7 +491,12 @@ struct CandidateReviewDialog::Impl {
             return;
         }
         QString text;
-        if (!valid) {
+        if (!valid && std::any_of(files.cbegin(), files.cend(), [](const File &file) {
+                return !file.finished && file.candidateLoaded && file.draft != file.originalCandidateText;
+            })) {
+            // The status below already explains why the review was disabled.
+            text = CandidateReviewDialog::tr("Copy your unsaved changes from the Draft Editor before closing this window.");
+        } else if (!valid) {
             text = invalidReason.isEmpty()
                 ? CandidateReviewDialog::tr("The blueprint or workspace changed. Review actions and acceptance are disabled.")
                 : invalidReason;
@@ -503,6 +504,10 @@ struct CandidateReviewDialog::Impl {
             text = CandidateReviewDialog::tr("Review metadata error: %1").arg(reviewLoadError);
         } else if (regenerating) {
             text = CandidateReviewDialog::tr("Regenerating a new candidate version from submitted review feedback. Applying older versions is locked until regeneration finishes.");
+        } else if (isLatestVersion() && pending() && ReviewStore::atVersionLimit(session)) {
+            text = feedbackInProgress()
+                ? CandidateReviewDialog::tr("Review version limit reached. Keep this workspace and use a new workspace to generate again.")
+                : CandidateReviewDialog::tr("Review version limit reached. You can still accept or reject pending files.");
         } else if (!lastRegenFailure.isEmpty()) {
             text = CandidateReviewDialog::tr("Regeneration failed: %1. Use Retry regeneration to submit the same review again.").arg(lastRegenFailure);
         } else if (regenCancelled) {
@@ -696,7 +701,8 @@ struct CandidateReviewDialog::Impl {
         const bool hasCandidateLines = (row >= 0 && row < files.size()
                                         && reviewDiffView && reviewDiffView->candidateLineCount() > 0);
         const bool composing = composerAnchor.has_value() || hasComposerText();
-        const bool canCompose = valid && latest && !regenerating && noPendingSub;
+        const bool canRegenerate = valid && latest && !regenerating && !ReviewStore::atVersionLimit(session);
+        const bool canCompose = canRegenerate && noPendingSub;
 
         if (commentStartLineSpin) {
             commentStartLineSpin->setEnabled(hasCandidateLines && !regenerating);
@@ -733,7 +739,7 @@ struct CandidateReviewDialog::Impl {
         }
 
         const bool canSubmit = canCompose && !composing && hasCurrentDraftComments() && regenerateHandler;
-        const bool canRetry = valid && latest && !regenerating && !noPendingSub && regenerateHandler;
+        const bool canRetry = canRegenerate && !noPendingSub && regenerateHandler;
         if (providerConfirmation) {
             providerSummary->setVisible(canSubmit || canRetry);
             providerConfirmation->setVisible(canSubmit || canRetry);
@@ -742,7 +748,7 @@ struct CandidateReviewDialog::Impl {
             submitReviewButton->setEnabled(canSubmit && providerConfirmed());
         }
         if (retryRegenerationButton) {
-            retryRegenerationButton->setVisible(!noPendingSub);
+            retryRegenerationButton->setVisible(!noPendingSub && !ReviewStore::atVersionLimit(session));
             retryRegenerationButton->setEnabled(canRetry && providerConfirmed());
         }
         if (cancelRegenerationButton) {
@@ -852,13 +858,13 @@ struct CandidateReviewDialog::Impl {
             conflict->setVisible(isPending && files[row].preview && files[row].preview->conflict);
         } else {
             const bool latest = isLatestVersion();
-            const bool canDecide = latest && !regenerating && !feedbackInProgress();
+            const bool canDecide = valid && latest && !regenerating && !feedbackInProgress();
             const bool isPending = row >= 0 && row < files.size() && !files[row].finished;
             const bool latestPending = latest && !regenerating && isPending;
-            const bool canAcceptFile = isPending && canDecide && valid && files[row].preview.has_value() && canApplyLatest;
+            const bool canAcceptFile = isPending && canDecide && files[row].preview.has_value() && canApplyLatest;
             accept->setEnabled(canAcceptFile);
             editAccept->setEnabled(canAcceptFile);
-            reject->setEnabled(canDecide && isPending && (!contextGuard || valid));
+            reject->setEnabled(canDecide && isPending);
             refresh->setEnabled(latestPending && valid);
             cancel->setEnabled(canDecide && pending());
             candidate->setReadOnly(!canAcceptFile);
@@ -1411,7 +1417,8 @@ struct CandidateReviewDialog::Impl {
 
     void retryRegeneration()
     {
-        if (!reviewEnabled || regenerating || !providerConfirmed() || pendingSubmissionId().isEmpty() || !regenerateHandler) {
+        if (!reviewEnabled || regenerating || !providerConfirmed() || pendingSubmissionId().isEmpty()
+            || !regenerateHandler || ReviewStore::atVersionLimit(session)) {
             return;
         }
         if (!verifyContext() || !verifyPendingBatch()) {
@@ -1485,6 +1492,36 @@ struct CandidateReviewDialog::Impl {
         update();
     }
 
+    bool batchAlreadyResolved() const
+    {
+        QJsonObject manifest;
+        if (!WorkspaceIo::loadManifest(workspace, manifest, nullptr)) return false;
+        const auto batch = manifest.value("batches").toObject().value(generation).toObject();
+        if (batch.value("state") != "active") return true;
+        const auto entries = batch.value("files").toObject();
+        return std::none_of(entries.constBegin(), entries.constEnd(), [](const QJsonValue &entry) {
+            return entry.toObject().value("state") == "pending";
+        });
+    }
+
+    void markReviewChanged()
+    {
+        // Keep the user's preview and any edits available for copying. Loading
+        // a new session here would attribute them to a different review.
+        valid = false;
+        invalidReason = CandidateReviewDialog::tr("Review changed. Close this window and resume the latest review.");
+        update();
+    }
+
+    bool verifyDecisionReview()
+    {
+        if (!reviewEnabled) return true;
+        if (!valid) return false;
+        if (ReviewStore::canApply(workspace, node, generation, nullptr, &session)) return true;
+        markReviewChanged();
+        return false;
+    }
+
     void acceptFile(bool edited)
     {
         if (!verifyContext() || row < 0 || row >= files.size() || files[row].finished || !files[row].preview) {
@@ -1494,13 +1531,7 @@ struct CandidateReviewDialog::Impl {
             return;
         }
         QString error;
-        if (reviewEnabled && !ReviewStore::canApply(workspace, node, generation, &error)) {
-            canApplyLatest = false;
-            canApplyError = error;
-            setReviewStatus(ReviewStatusKind::ApplyBlocked, error);
-            update();
-            return;
-        }
+        if (!verifyDecisionReview()) return;
         const auto scaffold = mode == ProjectScaffolder::Mode::LinearRuntime
             ? &ProjectScaffolder::createRuntime : &ProjectScaffolder::create;
         if (!scaffold(snapshot, workspace, &error)) {
@@ -1530,20 +1561,15 @@ struct CandidateReviewDialog::Impl {
         if (row != targetRow || generation != targetGen || row < 0 || row >= files.size() || files[row].finished) {
             return;
         }
-        if (reviewEnabled && !ReviewStore::canApply(workspace, node, generation, &error)) {
-            canApplyLatest = false;
-            canApplyError = error;
-            setReviewStatus(ReviewStatusKind::ApplyBlocked, error);
-            update();
-            return;
-        }
+        if (!verifyDecisionReview()) return;
         if (!scaffold(snapshot, workspace, &error)) {
             setStatus(Status::ConsistencyError, error);
             return;
         }
         auto content = edited ? std::optional<QByteArray>(files[row].draft.toUtf8()) : std::nullopt;
-        if (!GenerationService::acceptCandidate(workspace, preview, confirmed, content, &error)) {
-            setStatus(Status::AcceptError, error);
+        if (!GenerationService::acceptCandidate(workspace, preview, confirmed, content, &error,
+                                                reviewEnabled ? &session : nullptr)) {
+            if (verifyDecisionReview()) setStatus(Status::AcceptError, error);
             return;
         }
         files[row].finished = files[row].accepted = true;
@@ -1566,8 +1592,9 @@ struct CandidateReviewDialog::Impl {
             return;
         }
         QString error;
-        if (!GenerationService::rejectCandidate(workspace, generation, node, files[row].path, &error)) {
-            setStatus(Status::RejectError, error);
+        if (!GenerationService::rejectCandidate(workspace, generation, node, files[row].path, &error,
+                                                reviewEnabled ? &session : nullptr)) {
+            if (verifyDecisionReview()) setStatus(Status::RejectError, error);
             return;
         }
         files[row].finished = true;
@@ -1601,8 +1628,10 @@ struct CandidateReviewDialog::Impl {
             return false;
         }
         QString error;
-        if (!GenerationService::cancelCandidate(workspace, generation, node, &error)) {
-            setStatus(Status::CancelError, error);
+        if (!GenerationService::cancelCandidate(workspace, generation, node, &error,
+                                                reviewEnabled ? &session : nullptr)) {
+            if (reviewEnabled && batchAlreadyResolved()) markReviewChanged();
+            else if (verifyDecisionReview()) setStatus(Status::CancelError, error);
             return false;
         }
         for (auto &f : files) {
@@ -2122,21 +2151,10 @@ void CandidateReviewDialog::handleRegenerationFailed(const QString &errorMessage
     d->regenCancelled = false;
     d->lastRegenFailure = errorMessage;
 
-    if (d->valid) {
-        QString loadErr;
-        if (auto loaded = ReviewStore::loadLatest(d->workspace, d->node, &loadErr)) {
-            if (!loaded->versions.isEmpty()) {
-                d->session = std::move(*loaded);
-                d->rebuildVersionCombo();
-                const int clampedIdx = std::clamp(
-                    d->selectedVersionIndex, 0, static_cast<int>(d->session.versions.size()) - 1);
-                {
-                    const QSignalBlocker blocker(d->versionCombo);
-                    d->versionCombo->setCurrentIndex(clampedIdx);
-                }
-                d->selectedVersionIndex = clampedIdx;
-            }
-        }
+    // Keep the version and the files the user was actually looking at together.
+    if (d->valid && !ReviewStore::canRegenerate(d->workspace, d->session)) {
+        d->valid = false;
+        d->invalidReason = tr("Review changed. Close this window and resume the latest review.");
     }
 
     d->refreshCanApply();
