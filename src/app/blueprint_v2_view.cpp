@@ -270,7 +270,7 @@ struct BlueprintV2PortDragState
     V2NodeItem *hoveredTargetNode = nullptr;
     int hoveredTargetPortIndex = -1;
     QGraphicsPathItem *previewItem = nullptr;
-    bool hasMatchingInputs = false;
+    bool hasSuggestedInputs = false;
 
     void clearFields()
     {
@@ -283,7 +283,7 @@ struct BlueprintV2PortDragState
         hoveredTargetNode = nullptr;
         hoveredTargetPortIndex = -1;
         previewItem = nullptr;
-        hasMatchingInputs = false;
+        hasSuggestedInputs = false;
     }
 };
 
@@ -508,27 +508,27 @@ public:
                 continue;
             }
             if (!source.isKnown() || !isKnown()) {
-                m_dragWarnings[i] = BlueprintV2View::tr("Both nodes need trusted definitions.");
+                m_dragWarnings[i] = BlueprintV2View::tr("A node definition is unavailable.");
             } else if (output.kind != input.kind) {
-                m_dragWarnings[i] = BlueprintV2View::tr("Port kinds differ. Match control, data or event ports.");
+                m_dragWarnings[i] = BlueprintV2View::tr("Port kinds differ.");
             } else if (output.typeId != input.typeId) {
-                m_dragWarnings[i] = BlueprintV2View::tr("Port types differ. Check the input type.");
+                m_dragWarnings[i] = BlueprintV2View::tr("Port types differ.");
             } else if (context.connectedInputs.contains({m_nodeId, input.id})) {
                 m_dragWarnings[i] = BlueprintV2View::tr("This input already has a connection.");
             } else if (context.qtWidgets && this == &source) {
-                m_dragWarnings[i] = BlueprintV2View::tr("Qt requires an input on a different node.");
+                m_dragWarnings[i] = BlueprintV2View::tr("Both ports are on the same node.");
             } else if (input.kind == QStringLiteral("control") && !context.controlSuccessors.isEmpty()) {
                 m_dragWarnings[i] = BlueprintV2View::tr("This Qt control output already has a connection.");
             } else if (context.controlAncestors.contains(m_nodeId)) {
-                m_dragWarnings[i] = BlueprintV2View::tr("This connection would create a control flow cycle.");
+                m_dragWarnings[i] = BlueprintV2View::tr("This may create a control flow cycle.");
             } else if (context.qtWidgets && input.kind == QStringLiteral("control")
                        && source.m_typeId == QStringLiteral("org.blueprint.qt/ui-page")
                        && m_typeId != QStringLiteral("org.blueprint.qt/end")) {
-                m_dragWarnings[i] = BlueprintV2View::tr("A Qt UI Page must connect directly to End.");
+                m_dragWarnings[i] = BlueprintV2View::tr("Try connecting the Qt UI Page directly to End.");
             } else if (context.qtWidgets && input.kind == QStringLiteral("data") && input.name != output.name) {
-                m_dragWarnings[i] = BlueprintV2View::tr("Qt data ports must have matching names.");
+                m_dragWarnings[i] = BlueprintV2View::tr("Qt data port names differ.");
             } else if (input.kind == QStringLiteral("data") && context.differentPredecessor(m_nodeId)) {
-                m_dragWarnings[i] = BlueprintV2View::tr("Qt data must come from the previous node in the control flow.");
+                m_dragWarnings[i] = BlueprintV2View::tr("Check the previous node in the control flow.");
             } else {
                 found = true;
             }
@@ -642,14 +642,17 @@ public:
             const PortVisual &port = m_ports.at(i);
             const QPointF center(port.isOutput ? r.width() : 0.0, port.localY);
             const bool isHighlightedInput = (i == m_highlightedInputPort && port.isInput);
-            const bool isCandidateInput = (!m_dragWarnings.isEmpty() && port.isInput
-                                           && !m_duplicateId && !m_nodeId.isEmpty()
-                                           && !port.duplicateId && !port.id.isEmpty()
-                                           && m_dragWarnings.at(i).isEmpty());
+            const bool draggingToInput = !m_dragWarnings.isEmpty() && port.isInput;
+            const bool ambiguousInput = draggingToInput && (m_duplicateId || m_nodeId.isEmpty()
+                                                            || port.duplicateId || port.id.isEmpty());
             const bool isActiveSource = (i == m_activeSourcePort && port.isOutput);
             const bool isHoveredOutput = (i == m_hoveredOutputPort && port.isOutput);
 
-            if (isCandidateInput) {
+            if (ambiguousInput) {
+                painter->setPen(QPen(colors.textMuted, 1.5));
+                painter->setBrush(colors.disabledSurface);
+                painter->drawEllipse(center, PortRadius, PortRadius);
+            } else if (draggingToInput && m_dragWarnings.at(i).isEmpty()) {
                 // A ring distinguishes suggested inputs even without colour.
                 const qreal radius = PortRadius + (isHighlightedInput ? 4.0 : 3.0);
                 painter->setPen(QPen(colors.accent, isHighlightedInput ? 3.0 : 2.0));
@@ -658,14 +661,11 @@ public:
                 painter->setPen(Qt::NoPen);
                 painter->setBrush(colors.accent);
                 painter->drawEllipse(center, PortRadius, PortRadius);
-            } else if (!m_dragWarnings.isEmpty() && port.isInput) {
-                painter->setPen(QPen(colors.textMuted, isHighlightedInput ? 2.5 : 1.5));
-                painter->setBrush(colors.disabledSurface);
-                const qreal radius = PortRadius + (isHighlightedInput ? 2.5 : 0.0);
-                painter->drawEllipse(center, radius, radius);
-                if (isHighlightedInput) {
-                    painter->drawLine(center - QPointF(4, 0), center + QPointF(4, 0));
-                }
+            } else if (isHighlightedInput) {
+                // An unsuggested input is still a drop target for Core validation.
+                painter->setPen(QPen(colors.accent, 2.5));
+                painter->setBrush(colors.portInput);
+                painter->drawEllipse(center, PortRadius + 2.5, PortRadius + 2.5);
             } else if (isActiveSource || isHoveredOutput) {
                 painter->setPen(QPen(colors.accent, 2.5));
                 painter->setBrush(colors.portOutput);
@@ -2260,7 +2260,7 @@ void BlueprintV2View::updateBannerAndButtons()
         bannerTip = tr("Create a project (Ctrl+N) or open a project (Ctrl+O).");
     } else if (effectiveWritable) {
         if (m_generationAvailable) {
-            bannerText = tr("Blueprint — Editing · Qt runtime generation, build and export available");
+            bannerText = tr("Blueprint — Editing · Qt runtime compiled · Build and export available");
             bannerTip = bannerText;
         } else {
             bannerText = tr("Blueprint — Editing · Generation, build and export unavailable");
@@ -2268,10 +2268,10 @@ void BlueprintV2View::updateBannerAndButtons()
         }
     } else {
         if (m_generationAvailable) {
-            bannerText = tr("Blueprint — Read-only · Qt runtime generation available")
+            bannerText = tr("Blueprint — Read-only · Qt runtime compiled")
                          + (m_readOnlyReason.isEmpty() ? QString()
                                                        : QStringLiteral(" · ") + m_readOnlyReason);
-            bannerTip = tr("Blueprint — Read-only · Saving unavailable · Qt runtime generation, build and export available");
+            bannerTip = tr("Blueprint — Read-only · Saving unavailable · Qt runtime compiled · Build and export available");
         } else {
             bannerText = tr("Blueprint — Read-only")
                          + (m_readOnlyReason.isEmpty() ? QString()
@@ -2600,7 +2600,7 @@ void BlueprintV2View::beginPortDrag(int sourceNodeIndex, int sourcePortIndex)
     for (QGraphicsItem *item : m_scene->items()) {
         if (auto *node = dynamic_cast<V2NodeItem *>(item)) {
             if (node->showPortSuggestions(*sourceNode, port, context)) {
-                m_portDrag->hasMatchingInputs = true;
+                m_portDrag->hasSuggestedInputs = true;
             }
         }
     }
@@ -2647,14 +2647,15 @@ void BlueprintV2View::updatePortDrag(const QPointF &scenePos)
 
     QString hint;
     if (targetNode) {
-        hint = targetNode->dragWarning(targetPortIndex);
-        if (hint.isEmpty()) hint = tr("Release to check this connection.");
+        const QString warning = targetNode->dragWarning(targetPortIndex);
+        if (!warning.isEmpty()) hint = warning + QLatin1Char('\n');
+        hint += tr("Release to check this connection.");
     } else if (overAnotherOutput) {
         hint = tr("This is an output. Drag to an input on the left.");
     } else {
-        hint = m_portDrag->hasMatchingInputs
-                   ? tr("Drag to a highlighted input. Esc cancels.")
-                   : tr("No free inputs match this output. Esc cancels.");
+        hint = m_portDrag->hasSuggestedInputs
+                   ? tr("Highlighted inputs are suggestions. Esc cancels.")
+                   : tr("No suggested inputs. Drop on an input to check. Esc cancels.");
     }
     const QSize viewport = m_view->viewport()->size();
     const int width = std::min(320, viewport.width());

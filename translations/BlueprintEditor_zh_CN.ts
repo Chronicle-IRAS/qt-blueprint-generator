@@ -97,20 +97,20 @@
     <context>
         <name>BlueprintV2View</name>
         <message><source>Duplicate node ID — movable in session via source index, omitted when saving layout.</source><translation>重复节点 ID — 可在当前会话中按源索引独立移动，保存布局时省略。</translation></message>
-        <message><source>Both nodes need trusted definitions.</source><translation>两个节点都需要可信定义。</translation></message>
-        <message><source>Port kinds differ. Match control, data or event ports.</source><translation>端口类别不匹配。请在同类端口之间连线（控制、数据或事件）。</translation></message>
-        <message><source>Port types differ. Check the input type.</source><translation>端口类型不匹配。请检查输入类型。</translation></message>
+        <message><source>A node definition is unavailable.</source><translation>节点定义不可用。</translation></message>
+        <message><source>Port kinds differ.</source><translation>端口类别不同。</translation></message>
+        <message><source>Port types differ.</source><translation>端口类型不同。</translation></message>
         <message><source>This input already has a connection.</source><translation>该输入端口已有连线。</translation></message>
-        <message><source>Qt requires an input on a different node.</source><translation>请选择另一个节点上的输入端口，Qt 不支持节点自连。</translation></message>
-        <message><source>A Qt UI Page must connect directly to End.</source><translation>Qt 界面页必须直接连接结束节点。</translation></message>
-        <message><source>This connection would create a control flow cycle.</source><translation>这条连线会使控制流程形成环路。</translation></message>
+        <message><source>Both ports are on the same node.</source><translation>两个端口属于同一节点。</translation></message>
+        <message><source>Try connecting the Qt UI Page directly to End.</source><translation>建议将界面页直接连到结束节点。</translation></message>
+        <message><source>This may create a control flow cycle.</source><translation>这条连线可能形成控制流环路。</translation></message>
         <message><source>This Qt control output already has a connection.</source><translation>该 Qt 控制输出端口已有连线。</translation></message>
-        <message><source>Qt data ports must have matching names.</source><translation>Qt 数据端口名称必须相同。</translation></message>
-        <message><source>Qt data must come from the previous node in the control flow.</source><translation>Qt 数据必须来自控制流中的上一个节点。</translation></message>
+        <message><source>Qt data port names differ.</source><translation>Qt 数据端口名称不同。</translation></message>
+        <message><source>Check the previous node in the control flow.</source><translation>请检查控制流中的上一个节点。</translation></message>
         <message><source>Release to check this connection.</source><translation>松开鼠标即可检查此连线。</translation></message>
         <message><source>This is an output. Drag to an input on the left.</source><translation>这是输出端口。请拖到节点左侧的输入端口。</translation></message>
-        <message><source>Drag to a highlighted input. Esc cancels.</source><translation>请拖到高亮的输入端口，按 Esc 取消。</translation></message>
-        <message><source>No free inputs match this output. Esc cancels.</source><translation>没有匹配的空闲输入端口，按 Esc 取消。</translation></message>
+        <message><source>Highlighted inputs are suggestions. Esc cancels.</source><translation>高亮表示推荐的输入端口。按 Esc 取消。</translation></message>
+        <message><source>No suggested inputs. Drop on an input to check. Esc cancels.</source><translation>暂无推荐端口。拖到输入端口并松开即可校验，按 Esc 取消。</translation></message>
         <message><source>Locate input</source><translation>定位输入端口</translation></message>
         <message><source>Connect ports</source><translation>连接端口</translation></message>
         <message><source>Input %1.%2 is unconnected. Connect it to %3.%4.</source><translation>输入端口 %1.%2 尚未连接。请将其连接到 %3.%4。</translation></message>
@@ -130,10 +130,10 @@
         <message><source>No matching nodes</source><translation>没有匹配的节点</translation></message>
         <message><source>No project open</source><translation>未打开工程</translation></message>
         <message><source>Create a project (Ctrl+N) or open a project (Ctrl+O).</source><translation>新建工程（Ctrl+N）或打开工程（Ctrl+O）。</translation></message>
-        <message><source>Blueprint — Editing · Qt runtime generation, build and export available</source><translation>蓝图 — 编辑 · 支持 Qt 运行时生成、构建与导出</translation></message>
+        <message><source>Blueprint — Editing · Qt runtime compiled · Build and export available</source><translation>蓝图 — 编辑 · Qt 运行时蓝图已编译 · 可构建与导出</translation></message>
         <message><source>Blueprint — Editing · Generation, build and export unavailable</source><translation>蓝图 — 编辑 · 不支持生成、构建与导出</translation></message>
-        <message><source>Blueprint — Read-only · Qt runtime generation available</source><translation>蓝图 — 只读 · 支持 Qt 运行时生成</translation></message>
-        <message><source>Blueprint — Read-only · Saving unavailable · Qt runtime generation, build and export available</source><translation>蓝图 — 只读 · 不支持保存 · 支持 Qt 运行时生成、构建与导出</translation></message>
+        <message><source>Blueprint — Read-only · Qt runtime compiled</source><translation>蓝图 — 只读 · Qt 运行时蓝图已编译</translation></message>
+        <message><source>Blueprint — Read-only · Saving unavailable · Qt runtime compiled · Build and export available</source><translation>蓝图 — 只读 · 不支持保存 · Qt 运行时蓝图已编译 · 可构建与导出</translation></message>
         <message><source>Blueprint — Read-only</source><translation>蓝图 — 只读</translation></message>
         <message><source>Blueprint — Read-only · Generation, saving, build and export unavailable</source><translation>蓝图 — 只读 · 不支持生成、保存、构建与导出</translation></message>
         <message><source>Undo (Ctrl+Z)</source><translation>撤销 (Ctrl+Z)</translation></message>
@@ -319,7 +319,7 @@ Read-only snapshot
         <message><source>The example needs Node.js and the Blueprint reader. See the setup guide.</source><translation>请按使用指南安装 Node.js 并构建蓝图读取器后再打开示例。</translation></message>
         <message><source>Could not prepare the offline review. %1</source><translation>无法准备离线审阅。%1</translation></message>
         <message><source>Offline example ready. Review Compute and Result below, accept each file, then build.</source><translation>离线示例已就绪。请在下方依次审阅计算模块和结果页，逐个接受文件后再构建。</translation></message>
-        <message><source>Offline example — choose another workspace to use AI</source><translation>离线示例 · 如需使用 AI，请切换工作区</translation></message>
+        <message><source>Offline example — AI generation disabled</source><translation>离线示例 · AI 生成已禁用</translation></message>
         <message><source>Review Compute</source><translation>审阅计算模块</translation></message>
         <message><source>Review Result</source><translation>审阅结果页</translation></message>
         <message><source>CMake options</source><translation>CMake 选项</translation></message>

@@ -894,15 +894,19 @@ private slots:
         QVERIFY(gv->viewport()->rect().contains(port(busy, 1, true)));
         QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
         QVERIFY(hint->isVisible());
+        QVERIFY(hint->text().contains("suggestions"));
         QCOMPARE(inputColour(target, 0), EditorTheme::colors().accent);
-        QCOMPARE(inputColour(target, 1), EditorTheme::colors().disabledSurface);
-        QCOMPARE(inputColour(busy, 0), EditorTheme::colors().disabledSurface);
+        // Core may allow a conversion or multiple connections to an input.
+        QCOMPARE(inputColour(target, 1), EditorTheme::colors().portInput);
+        QCOMPARE(inputColour(busy, 0), EditorTheme::colors().portInput);
         sendHeldMouseMove(gv, port(target, 1), Qt::LeftButton);
         QVERIFY(hint->text().contains("Port types differ"));
+        QVERIFY(hint->text().contains("Release to check"));
         sendHeldMouseMove(gv, port(target, 2), Qt::LeftButton);
-        QVERIFY(hint->text().contains("matching names"));
+        QVERIFY(hint->text().contains("port names differ"));
         sendHeldMouseMove(gv, port(busy, 0), Qt::LeftButton);
         QVERIFY(hint->text().contains("already has a connection"));
+        QVERIFY(hint->text().contains("Release to check"));
         sendHeldMouseMove(gv, port(busy, 1, true), Qt::LeftButton);
         QVERIFY(hint->text().contains("This is an output"));
         QVERIFY(gv->viewport()->rect().contains(hint->geometry()));
@@ -917,6 +921,18 @@ private slots:
         QVERIFY(requests.isEmpty());
         QVERIFY(!view.isLayoutModified());
 
+        view.setEditorState(true, false, false);
+        for (const auto &drop : {port(target, 1), port(busy, 0)}) {
+            QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+            sendHeldMouseMove(gv, drop, Qt::LeftButton);
+            QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, drop);
+            QCOMPARE(requests.size(), 1);
+            const auto edit = requests.takeFirst().at(0).toJsonArray().at(0).toObject();
+            QCOMPARE(edit.value("to").toObject().value("portId").toString(),
+                     drop == port(target, 1) ? QStringLiteral("count") : QStringLiteral("in"));
+            QVERIFY(hint->isHidden());
+        }
+
         // A new control edge changes the direct predecessor. Refresh suggestions
         // from the new document and leave the final validation to Core.
         const QJsonObject flow{{"id", "next"}, {"kind", "control"},
@@ -927,7 +943,8 @@ private slots:
         target = nodeItemForIndex(gv->scene(), 1);
         QVERIFY(target);
         QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
-        QVERIFY(hint->text().contains("No free inputs"));
+        QVERIFY(hint->text().contains("No suggested inputs"));
+        QVERIFY(hint->text().contains("Drop on an input to check"));
         sendHeldMouseMove(gv, port(target, 0), Qt::LeftButton);
         QVERIFY(hint->text().contains("previous node"));
         QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, port(target, 0));
@@ -979,7 +996,7 @@ private slots:
             QVERIFY(gv->viewport()->rect().contains(start));
             QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
             QVERIFY(portDragPreviewItem(gv->scene()));
-            QCOMPARE(inputColour(a, 0), EditorTheme::colors().disabledSurface);
+            QCOMPARE(inputColour(a, 0), EditorTheme::colors().portInput);
             QCOMPARE(inputColour(end, 0), EditorTheme::colors().accent);
             sendHeldMouseMove(gv, target, Qt::LeftButton);
             QVERIFY(hint->text().contains(source == 1 ? "cycle" : "directly to End"));
