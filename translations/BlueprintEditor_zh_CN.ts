@@ -400,7 +400,7 @@ Read-only snapshot
         <message><source>Choose where to create a new example folder</source><translation>选择新建示例文件夹的位置</translation></message>
         <message><source>The example needs Node.js and the Blueprint reader. See the setup guide.</source><translation>请按使用指南安装 Node.js 并构建蓝图读取器后再打开示例。</translation></message>
         <message><source>Could not prepare the offline review. %1</source><translation>无法准备离线审阅。%1</translation></message>
-        <message><source>Offline example ready. Review Compute and Result below, accept each file, then build.</source><translation>离线示例已就绪。请在下方依次审阅计算模块和结果页，逐个接受文件后再构建。</translation></message>
+        <message><source>Offline example ready. Review Compute and Result on the toolbar, accept each file, then build.</source><translation>离线示例已就绪。请从工具栏依次审阅计算模块和结果页，逐个接受文件后再构建。</translation></message>
         <message><source>Offline example — AI generation disabled</source><translation>离线示例 · AI 生成已禁用</translation></message>
         <message><source>Review Compute</source><translation>审阅计算模块</translation></message>
         <message><source>Review Result</source><translation>审阅结果页</translation></message>
@@ -447,6 +447,8 @@ Read-only snapshot
         <message><source>English</source><translation>英语</translation></message>
         <message><source>Chinese</source><translation>中文</translation></message>
         <message><source>Build and export</source><translation>构建与导出</translation></message>
+        <message><source>Output settings</source><translation>输出设置</translation></message>
+        <message><source>Show or hide workspace paths, CMake options and build output</source><translation>显示或隐藏工作区路径、CMake 选项和构建日志</translation></message>
         <message><source>Workspace root containing generated-project</source><translation>包含 generated-project 的工作区根目录</translation></message>
         <message><source>Browse...</source><translation>浏览...</translation></message>
         <message><source>Choose an existing workspace directory</source><translation>选择已有的工作区目录</translation></message>

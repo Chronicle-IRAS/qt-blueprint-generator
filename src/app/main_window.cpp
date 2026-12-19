@@ -582,6 +582,19 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_planAction->setObjectName("generationPlanAction");
     connect(m_planAction, &QAction::triggered, this, &MainWindow::showGenerationPlan);
     m_blueprintToolbar->insertAction(m_toolbarBuildAction, m_planAction);
+    // Keep example reviews reachable even when the build dock is closed.
+    const auto reviewAction = [this](const QString &name, const QString &node) {
+        auto *action = new QAction(this);
+        action->setObjectName(name + "Action");
+        action->setVisible(false);
+        m_aiMenu->insertAction(m_planAction, action);
+        m_blueprintToolbar->insertAction(m_planAction, action);
+        m_blueprintToolbar->widgetForAction(action)->setObjectName(name);
+        connect(action, &QAction::triggered, this, [this, node] { resumeReview(node, true); });
+        return action;
+    };
+    m_reviewCompute = reviewAction("reviewExampleCompute", "compute");
+    m_reviewResult = reviewAction("reviewExampleResult", "result");
     m_generateAction = m_aiMenu->addAction(tr("Generate runtime module"));
     m_generateAction->setObjectName(QStringLiteral("generateSelectedNodeAction"));
     m_cancelGenerationAction = m_aiMenu->addAction(tr("Cancel generation"));
@@ -693,16 +706,6 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
         if (QFileInfo(m_lastBuildDirectory).isDir())
             QDesktopServices::openUrl(QUrl::fromLocalFile(m_lastBuildDirectory));
     });
-    m_reviewCompute = new QPushButton(buildWidget);
-    m_reviewCompute->setObjectName(QStringLiteral("reviewExampleCompute"));
-    m_reviewResult = new QPushButton(buildWidget);
-    m_reviewResult->setObjectName(QStringLiteral("reviewExampleResult"));
-    for (auto *button : {m_reviewCompute, m_reviewResult}) {
-        button->hide();
-        buttons->addWidget(button);
-    }
-    connect(m_reviewCompute, &QPushButton::clicked, this, [this] { resumeReview("compute", true); });
-    connect(m_reviewResult, &QPushButton::clicked, this, [this] { resumeReview("result", true); });
     buttons->addStretch();
     m_advancedBuild = new QPushButton(buildWidget);
     m_advancedBuild->setObjectName(QStringLiteral("advancedBuildButton"));
@@ -740,6 +743,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_buildDockAction = m_buildDock->toggleViewAction();
     m_buildDockAction->setObjectName(QStringLiteral("buildExportDockAction"));
     m_viewMenu->addAction(m_buildDockAction);
+    m_blueprintToolbar->insertAction(m_toolbarBuildAction, m_buildDockAction);
     m_workspaceDock = new QDockWidget(tr("Workspace Editor"), this);
     m_workspaceDock->setObjectName(QStringLiteral("workspaceEditorDock"));
     m_workspaceBrowser = new WorkspaceBrowserWidget(m_workspaceDock);
@@ -1343,7 +1347,6 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
     m_v2CompileError.clear();
     m_v2CompileErrorCode.clear();
     m_v2LastGenerationError.clear();
-    m_buildDock->show();
     updateModePermissions();
     if (pending->reportSuccess) showCheckStatus(tr("Check passed. The blueprint is ready for generation."));
     emit v2CompileFinished(true);
@@ -1673,6 +1676,8 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     ++m_v2DocumentEpoch;
     ++m_v2SemanticEpoch;
     clearV2Resume();
+    // Fit the initial graph or restore the saved viewport without a later
+    // asynchronous check opening the build log on top of it.
     m_buildDock->hide();
     if (!m_v2Mode) m_blueprintToolbar->show();
     layout()->activate();
@@ -2019,7 +2024,7 @@ void MainWindow::openOfflineExample(const QString &parentDirectory)
         m_buildDirectoryEdit->setText(paths.build);
         m_exportTargetEdit->setText(paths.exportDirectory);
         updateGenerationUi();
-        m_v2View->setOperationStatus(tr("Offline example ready. Review Compute and Result below, accept each file, then build."));
+        m_v2View->setOperationStatus(tr("Offline example ready. Review Compute and Result on the toolbar, accept each file, then build."));
     }, Qt::SingleShotConnection);
 }
 
@@ -2397,6 +2402,8 @@ void MainWindow::retranslateUi()
     m_workspaceDock->setWindowTitle(tr("Workspace Editor"));
     m_workspaceDockAction->setText(tr("Workspace Editor"));
     m_buildDockAction->setText(tr("Build and export"));
+    m_buildDockAction->setIconText(tr("Output settings"));
+    m_buildDockAction->setToolTip(tr("Show or hide workspace paths, CMake options and build output"));
     m_resetLayoutAction->setText(tr("Reset Layout"));
     m_workspacePathEdit->setToolTip(tr("Workspace root containing generated-project"));
     m_browseWorkspaceButton->setText(tr("Browse..."));
@@ -3114,6 +3121,9 @@ void MainWindow::updateGenerationUi()
     m_runAction->setVisible(!m_runtime->isRunning());
     m_stopAction->setVisible(m_runtime->isRunning());
     m_aiSettingsAction->setEnabled(!m_plan && !generating);
+    m_planAction->setVisible(!offline);
+    m_generateAction->setVisible(!offline);
+    m_cancelGenerationAction->setVisible(!offline || generating || m_plan.has_value());
     m_planAction->setEnabled(!offline && idle && canUseV2BuildExport());
     m_prepareOutputAction->setEnabled(!m_offlineProject && idle && canUseV2BuildExport());
     m_checkAction->setEnabled(m_v2Mode && idle && m_v2Operation.isEmpty() && !m_v2Uncertain
@@ -3122,9 +3132,9 @@ void MainWindow::updateGenerationUi()
     const bool example = !m_exampleWorkspace.isEmpty() && QDir(workspace) == QDir(m_exampleWorkspace)
         && canUseV2BuildExport()
         && m_v2CompileContext->sourceSha256 == EditorExample::sourceDigest();
-    for (auto *button : {m_reviewCompute, m_reviewResult}) {
-        button->setVisible(example);
-        button->setEnabled(example && idle);
+    for (auto *action : {m_reviewCompute, m_reviewResult}) {
+        action->setVisible(example);
+        action->setEnabled(example && idle);
     }
     if (m_v2Mode) {
         const auto state = m_generationController->state();
@@ -3263,6 +3273,7 @@ bool MainWindow::prepareWorkspaceOperation()
     if (!m_v2Operation.isEmpty()) return false;
     const bool inV2 = m_v2Mode;
     if (inV2 && !canUseV2BuildExport()) return false;
+    m_buildDock->show();
     const quint64 epoch = m_projectEpoch;
     const quint64 v2DocEpoch = m_v2DocumentEpoch;
     const quint64 v2Semantic = m_v2SemanticEpoch;

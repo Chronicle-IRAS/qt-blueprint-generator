@@ -295,8 +295,8 @@ private:
     QString m_checkedWorkspace;
     bool m_offlineWorkspace = false;
     QString m_exampleWorkspace;
-    QPushButton *m_reviewCompute = nullptr;
-    QPushButton *m_reviewResult = nullptr;
+    QAction *m_reviewCompute = nullptr;
+    QAction *m_reviewResult = nullptr;
     QAction *m_saveProjectAction = nullptr;
     QAction *m_saveProjectAsAction = nullptr;
     BlueprintDocument m_generationSnapshot;

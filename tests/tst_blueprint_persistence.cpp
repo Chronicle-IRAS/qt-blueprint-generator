@@ -7,6 +7,7 @@
 #include <QAction>
 #include <QCheckBox>
 #include <QDialog>
+#include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QLabel>
@@ -20,6 +21,24 @@
 #include <QToolBar>
 
 namespace {
+void checkInitialCanvas(MainWindow &window)
+{
+    QCoreApplication::processEvents();
+    auto *view = window.v2View()->graphicsView();
+    const auto viewport = view->viewport()->rect();
+    int count = 0;
+    for (auto *item : view->scene()->items()) {
+        if (!item->data(0).isValid()) continue;
+        ++count;
+        const auto node = view->mapFromScene(item->sceneBoundingRect()).boundingRect();
+        QVERIFY2(viewport.contains(node), qPrintable(QString("Node %1 at %2,%3 size %4x%5 exceeds %6x%7")
+            .arg(item->data(0).toInt()).arg(node.x()).arg(node.y()).arg(node.width()).arg(node.height())
+            .arg(viewport.width()).arg(viewport.height())));
+    }
+    QCOMPARE(count, 4);
+    QVERIFY(!window.isV2LayoutModified());
+}
+
 Qt::DropAction dropOnCanvas(QWidget *viewport, const QMimeData &data, Qt::DropActions actions)
 {
     const auto point = viewport->rect().center();
@@ -211,6 +230,34 @@ private slots:
         QCOMPARE(edits.first().first().toJsonArray().first().toObject()["kind"].toString(), QStringLiteral("add-node"));
     }
 
+    void openingAndCheckingKeepsCanvasInView()
+    {
+        QTemporaryDir project;
+        MainWindow window;
+        window.resize(1150, 740);
+        window.show();
+        QVERIFY(EditorFixture::install(window, project.path()));
+        checkInitialCanvas(window);
+        auto *dock = window.findChild<QDockWidget *>("buildExportDock");
+        auto *toolbar = window.findChild<QToolBar *>("blueprintToolbar");
+        auto *toggle = window.findChild<QAction *>("buildExportDockAction");
+        QVERIFY(dock && !dock->isVisible() && toolbar && toggle);
+        QVERIFY(toolbar->widgetForAction(toggle) && toggle->isEnabled());
+        toggle->trigger();
+        QTRY_VERIFY(dock->isVisible());
+        toggle->trigger();
+        QTRY_VERIFY(!dock->isVisible());
+        QSignalSpy compiled(&window, &MainWindow::v2CompileFinished);
+        window.findChild<QAction *>("saveAndCheckAction")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+        QVERIFY(compiled.first().first().toBool());
+        QVERIFY(!dock->isVisible());
+        checkInitialCanvas(window);
+        window.findChild<QLineEdit *>("exportTargetEdit")->clear();
+        window.findChild<QAction *>("toolbarExportAction")->trigger();
+        QTRY_VERIFY(dock->isVisible());
+    }
+
     void createDistinctOutputsAndCheckWithoutEditing()
     {
         QTemporaryDir parent, project;
@@ -354,6 +401,7 @@ private slots:
             return nullptr;
         });
         w.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY), 25000);
+        w.resize(1150, 740);
         w.show();
         QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
         QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
@@ -362,6 +410,9 @@ private slots:
         QVERIFY(loaded.first().first().toBool());
         QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
         QVERIFY2(compiled.first().first().toBool(), qPrintable(w.v2CompileError()));
+        checkInitialCanvas(w);
+        QVERIFY(!w.findChild<QDockWidget *>("buildExportDock")->isVisible());
+        QVERIFY(w.v2View()->graphicsView()->transform().m11() > 0.65);
         QVERIFY(!w.findChild<QWidget *>("welcomePanel")->isVisible());
         QVERIFY(!w.findChild<QAction *>("prepareOutputAction")->isEnabled());
         const QDir root(QFileInfo(w.projectDirectory()).absolutePath());
@@ -380,7 +431,7 @@ private slots:
             const QString id = name.toLower();
             const auto file = root.filePath("workspace/generated-project/src/modules/%1/implementation/%1.cpp").arg(id);
             QVERIFY(!QFileInfo::exists(file));
-            auto *button = w.findChild<QPushButton *>("reviewExample" + name);
+            auto *button = w.findChild<QAbstractButton *>("reviewExample" + name);
             QVERIFY2(button && button->isVisible() && button->isEnabled(),
                      qPrintable(w.findChild<QLabel *>("v2OperationStatus")->text()));
             button->click();
