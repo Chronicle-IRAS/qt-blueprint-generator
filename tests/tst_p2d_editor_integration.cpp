@@ -12,6 +12,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -27,6 +28,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
@@ -356,6 +358,92 @@ private slots:
     void init()
     {
         QSettings().clear();
+    }
+
+    void contextMenuPlacementSurvivesSaveAndClose()
+    {
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        MainWindow w;
+        configure(w);
+        w.resize(1400, 850);
+        w.show();
+        QSignalSpy catalog(&w, &MainWindow::v2CatalogFinished);
+        w.createV2Project(project.path(), "graph", "Graph", "org.blueprint.qt/widgets", editorTrustRegistry());
+        QTRY_VERIFY_WITH_TIMEOUT(!catalog.isEmpty(), 20000);
+        QVERIFY(catalog.first().first().toBool());
+        QVERIFY(!w.isV2LayoutModified());
+
+        auto *view = w.v2View();
+        auto *gv = view->graphicsView();
+        const QPoint click(83, 67);
+        const QPointF expected = gv->mapToScene(click);
+        QSignalSpy preview(&w, &MainWindow::v2PreviewFinished);
+        QTimer deadline;
+        deadline.setSingleShot(true);
+        connect(&deadline, &QTimer::timeout, view, [view] {
+            if (auto *menu = view->findChild<QMenu *>("v2CanvasContextMenu"))
+                menu->close();
+        });
+        deadline.start(3000);
+        QTimer::singleShot(0, view, [view] {
+            auto *menu = view->findChild<QMenu *>("v2CanvasContextMenu");
+            if (!menu) return;
+            auto *add = menu->findChild<QMenu *>("v2AddNodeMenu");
+            if (!add) {
+                menu->close();
+                return;
+            }
+            menu->setActiveAction(add->menuAction());
+            add->popup(menu->pos());
+            while (!add->actions().isEmpty()) {
+                auto *action = add->actions().first();
+                add->setActiveAction(action);
+                if (!action->menu()) {
+                    QTest::keyClick(add, Qt::Key_Return);
+                    return;
+                }
+                add = action->menu();
+                add->popup(menu->pos());
+            }
+            menu->close();
+        });
+        QContextMenuEvent event(QContextMenuEvent::Mouse, click, gv->viewport()->mapToGlobal(click));
+        QApplication::sendEvent(gv->viewport(), &event);
+        deadline.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!preview.isEmpty(), 20000);
+        QVERIFY(preview.first().first().toBool());
+        const auto positions = view->exportLayout().positions;
+        QCOMPARE(positions.size(), 1);
+        QCOMPARE(positions.constBegin().value(), expected);
+        QVERIFY(w.isV2LayoutModified());
+        QVERIFY(view->isLayoutModified());
+
+        QSignalSpy saved(&w, &MainWindow::v2SaveFinished);
+        QVERIFY(w.saveProject());
+        QTRY_VERIFY_WITH_TIMEOUT(!saved.isEmpty(), 20000);
+        QVERIFY(saved.first().first().toBool());
+        QVERIFY(!w.isV2SemanticModified());
+        QVERIFY(w.isV2LayoutModified());
+        {
+            PromptDriver cancel({QMessageBox::RejectRole});
+            QVERIFY(!w.close());
+            QCOMPARE(cancel.seen, 1);
+        }
+        {
+            PromptDriver save({QMessageBox::AcceptRole});
+            QVERIFY(w.close());
+            QCOMPARE(save.seen, 1);
+        }
+        QVERIFY(!w.isV2LayoutModified());
+        MainWindow reopened;
+        configure(reopened);
+        QSignalSpy loaded(&reopened, &MainWindow::v2LoadFinished);
+        reopened.openV2Project(project.path(), editorTrustPath());
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 20000);
+        QVERIFY(loaded.first().first().toBool());
+        QCOMPARE(reopened.v2View()->exportLayout().positions, positions);
+        QVERIFY(!reopened.isV2LayoutModified());
     }
 
     void buildChainWithLibraryAndPortGestures()
@@ -760,6 +848,7 @@ private slots:
         QCOMPARE(seenExtraInitial, QStringLiteral("\"ExtraInitial\""));
 
         // 5) Invalid topology edit (wrong incident edgeIds) must be rejected without mutating accepted state.
+        QVERIFY(!w.isV2LayoutModified());
         const QString beforeReject = w.v2AcceptedSourceText();
         QVERIFY(!applyTopology(w, QJsonArray{QJsonObject{
             {QStringLiteral("kind"), QStringLiteral("remove-node")},
@@ -767,6 +856,7 @@ private slots:
             {QStringLiteral("edgeIds"), QJsonArray{}} // missing "flow-start-extra"
         }}));
         QCOMPARE(w.v2AcceptedSourceText(), beforeReject);
+        QVERIFY(!w.isV2LayoutModified());
 
         // 6) Save and verify disk JSON reflects every surviving & newly-added property edit.
         QSignalSpy saved(&w, &MainWindow::v2SaveFinished);

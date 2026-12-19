@@ -88,7 +88,7 @@ public:
 
 signals:
     void saveLayoutRequested();
-    void layoutChanged();
+    void layoutChanged(bool appliedPendingPlacement = false);
     void selectionChanged();
     void topologyRequested(const QJsonArray &edits);
     void undoRequested();

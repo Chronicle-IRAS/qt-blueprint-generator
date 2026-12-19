@@ -3080,6 +3080,6 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
     if (appliedPendingPlacement) {
         m_layoutDirty = true;
         updateBannerAndButtons();
-        emit layoutChanged();
+        emit layoutChanged(appliedPendingPlacement);
     }
 }

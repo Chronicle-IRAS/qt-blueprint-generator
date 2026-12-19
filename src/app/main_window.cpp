@@ -449,8 +449,9 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
         m_v2LastGenerationError.clear();
         updateGenerationUi();
     });
-    connect(m_v2View,&BlueprintV2View::layoutChanged,this,[this]{
-        if (!m_v2Mode || m_suppressV2LayoutDirty) return;
+    connect(m_v2View, &BlueprintV2View::layoutChanged, this, [this](bool appliedPendingPlacement) {
+        // A user placement takes effect during the accepted preview's scene rebuild.
+        if (!m_v2Mode || (m_suppressV2LayoutDirty && !appliedPendingPlacement)) return;
         m_v2LayoutDirty = true;
         ++m_v2InteractionEpoch;
         if (m_v2LayoutNotice == V2LayoutNotice::Saved) {
