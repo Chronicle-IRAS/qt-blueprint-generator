@@ -25,6 +25,9 @@ public:
         RegenerateHandler regenerate;
         CancelRegenerateHandler cancelRegenerate;
         bool allowComments = true;
+        QString providerModel;
+        QString providerOrigin;
+        bool requireProviderConfirmation = false;
     };
 
     // Legacy constructor: optional review integration disabled; preserves all existing behavior.

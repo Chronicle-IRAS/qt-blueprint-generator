@@ -101,9 +101,7 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
         layout->addWidget(text);
         return text;
     };
-    const auto endpoint = provider.endpoint.adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath
-                                                    | QUrl::RemoveQuery | QUrl::RemoveFragment);
-    label(tr("Model %1 on %2").arg(provider.model, endpoint.toDisplayString()));
+    label(tr("Model %1 on %2").arg(provider.model, provider.displayOrigin()));
     label(tr("Workspace: %1").arg(workspace));
     m_nodes->setObjectName("generationPlanNodes");
     layout->addWidget(m_nodes);

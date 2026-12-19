@@ -282,6 +282,8 @@ Read-only snapshot
         <message><source>Edit comment</source><translation>编辑批注</translation></message>
         <message><source>Delete comment</source><translation>删除批注</translation></message>
         <message><source>Submit review</source><translation>提交审阅</translation></message>
+        <message><source>Model %1 on %2</source><translation>模型 %1　服务地址 %2</translation></message>
+        <message><source>Allow AI regeneration</source><translation>允许向此服务发送返工请求</translation></message>
         <message><source>Retry regeneration</source><translation>重试重新生成</translation></message>
         <message><source>Cancel regeneration</source><translation>取消重新生成</translation></message>
         <message><source> — Accepted</source><translation> — 已接受</translation></message>

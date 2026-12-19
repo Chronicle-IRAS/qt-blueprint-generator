@@ -1976,11 +1976,14 @@ private slots:
 
  void generationPlanProviderChangeRequiresReconfirmation_data() {
    QTest::addColumn<bool>("resumed");
-   QTest::newRow("different-model-in-queue") << false;
-   QTest::newRow("different-endpoint-after-resume") << true;
+   QTest::addColumn<bool>("directRetry");
+   QTest::newRow("different-model-in-queue") << false << false;
+   QTest::newRow("different-endpoint-after-resume") << true << false;
+   QTest::newRow("retry-from-ai-menu") << false << true;
  }
  void generationPlanProviderChangeRequiresReconfirmation() {
    QFETCH(bool, resumed);
+   QFETCH(bool, directRetry);
    QTemporaryDir project, workspace;
    QStringList requests;
    AiProviderSettings lastProvider;
@@ -2037,8 +2040,28 @@ private slots:
    review->close();
    QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
 
-   // Reopening the plan confirms the new provider. Only an explicit retry can send feedback.
-   QVERIFY(v2UseGenerationPlan(w, resumeFirst));
+   // The AI menu does not show the plan. Confirm the destination in the
+   // review itself before allowing it to retry an existing submission.
+   if (directRetry) {
+       QSettings().setValue("ai/endpoint", "https://next.example.invalid:8443/private/chat");
+       v2SelectSourceIndex(w, 1);
+       w.findChild<QAction *>("resumeReviewAction")->trigger();
+       QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+       auto *summary = w.findChild<QLabel *>("reviewProviderSummary");
+       auto *confirm = w.findChild<QCheckBox *>("reviewProviderConfirmation");
+       auto *retry = w.findChild<QPushButton *>("retryRegenerationButton");
+       QVERIFY(summary && summary->isVisible() && confirm && confirm->isVisible());
+       QVERIFY(summary->text().contains("https://next.example.invalid:8443"));
+       QVERIFY(summary->text().contains("different-model"));
+       QVERIFY(!summary->text().contains("private"));
+       QVERIFY(!confirm->isChecked() && retry && !retry->isEnabled());
+       retry->click();
+       QCOMPARE(requests, QStringList{"compute"});
+       QCOMPARE(read(manifest), original);
+       confirm->click();
+   } else {
+       QVERIFY(v2UseGenerationPlan(w, resumeFirst));
+   }
    QCOMPARE(requests, QStringList{"compute"});
    auto *retry = w.findChild<QPushButton *>("retryRegenerationButton");
    QVERIFY(retry && retry->isVisible() && retry->isEnabled());
@@ -2048,10 +2071,54 @@ private slots:
    QCOMPARE(requests, (QStringList{"compute", "compute"}));
    if (resumed) QCOMPARE(lastProvider.endpoint.host(), QStringLiteral("other.example.invalid"));
    else QCOMPARE(lastProvider.model, QStringLiteral("different-model"));
+   if (directRetry)
+       QCOMPARE(lastProvider.endpoint, QUrl("https://next.example.invalid:8443/private/chat"));
    QTRY_VERIFY(versions && versions->count() == 2);
    QVERIFY(v2AcceptAllCandidates(w));
    QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
    QCOMPARE(requests.size(), 2);
+ }
+
+ void directResumeConfirmsBeforeSubmittingNewFeedback() {
+   QTemporaryDir project, workspace;
+   QStringList requests;
+   MainWindow w([&](const AiProviderSettings &, QObject *parent) {
+       auto *client = new V2CandidateClient(parent);
+       client->requestedNodes = &requests;
+       return client;
+   });
+   QVERIFY(prepareGeneration(w, project, workspace.path()));
+   w.findChild<QAction *>("generateSelectedNodeAction")->trigger();
+   QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+   w.findChild<CandidateReviewDialog *>()->close();
+   QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+   QVERIFY(w.setLanguage("zh_CN"));
+   v2SelectSourceIndex(w, 1);
+   w.findChild<QAction *>("resumeReviewAction")->trigger();
+   QTRY_VERIFY(w.findChild<CandidateReviewDialog *>());
+   auto *review = w.findChild<CandidateReviewDialog *>();
+   auto *comment = review->findChild<QPlainTextEdit *>("commentTextEdit");
+   auto *submit = review->findChild<QPushButton *>("submitReviewButton");
+   auto *confirm = review->findChild<QCheckBox *>("reviewProviderConfirmation");
+   auto *accept = review->findChild<QPushButton *>("acceptCandidateButton");
+   QVERIFY(comment && submit && confirm && accept);
+   QVERIFY(!confirm->isVisible() && accept->isEnabled());
+   comment->setPlainText("Add a comment explaining the output.");
+   review->findChild<QPushButton *>("addCommentButton")->click();
+   QVERIFY(confirm->isVisible() && !confirm->isChecked() && !submit->isEnabled());
+   QVERIFY(confirm->text().contains(QStringLiteral("返工")));
+   submit->click();
+   confirm->click();
+   QVERIFY(submit->isEnabled());
+   QCOMPARE(requests, QStringList{"compute"});
+   confirm->click();
+   QVERIFY(!submit->isEnabled());
+   confirm->click();
+   submit->click();
+   QCOMPARE(requests, (QStringList{"compute", "compute"}));
+   QTRY_COMPARE(review->findChild<QComboBox *>("reviewVersionCombo")->count(), 2);
+   review->close();
+   QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
  }
 
  void generationPlanCancelledReviewRequiresManualRetry() {

@@ -2849,6 +2849,11 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
     // Resuming a review is independent of the queue. Keep the provider the
     // user saw even when the plan is stopped or an initial response was delayed.
     const auto confirmedProvider = v2Session.provider;
+    if (v2Session.resumedWithoutPlan) {
+        integration.requireProviderConfirmation = true;
+        integration.providerModel = confirmedProvider.model;
+        integration.providerOrigin = confirmedProvider.displayOrigin();
+    }
     integration.regenerate = [owner, snapshot, workspace, mode, confirmedProvider](
                                  const ReviewSession &submitted, QString *error) -> bool {
         if (!owner || !owner->m_reviewDialog) {
@@ -3070,6 +3075,7 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
     session.workspace = normalizedProjectDirectory(workspace);
     session.nodeId = nodeId;
     session.provider = plannedProvider ? *plannedProvider : AiProviderSettings::load(QSettings());
+    session.resumedWithoutPlan = !plannedProvider;
 
     m_v2LastGenerationError.clear();
     if (m_v2View) {

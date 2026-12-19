@@ -189,6 +189,7 @@ private:
         QString workspace;
         QString nodeId;
         AiProviderSettings provider;
+        bool resumedWithoutPlan = false;
     };
     bool verifyV2SessionContext(const V2GenerationSession &session, QString *error, bool invalidateOnFailure);
     QJsonObject m_v2Registry, m_pendingV2Registry, m_v2Baseline, m_v2Accepted;

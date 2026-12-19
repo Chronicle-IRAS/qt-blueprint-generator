@@ -88,6 +88,14 @@ bool AiProviderSettings::validate(QString *errorMessage) const
     return true;
 }
 
+QString AiProviderSettings::displayOrigin() const
+{
+    // A configured path can contain private routing data. Only the scheme,
+    // host and optional port belong in generation and review confirmations.
+    return endpoint.adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath
+                             | QUrl::RemoveQuery | QUrl::RemoveFragment).toDisplayString();
+}
+
 bool AiProviderSettings::credentialAvailable() const
 {
     return credentialSource == AiCredentialSource::Environment

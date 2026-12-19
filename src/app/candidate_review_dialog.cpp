@@ -6,6 +6,7 @@
 #include "generation/workspace_io.h"
 #include "ui/theme.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QEvent>
 #include <QGridLayout>
@@ -168,6 +169,10 @@ struct CandidateReviewDialog::Impl {
     QPushButton *editCommentButton = nullptr;
     QPushButton *deleteCommentButton = nullptr;
     QPushButton *cancelCommentEditButton = nullptr;
+    QString providerModel;
+    QString providerOrigin;
+    QLabel *providerSummary = nullptr;
+    QCheckBox *providerConfirmation = nullptr;
     QPushButton *submitReviewButton = nullptr;
     QPushButton *retryRegenerationButton = nullptr;
     QPushButton *cancelRegenerationButton = nullptr;
@@ -675,6 +680,11 @@ struct CandidateReviewDialog::Impl {
         }
     }
 
+    bool providerConfirmed() const
+    {
+        return !providerConfirmation || providerConfirmation->isChecked();
+    }
+
     void updateCommentButtons()
     {
         if (!reviewEnabled) {
@@ -722,14 +732,18 @@ struct CandidateReviewDialog::Impl {
             deleteCommentButton->setEnabled(valid && isLatestVersion() && !composing && !regenerating && noPendingSub && isDraft);
         }
 
+        const bool canSubmit = canCompose && !composing && hasCurrentDraftComments() && regenerateHandler;
+        const bool canRetry = valid && latest && !regenerating && !noPendingSub && regenerateHandler;
+        if (providerConfirmation) {
+            providerSummary->setVisible(canSubmit || canRetry);
+            providerConfirmation->setVisible(canSubmit || canRetry);
+        }
         if (submitReviewButton) {
-            submitReviewButton->setEnabled(valid && latest && !regenerating && noPendingSub
-                                           && !composing && hasCurrentDraftComments() && static_cast<bool>(regenerateHandler));
+            submitReviewButton->setEnabled(canSubmit && providerConfirmed());
         }
         if (retryRegenerationButton) {
             retryRegenerationButton->setVisible(!noPendingSub);
-            retryRegenerationButton->setEnabled(valid && latest && !regenerating && !noPendingSub
-                                                && static_cast<bool>(regenerateHandler));
+            retryRegenerationButton->setEnabled(canRetry && providerConfirmed());
         }
         if (cancelRegenerationButton) {
             cancelRegenerationButton->setVisible(regenerating);
@@ -803,6 +817,11 @@ struct CandidateReviewDialog::Impl {
             }
             if (deleteCommentButton) {
                 deleteCommentButton->setText(CandidateReviewDialog::tr("Delete comment"));
+            }
+            if (providerConfirmation) {
+                providerSummary->setText(CandidateReviewDialog::tr("Model %1 on %2").arg(providerModel, providerOrigin));
+                providerConfirmation->setText(CandidateReviewDialog::tr("Allow AI regeneration"));
+                providerConfirmation->setAccessibleDescription(providerSummary->text());
             }
             if (submitReviewButton) {
                 submitReviewButton->setText(CandidateReviewDialog::tr("Submit review"));
@@ -1368,7 +1387,7 @@ struct CandidateReviewDialog::Impl {
 
     void submitReview()
     {
-        if (!reviewEnabled || regenerating || !isLatestVersion() || !pendingSubmissionId().isEmpty()
+        if (!reviewEnabled || regenerating || !providerConfirmed() || !isLatestVersion() || !pendingSubmissionId().isEmpty()
             || composerAnchor || hasComposerText() || !hasCurrentDraftComments() || !regenerateHandler) {
             return;
         }
@@ -1392,7 +1411,7 @@ struct CandidateReviewDialog::Impl {
 
     void retryRegeneration()
     {
-        if (!reviewEnabled || regenerating || pendingSubmissionId().isEmpty() || !regenerateHandler) {
+        if (!reviewEnabled || regenerating || !providerConfirmed() || pendingSubmissionId().isEmpty() || !regenerateHandler) {
             return;
         }
         if (!verifyContext() || !verifyPendingBatch()) {
@@ -1862,6 +1881,21 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
 
     auto *regenButtons = new QVBoxLayout;
     regenButtons->setSpacing(EditorTheme::SpaceSmall);
+    if (review.requireProviderConfirmation && review.allowComments && d->regenerateHandler) {
+        d->providerModel = std::move(review.providerModel);
+        d->providerOrigin = std::move(review.providerOrigin);
+        d->providerSummary = new QLabel(d->commentsPanel);
+        d->providerSummary->setObjectName("reviewProviderSummary");
+        d->providerSummary->setTextFormat(Qt::PlainText);
+        d->providerSummary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        d->providerSummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        d->providerSummary->setWordWrap(true);
+        d->providerConfirmation = new QCheckBox(d->commentsPanel);
+        d->providerConfirmation->setObjectName("reviewProviderConfirmation");
+        connect(d->providerConfirmation, &QCheckBox::toggled, this, [this] { d->updateCommentButtons(); });
+        regenButtons->addWidget(d->providerSummary);
+        regenButtons->addWidget(d->providerConfirmation);
+    }
     d->submitReviewButton = makePanelButton("submitReviewButton");
     d->retryRegenerationButton = makePanelButton("retryRegenerationButton");
     d->cancelRegenerationButton = makePanelButton("cancelRegenerationButton");
