@@ -267,6 +267,10 @@ private:
     QLabel *m_welcomeTitle = nullptr;
     QLabel *m_welcomeHint = nullptr;
     QPushButton *m_exampleButton = nullptr;
+    bool isOfflineContext(const QString &workspace) const;
+    bool m_offlineProject = false;
+    QString m_checkedWorkspace;
+    bool m_offlineWorkspace = false;
     QString m_exampleWorkspace;
     QPushButton *m_reviewCompute = nullptr;
     QPushButton *m_reviewResult = nullptr;

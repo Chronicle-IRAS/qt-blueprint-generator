@@ -1,6 +1,9 @@
 #include "editor_fixture.h"
 #include "app/candidate_review_dialog.h"
 #include "app/editor_example.h"
+#include "generation/generation_service.h"
+#include "generation/project_scaffolder.h"
+#include "generation/workspace_io.h"
 #include <QAction>
 #include <QLabel>
 #include <QLineEdit>
@@ -8,6 +11,30 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QToolBar>
+
+namespace {
+class CountingClient final : public IAiClient
+{
+public:
+    CountingClient(int &requests, QObject *parent) : IAiClient(parent), m_requests(requests) {}
+    void generate(const AiRequest &) override { ++m_requests; }
+private:
+    int &m_requests;
+};
+
+void checkOfflineGeneration(MainWindow &window, const int &requests)
+{
+    QVERIFY(EditorFixture::selectNode(window, 1));
+    auto *generate = window.findChild<QAction *>("generateSelectedNodeAction");
+    QVERIFY(generate && !generate->isEnabled());
+    QVERIFY(!window.isV2GenerationAvailable());
+    // Simulate a stale enabled action so the handler must check independently.
+    generate->setEnabled(true);
+    generate->trigger();
+    generate->setEnabled(false);
+    QCOMPARE(requests, 0);
+}
+} // namespace
 
 class BlueprintPersistenceTest : public QObject
 {
@@ -137,6 +164,148 @@ private slots:
         }
         QCOMPARE(providerCalls, 0);
         QVERIFY(!w.isModified());
+    }
+
+    void offlineExampleSurvivesReopenAndWorkspaceChanges_data()
+    {
+        QTest::addColumn<bool>("legacy");
+        QTest::newRow("current") << false;
+        QTest::newRow("legacy-without-marker") << true;
+    }
+
+    void offlineExampleSurvivesReopenAndWorkspaceChanges()
+    {
+        QFETCH(bool, legacy);
+        QTemporaryDir parent, ordinaryProject, ordinaryWorkspace;
+        QVERIFY(parent.isValid() && ordinaryProject.isValid() && ordinaryWorkspace.isValid());
+        int requests = 0;
+        auto factory = [&](const AiProviderSettings &, QObject *owner) {
+            return new CountingClient(requests, owner);
+        };
+        QString project, workspace, reviewId;
+        QByteArray manifestBytes;
+        const QByteArray userCode = "// locally edited implementation\n";
+        const QString implementation = "generated-project/src/modules/compute/implementation/compute.cpp";
+        {
+            MainWindow first(factory);
+            first.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY), 25000);
+            QSignalSpy compiled(&first, &MainWindow::v2CompileFinished);
+            first.openOfflineExample(parent.path());
+            QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+            QVERIFY(compiled.first().first().toBool());
+            project = first.projectDirectory();
+            workspace = first.findChild<QLineEdit *>("workspacePathEdit")->text();
+            manifestBytes = EditorFixture::read(QDir(workspace).filePath("generation-manifest.json"));
+            if (legacy) {
+                const auto root = QFileInfo(project).absoluteDir();
+                QCOMPARE(QFileInfo(root.path()).absolutePath(), parent.path());
+                QVERIFY(QFile::remove(root.filePath(".qtblueprint-offline-example.json")));
+                QJsonObject manifest;
+                QString error;
+                QVERIFY2(WorkspaceIo::loadManifest(workspace, manifest, &error), qPrintable(error));
+                const auto batches = manifest.value("batches").toObject();
+                for (auto id : {QStringLiteral("compute"), QStringLiteral("result")}) {
+                    const auto batch = batches.value("example_" + id).toObject();
+                    QCOMPARE(batch.value("nodeId").toString(), id);
+                    QCOMPARE(batch.value("model").toString(), QStringLiteral("offline-example"));
+                }
+            }
+            const auto review = ReviewStore::loadLatest(workspace, "compute");
+            QVERIFY(review.has_value());
+            reviewId = review->id;
+            QFile localFile(QDir(workspace).filePath(implementation));
+            QVERIFY(QDir().mkpath(QFileInfo(localFile).absolutePath()));
+            QVERIFY(localFile.open(QIODevice::WriteOnly));
+            QCOMPARE(localFile.write(userCode), userCode.size());
+            localFile.close();
+            checkOfflineGeneration(first, requests);
+
+            MainWindow second(factory);
+            QVERIFY(EditorFixture::open(second, project));
+            auto *path = second.findChild<QLineEdit *>("workspacePathEdit");
+            QCOMPARE(path->text(), workspace);
+            checkOfflineGeneration(second, requests);
+            path->setText(ordinaryWorkspace.path());
+            checkOfflineGeneration(second, requests);
+            QVERIFY(QDir(ordinaryWorkspace.path()).isEmpty());
+
+            // Identical Blueprint bytes in an ordinary project are eligible for AI.
+            QVERIFY(EditorFixture::install(second, ordinaryProject.path()));
+            path->setText(workspace);
+            checkOfflineGeneration(second, requests);
+            path->setText(ordinaryWorkspace.path());
+            QVERIFY(EditorFixture::selectNode(second, 1));
+            QVERIFY(second.isV2GenerationAvailable());
+            QVERIFY(second.findChild<QAction *>("generateSelectedNodeAction")->isEnabled());
+        }
+
+        QSettings().clear();
+        QFile source(QDir(project).filePath("blueprint.json"));
+        const auto edited = EditorFixture::read(source.fileName()) + "\n  \n";
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        QCOMPARE(source.write(edited), edited.size());
+        source.close();
+        MainWindow restarted(factory);
+        QVERIFY(EditorFixture::open(restarted, project));
+        restarted.findChild<QLineEdit *>("workspacePathEdit")->setText(ordinaryWorkspace.path());
+        checkOfflineGeneration(restarted, requests);
+        QCOMPARE(EditorFixture::read(source.fileName()), edited);
+        QCOMPARE(EditorFixture::read(QDir(workspace).filePath("generation-manifest.json")), manifestBytes);
+        QCOMPARE(EditorFixture::read(QDir(workspace).filePath(implementation)), userCode);
+        const auto preserved = ReviewStore::loadLatest(workspace, "compute");
+        QVERIFY(preserved.has_value());
+        QCOMPARE(preserved->id, reviewId);
+        QCOMPARE(requests, 0);
+    }
+
+    void offlineProjectBlocksRetryOfOrdinaryReview()
+    {
+        QTemporaryDir parent, workspace;
+        QVERIFY(parent.isValid() && workspace.isValid());
+        int requests = 0;
+        MainWindow window([&](const AiProviderSettings &, QObject *owner) {
+            return new CountingClient(requests, owner);
+        });
+        window.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY), 25000);
+        QSignalSpy compiled(&window, &MainWindow::v2CompileFinished);
+        window.openOfflineExample(parent.path());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+        QVERIFY(compiled.first().first().toBool());
+        auto *path = window.findChild<QLineEdit *>("workspacePathEdit");
+        const auto example = ReviewStore::loadLatest(path->text(), "compute");
+        QVERIFY(example.has_value());
+
+        // A pending submission with a normal generation ID bypasses the bundled
+        // candidate check and exercises the project-level regeneration guard.
+        const auto plan = EditorFixture::runtimePlan();
+        QVERIFY(plan.has_value());
+        QString error;
+        const auto ws = workspace.path();
+        QVERIFY2(ProjectScaffolder::createRuntime(plan->document, ws, &error), qPrintable(error));
+        const GenerationResult result{"compute", "ordinary candidate",
+            {GeneratedFile{"src/modules/compute/implementation/compute.cpp", {}, "// pending\n"}}};
+        QVERIFY2(GenerationService::persistCandidate(ws, "initial_gen", result, "test-model", "prompt", &error),
+                 qPrintable(error));
+        auto session = ReviewStore::openInitial(ws, "initial_gen", result, example->sourceIdentity, &error);
+        QVERIFY2(session.has_value(), qPrintable(error));
+        const auto file = session->versions.last().files.first();
+        const ReviewAnchor anchor{"initial_gen", file.relativePath, file.candidateSha256, 1, 1};
+        QVERIFY2(ReviewStore::saveComment(ws, *session, anchor, "Please revise", {}, &error), qPrintable(error));
+        QVERIFY2(ReviewStore::submit(ws, *session, &error), qPrintable(error));
+
+        path->setText(ws);
+        QVERIFY(EditorFixture::selectNode(window, 1));
+        window.findChild<QAction *>("resumeReviewAction")->trigger();
+        auto *dialog = window.findChild<CandidateReviewDialog *>();
+        QVERIFY(dialog);
+        QVERIFY(dialog->findChild<QWidget *>("reviewCommentsPanel")->isHidden());
+        auto *retry = dialog->findChild<QPushButton *>("retryRegenerationButton");
+        QVERIFY(retry && !retry->isEnabled());
+        retry->clicked();
+        QVERIFY(!dialog->isRegenerating());
+        QCOMPARE(requests, 0);
+        QVERIFY2(ReviewStore::verifySubmission(ws, *session, &error), qPrintable(error));
+        dialog->reject();
     }
 
     void legacyFilesCannotBeReplaced()

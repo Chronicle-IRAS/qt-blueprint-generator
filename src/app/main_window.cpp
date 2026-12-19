@@ -1139,8 +1139,13 @@ void MainWindow::requestV2TopologyEdits(const QJsonArray &edits) {
     updateModePermissions();
     m_v2Reader->preview(m_v2BaselineSourceText, candidate, m_v2Registry);
 }
+bool MainWindow::isOfflineContext(const QString &workspace) const
+{
+    return m_offlineProject || EditorExample::isOfflineDirectory(workspace);
+}
+
 bool MainWindow::isV2GenerationAvailable() const {
-    return canUseV2BuildExport();
+    return canUseV2BuildExport() && !isOfflineContext(m_workspacePathEdit->text().trimmed());
 }
 bool MainWindow::canUseV2BuildExport() const {
     return m_v2Mode
@@ -1408,7 +1413,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             } else {
                 m_v2EditorError = tr("Topology edit rejected.\n%1").arg(detail);
                 statusBar()->showMessage(m_v2EditorError);
-                if (m_v2View) m_v2View->setOperationStatus(m_v2EditorError);
+                if (m_v2View) m_v2View->setOperationStatus({}); // setEditorState displays the rejection.
             }
         }
         updateModePermissions();
@@ -1451,6 +1456,8 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             ++m_v2SemanticEpoch;
             clearV2Resume();
             m_v2Directory = targetDir;
+            m_offlineProject = EditorExample::isOfflineDirectory(targetDir)
+                || !EditorExample::pairedWorkspace(targetDir).isEmpty();
             m_v2CanonicalDirectory = resolveCanonicalPath(targetDir);
             m_v2Baseline = reply;
             m_v2Baseline["writable"] = true;
@@ -1620,6 +1627,8 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     m_buildDock->hide();
     layout()->activate();
     m_v2Mode=true;m_v2Directory=directory;m_v2CanonicalDirectory=resolveCanonicalPath(directory);m_v2Registry=registry;m_v2Baseline=reply;m_v2Accepted=reply;m_v2Edits={};m_v2Uncertain=false;
+    const auto exampleWorkspace = EditorExample::pairedWorkspace(directory);
+    m_offlineProject = !exampleWorkspace.isEmpty() || EditorExample::isOfflineDirectory(directory);
     m_v2EditorError.clear();
     m_v2CatalogNodes = {};
     m_v2History.reset(reply);
@@ -1630,6 +1639,14 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     m_v2CompileErrorCode.clear();
     m_v2LastGenerationError.clear();
     m_v2CompileState = V2CompileState::None;
+    // Reopening may select an existing review, but only openOfflineExample
+    // is allowed to populate a newly created workspace.
+    if (!exampleWorkspace.isEmpty()
+        && QFileInfo(QDir(exampleWorkspace).filePath("generation-manifest.json")).isFile()) {
+        m_exampleWorkspace = exampleWorkspace;
+        m_workspacePathEdit->setText(exampleWorkspace);
+        applyWorkspacePathEdit();
+    }
     BlueprintV2Layout loadedLayout;
     bool layoutFound = false;
     QString layoutError;
@@ -2126,6 +2143,9 @@ void MainWindow::closeEvent(QCloseEvent *event)
 
 void MainWindow::resetProjectGenerationContext()
 {
+    m_offlineProject = false;
+    m_checkedWorkspace.clear();
+    m_offlineWorkspace = false;
     m_exampleWorkspace.clear();
     m_openBuildFolder->hide();
     m_lastBuildDirectory.clear();
@@ -2494,7 +2514,8 @@ bool MainWindow::verifyV2SessionContext(const V2GenerationSession &session, QStr
 
 void MainWindow::startGeneration()
 {
-    if (!m_v2Mode || !m_generateAction->isEnabled())
+    if (!m_v2Mode || !m_generateAction->isEnabled()
+        || isOfflineContext(m_workspacePathEdit->text().trimmed()))
         return;
     if (!m_v2Operation.isEmpty() || m_v2Dialog || m_reviewDialog
         || m_generationController->state() == GenerationController::State::Generating)
@@ -2613,6 +2634,7 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
         }
 
         if (!owner->m_v2Mode || !owner->m_v2ReviewContext.has_value()
+            || owner->isOfflineContext(workspace)
             || !owner->m_v2Operation.isEmpty() || owner->m_v2Dialog) {
             if (error) {
                 *error = MainWindow::tr("The Blueprint context changed. Regeneration is disabled.");
@@ -2673,8 +2695,8 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
     };
     // Bundled candidates are for local review only. Never submit a demo review
     // to an AI provider, even when credentials happen to be configured.
-    if (!integration.session.versions.isEmpty()
-        && integration.session.versions.last().generationId == QStringLiteral("example_") + integration.session.nodeId) {
+    if (isOfflineContext(workspace) || (!integration.session.versions.isEmpty()
+        && integration.session.versions.last().generationId == QStringLiteral("example_") + integration.session.nodeId)) {
         integration.regenerate = {};
         integration.allowComments = false;
     }
@@ -2829,9 +2851,16 @@ void MainWindow::updateGenerationUi()
 {
     if (!m_generationController)
         return;
-    const bool offlineWorkspace = !m_exampleWorkspace.isEmpty()
-        && QDir(m_workspacePathEdit->text().trimmed()) == QDir(m_exampleWorkspace);
-    const bool example = offlineWorkspace && canUseV2BuildExport()
+    const auto workspace = m_workspacePathEdit->text().trimmed();
+    // Selection changes refresh the UI frequently. Only cache the display
+    // decision. Both AI entry points recheck the actual workspace on disk.
+    if (m_v2Mode && !m_offlineProject && m_checkedWorkspace != workspace) {
+        m_checkedWorkspace = workspace;
+        m_offlineWorkspace = EditorExample::isOfflineDirectory(workspace);
+    }
+    const bool offline = m_v2Mode && (m_offlineProject || m_offlineWorkspace);
+    const bool example = !m_exampleWorkspace.isEmpty() && QDir(workspace) == QDir(m_exampleWorkspace)
+        && canUseV2BuildExport()
         && m_v2CompileContext->sourceSha256 == EditorExample::sourceDigest();
     for (auto *button : {m_reviewCompute, m_reviewResult}) {
         button->setVisible(example);
@@ -2854,7 +2883,7 @@ void MainWindow::updateGenerationUi()
         }
         const bool canStart = compiledReady && !busy
             && state != GenerationController::State::Generating && !m_reviewDialog;
-        m_generateAction->setEnabled(runtimeGeneratable && canStart && !offlineWorkspace);
+        m_generateAction->setEnabled(runtimeGeneratable && canStart && !offline);
         m_cancelGenerationAction->setEnabled(state == GenerationController::State::Generating);
         m_resumeReviewAction->setEnabled(
             runtimeGeneratable && canStart && !m_workspacePathEdit->text().trimmed().isEmpty());
@@ -2875,8 +2904,8 @@ void MainWindow::updateGenerationUi()
         } else if (!m_v2LastGenerationError.isEmpty() && state != GenerationController::State::Generating) {
             status = tr("Failed: %1").arg(m_v2LastGenerationError);
             tooltip = m_v2LastGenerationError;
-        } else if (offlineWorkspace) {
-            status = tr("Offline example — choose another workspace to use AI");
+        } else if (offline) {
+            status = tr("Offline example — AI generation disabled");
         } else {
             switch (state) {
             case GenerationController::State::Idle:

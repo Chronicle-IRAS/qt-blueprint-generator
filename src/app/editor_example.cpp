@@ -5,11 +5,14 @@
 #include "generation/project_scaffolder.h"
 #include "generation/review_store.h"
 #include "generation/workspace_io.h"
+#include "workspace/workspace_file_policy.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QResource>
 #include <QTemporaryDir>
 
@@ -31,11 +34,25 @@ static QByteArray exampleResource(const QString &relative)
 namespace EditorExample {
 namespace {
 const auto entries = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System;
+const auto marker = QStringLiteral(".qtblueprint-offline-example.json");
 
 Paths examplePaths(const QDir &root)
 {
     return {root.filePath("project"), root.filePath("trust.json"), root.filePath("workspace"),
             root.filePath("build"), root.filePath("export")};
+}
+
+// Keep metadata outside the strict single-file project and the initially empty
+// workspace. Directory IDs survive edits to the blueprint and candidate files.
+bool writeMarker(const QDir &root, const Paths &paths)
+{
+    const auto project = WorkspaceFilePolicy::entryIdentity(paths.project);
+    const auto workspace = WorkspaceFilePolicy::entryIdentity(paths.workspace);
+    const auto bytes = WorkspaceIo::json({{"project", project}, {"workspace", workspace}});
+    QFile file(root.filePath(marker));
+    return !project.isEmpty() && !workspace.isEmpty()
+        && file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+        && file.write(bytes) == bytes.size() && file.flush();
 }
 
 bool writeResource(const QString &source, const QString &destination)
@@ -66,7 +83,76 @@ bool insideProject(QDir dir)
     } while (dir.cdUp());
     return false;
 }
+
+QJsonObject readMarker(const QDir &root)
+{
+    const QFileInfo info(root.filePath(marker));
+    if (!info.isFile() || info.isSymLink() || info.size() > 1024)
+        return {};
+    QFile file(info.filePath());
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return QJsonDocument::fromJson(file.read(1025)).object();
+}
+
+bool hasOfflineBatches(const QString &workspace)
+{
+    if (!QFileInfo(QDir(workspace).filePath("generation-manifest.json")).isFile())
+        return false;
+    // manifest() bounds the input and validates the complete workspace schema.
+    const auto batches = WorkspaceFilePolicy::manifest(workspace).value("batches").toObject();
+    for (const auto &id : {QStringLiteral("compute"), QStringLiteral("result")}) {
+        const auto batch = batches.value(QStringLiteral("example_") + id).toObject();
+        if (batch.value("nodeId") != id || batch.value("model") != "offline-example")
+            return false;
+    }
+    return true;
+}
 } // namespace
+
+bool isOfflineDirectory(const QString &directory)
+{
+    if (directory.isEmpty())
+        return false;
+    const auto canonical = QFileInfo(directory).canonicalFilePath();
+    if (canonical.isEmpty())
+        return false;
+    const QFileInfo dir(canonical);
+    const auto record = readMarker(dir.absoluteDir());
+    if (!record.isEmpty()) {
+        const auto id = WorkspaceFilePolicy::entryIdentity(canonical);
+        if (!id.isEmpty() && (record.value("project").toString() == id
+                              || record.value("workspace").toString() == id))
+            return true;
+    }
+    return hasOfflineBatches(canonical);
+}
+
+QString pairedWorkspace(const QString &project)
+{
+    const auto canonical = QFileInfo(project).canonicalFilePath();
+    if (canonical.isEmpty())
+        return {};
+    const auto root = QFileInfo(canonical).absoluteDir();
+    const auto paths = examplePaths(root);
+    if (QDir(canonical) != QDir(paths.project)
+        || !WorkspaceIo::checkPath(paths.workspace, "generation-manifest.json", nullptr))
+        return {};
+    const auto record = readMarker(root);
+    const auto projectId = record.value("project").toString();
+    const auto workspaceId = record.value("workspace").toString();
+    if (!projectId.isEmpty() && !workspaceId.isEmpty()
+        && WorkspaceFilePolicy::entryIdentity(canonical) == projectId
+        && WorkspaceFilePolicy::entryIdentity(paths.workspace) == workspaceId)
+        return paths.workspace;
+
+    // Older examples and copied pairs have no matching directory IDs. A
+    // matching blueprint alone is also a perfectly ordinary editable fixture.
+    if (WorkspaceIo::checkPath(root.path(), "trust.json", nullptr)
+        && unchanged(paths.bundle, "trust.json") && hasOfflineBatches(paths.workspace))
+        return paths.workspace;
+    return {};
+}
 
 QString sourceDigest()
 {
@@ -95,7 +181,7 @@ std::optional<Paths> create(const QString &parent, QString *error)
     const Paths paths = examplePaths(root);
     if (!root.mkdir("project") || !root.mkdir("workspace") || !root.mkdir("build") || !root.mkdir("export")
         || !writeResource("blueprint.json", root.filePath("project/blueprint.json"))
-        || !writeResource("trust.json", paths.bundle)) {
+        || !writeResource("trust.json", paths.bundle) || !writeMarker(root, paths)) {
         WorkspaceIo::fail(error, QCoreApplication::translate("EditorExample", "Could not create the offline example. Choose a writable folder."));
         return std::nullopt;
     }
@@ -111,6 +197,7 @@ bool prepareReviews(const Paths &paths, const BlueprintDocument &document,
     const QDir root(QFileInfo(paths.project).absolutePath());
     const auto expected = examplePaths(root);
     if (paths.project != expected.project || paths.workspace != expected.workspace || paths.bundle != expected.bundle
+        || pairedWorkspace(paths.project) != paths.workspace
         || !WorkspaceIo::checkPath(root.path(), "project/blueprint.json", error)
         || !WorkspaceIo::checkPath(root.path(), "trust.json", error)
         || !WorkspaceIo::checkPath(paths.workspace, "generation-manifest.json", error)
