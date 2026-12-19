@@ -5,15 +5,32 @@
 #include "generation/project_scaffolder.h"
 #include "generation/workspace_io.h"
 #include <QAction>
+#include <QCheckBox>
+#include <QDialog>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMimeData>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
+#include <QTimer>
 #include <QToolBar>
 
 namespace {
+Qt::DropAction dropOnCanvas(QWidget *viewport, const QMimeData &data, Qt::DropActions actions)
+{
+    const auto point = viewport->rect().center();
+    QDragEnterEvent enter(point, actions, &data, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(viewport, &enter);
+    if (!enter.isAccepted()) return Qt::IgnoreAction;
+    QDropEvent drop(point, actions, &data, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(viewport, &drop);
+    return drop.isAccepted() ? drop.dropAction() : Qt::IgnoreAction;
+}
+
 class CountingClient final : public IAiClient
 {
 public:
@@ -86,6 +103,19 @@ private slots:
     {
         MainWindow w;
         w.show();
+        auto *welcome = w.findChild<QWidget *>("welcomePanel");
+        auto *viewport = w.v2View()->graphicsView()->viewport();
+        auto *toolbar = w.findChild<QToolBar *>("blueprintToolbar");
+        auto *build = w.findChild<QAction *>("buildExportDockAction");
+        QVERIFY(welcome && toolbar && build);
+        const auto centered = [&] {
+            return welcome->isVisible()
+                && (welcome->geometry().center() - viewport->rect().center()).manhattanLength() <= 2;
+        };
+        QTRY_VERIFY(centered());
+        QVERIFY(!toolbar->isVisible());
+        QVERIFY(!w.findChild<QWidget *>("v2Properties")->isVisible());
+        QVERIFY(!w.findChild<QPushButton *>("v2EditValuesButton")->isVisible());
         auto *example = w.findChild<QPushButton *>("tryExampleButton");
         QVERIFY(example && example->isVisible());
         for (auto id : {"newV2ProjectAction", "openV2ProjectAction"}) {
@@ -97,6 +127,11 @@ private slots:
         const auto english = example->text();
         QVERIFY(w.setLanguage("zh_CN"));
         QVERIFY(!example->text().isEmpty() && example->text() != english);
+        w.setTheme(EditorTheme::Theme::Dark);
+        QTRY_VERIFY(centered());
+        build->trigger();
+        QTRY_VERIFY(toolbar->isVisible() && centered());
+        w.setTheme(EditorTheme::Theme::Light);
         auto *advanced = w.findChild<QPushButton *>("advancedBuildButton");
         auto *cmake = w.findChild<QLineEdit *>("cmakeExecutableEdit");
         auto *args = w.findChild<QLineEdit *>("cmakeConfigureArgumentsEdit");
@@ -108,6 +143,72 @@ private slots:
         advanced->click();
         QVERIFY(cmake->isHidden() && args->isHidden());
         QCOMPARE(args->text(), "-DCMAKE_BUILD_TYPE=Debug");
+    }
+
+    void welcomeDropSuggestsOnlyLocalProjects()
+    {
+        QTemporaryDir project, empty;
+        QVERIFY(project.isValid() && empty.isValid());
+        const auto file = project.filePath("blueprint.json");
+        QVERIFY(QFile::copy(EditorFixture::path("blueprint.json"), file));
+        const auto original = EditorFixture::read(file);
+        MainWindow w;
+        w.show();
+        auto *viewport = w.v2View()->graphicsView()->viewport();
+        QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+        int dialogs = 0;
+        QTimer dismiss;
+        connect(&dismiss, &QTimer::timeout, &w, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            const auto cancel = qScopeGuard([dialog] { dialog->reject(); });
+            ++dialogs;
+            QCOMPARE(dialog->objectName(), QStringLiteral("openV2ProjectDialog"));
+            auto *directory = dialog->findChild<QLineEdit *>("v2ProjectDirectoryEdit");
+            auto *bundle = dialog->findChild<QLineEdit *>("v2TrustedBundleEdit");
+            auto *builtIn = dialog->findChild<QCheckBox *>("useBuiltInLibrary");
+            QVERIFY(directory && bundle && builtIn);
+            QCOMPARE(directory->text(), project.path());
+            QVERIFY(bundle->text().isEmpty() && !builtIn->isChecked());
+        });
+        dismiss.start(10);
+        const auto drop = [viewport](const QList<QUrl> &urls, Qt::DropActions actions = Qt::CopyAction) {
+            QMimeData data;
+            data.setUrls(urls);
+            return dropOnCanvas(viewport, data, actions);
+        };
+        const auto folder = QUrl::fromLocalFile(project.path());
+        const auto blueprint = QUrl::fromLocalFile(file);
+        QCOMPARE(drop({QUrl::fromLocalFile(EditorFixture::path("trust.json"))}), Qt::IgnoreAction);
+        QCOMPARE(drop({QUrl::fromLocalFile(empty.path())}), Qt::IgnoreAction);
+        QCOMPARE(drop({folder, blueprint}), Qt::IgnoreAction);
+        QCOMPARE(drop({QUrl("https://example.invalid/blueprint.json")}), Qt::IgnoreAction);
+        QCOMPARE(drop({blueprint}, Qt::MoveAction), Qt::IgnoreAction);
+        QCoreApplication::processEvents();
+        QCOMPARE(dialogs, 0);
+        for (const auto &url : {folder, blueprint}) {
+            const int before = dialogs;
+            QCOMPARE(drop({url}, Qt::CopyAction | Qt::MoveAction), Qt::CopyAction);
+            QCOMPARE(dialogs, before); // Leave the drag loop before showing a modal dialog.
+            QTRY_COMPARE_WITH_TIMEOUT(dialogs, before + 1, 3000);
+        }
+        dismiss.stop();
+        QVERIFY(loaded.isEmpty() && !w.isV2Mode() && w.projectDirectory().isEmpty());
+        QCOMPARE(EditorFixture::read(file), original);
+        QCOMPARE(QDir(project.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+                 QStringList{"blueprint.json"});
+
+        QVERIFY(EditorFixture::open(w, project.path()));
+        QVERIFY(!w.findChild<QWidget *>("welcomePanel")->isVisible());
+        QVERIFY(w.findChild<QToolBar *>("blueprintToolbar")->isVisible());
+        QVERIFY(w.findChild<QWidget *>("v2Properties")->isVisible());
+        QVERIFY(w.findChild<QPushButton *>("v2EditValuesButton")->isVisible());
+        QSignalSpy edits(w.v2View(), &BlueprintV2View::topologyRequested);
+        QMimeData node;
+        node.setData(QString::fromLatin1(BlueprintV2CanvasHelpers::NodeTypeMimeType), "org.blueprint.qt/logic-module");
+        QCOMPARE(dropOnCanvas(viewport, node, Qt::CopyAction), Qt::CopyAction);
+        QCOMPARE(edits.size(), 1);
+        QCOMPARE(edits.first().first().toJsonArray().first().toObject()["kind"].toString(), QStringLiteral("add-node"));
     }
 
     void createDistinctOutputsAndCheckWithoutEditing()

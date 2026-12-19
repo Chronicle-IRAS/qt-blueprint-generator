@@ -35,6 +35,14 @@
         <message><source>Connection Status</source><translation>连接状态</translation></message>
     </context>
     <context>
+        <name>BlueprintWelcomePanel</name>
+        <message><source>Start a blueprint</source><translation>开始设计蓝图</translation></message>
+        <message><source>Try the offline example...</source><translation>体验离线示例…</translation></message>
+        <message><source>Explore four connected nodes and review sample code. No API key needed.</source><translation>查看四个节点如何连线，试着审阅示例代码。无需 API 密钥。</translation></message>
+        <message><source>Drop a project folder or blueprint.json here.</source><translation>也可以将工程文件夹或 blueprint.json 拖到这里。</translation></message>
+        <message><source>Release to choose a node library and open the project.</source><translation>松开后可选择节点库，确认打开工程。</translation></message>
+    </context>
+    <context>
         <name>BlueprintV2EditDialog</name>
         <message><source>Edit properties</source><translation>编辑属性</translation></message>
         <message><source>Enter text without JSON quotes. Apply previews your changes. Save the project to write them to disk.</source><translation>输入文本时无需加 JSON 引号。点击“应用预览”可查看修改，保存工程后才会写入磁盘。</translation></message>
@@ -389,9 +397,6 @@ Read-only snapshot
         <message><source>Choose a parent for a new workspace, build and export folder</source><translation>选择用于新建工作区、构建目录和导出目录的上级目录</translation></message>
         <message><source>Cannot create output folders. Choose a writable directory.</source><translation>无法创建输出目录。请选择可写目录。</translation></message>
         <message><source>Output folders ready. Open the generation plan to choose modules.</source><translation>输出目录已就绪。请打开生成计划，选择要生成的模块。</translation></message>
-        <message><source>Start a blueprint</source><translation>开始设计蓝图</translation></message>
-        <message><source>Try the offline example...</source><translation>体验离线示例…</translation></message>
-        <message><source>Explore four connected nodes and review sample code. No API key needed.</source><translation>查看四个节点如何连线，试着审阅示例代码。无需 API 密钥。</translation></message>
         <message><source>Choose where to create a new example folder</source><translation>选择新建示例文件夹的位置</translation></message>
         <message><source>The example needs Node.js and the Blueprint reader. See the setup guide.</source><translation>请按使用指南安装 Node.js 并构建蓝图读取器后再打开示例。</translation></message>
         <message><source>Could not prepare the offline review. %1</source><translation>无法准备离线审阅。%1</translation></message>
@@ -505,6 +510,9 @@ Read-only snapshot
         <message><source>Cannot read the trusted declaration bundle.</source><translation>无法读取可信声明文件。</translation></message>
         <message><source>Invalid trusted declaration bundle: descriptors and trustedLocks are required.</source><translation>可信声明文件无效：必须包含 descriptors 和 trustedLocks。</translation></message>
         <message><source>Open Project</source><translation>打开工程</translation></message>
+        <message><source>Project folder or blueprint.json</source><translation>工程文件夹或 blueprint.json 文件路径</translation></message>
+        <message><source>Choose a folder containing blueprint.json or select the file itself.</source><translation>请选择含有 blueprint.json 的文件夹，或填入该文件的路径。</translation></message>
+        <message><source>Choose an existing trusted declaration file or leave the field empty.</source><translation>请选择已有的可信声明文件，或将该项留空。</translation></message>
         <message><source>Project directory</source><translation>工程目录</translation></message>
         <message><source>Trusted declaration bundle (optional)</source><translation>可信声明文件（可选）</translation></message>
         <message><source>Default: no plugins. The optional bundle is independent trusted metadata; it does not install or execute plugins.</source><translation>默认不加载插件。可选文件提供独立的可信声明元数据，不会安装或执行插件。</translation></message>

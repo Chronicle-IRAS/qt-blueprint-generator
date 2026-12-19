@@ -21,9 +21,9 @@ AI 不会未经确认直接覆盖正式代码。公共契约、入口、构建�
 
 ## 界面预览
 
-启动时显示空画布，按 Ctrl+N 新建单 Unit 工程，按 Ctrl+O 打开现有工程。
+首次使用可从欢迎页进入**离线示例**，查看四个节点的连线、审阅随附代码，再构建运行。整个过程无需 API 密钥。
 
-![编辑器启动界面](doc/screenshots/p2e0-start.png)
+按 Ctrl+N 新建工程，按 Ctrl+O 打开现有工程。也可以将工程目录或 `blueprint.json` 拖到欢迎页，在打开窗口确认所用的节点库。参见[操作图解](doc/editor-walkthrough.md)和[使用指南](doc/project-usage-guide.md)。
 
 ## 当前支持范围
 

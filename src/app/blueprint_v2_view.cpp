@@ -1804,8 +1804,8 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     });
 
     // Right pane: Properties & Diagnostics.
-    auto *details = new QSplitter(Qt::Vertical, m_mainSplitter);
-    auto *propertiesContainer = new QWidget(details);
+    m_details = new QSplitter(Qt::Vertical, m_mainSplitter);
+    auto *propertiesContainer = new QWidget(m_details);
     auto *propertiesLayout = new QVBoxLayout(propertiesContainer);
     propertiesLayout->setContentsMargins(0, 0, 0, 0);
     propertiesLayout->setSpacing(EditorTheme::SpaceSmall);
@@ -1823,7 +1823,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_properties->setObjectName(QStringLiteral("v2Properties"));
     propertiesLayout->addWidget(m_properties, 1);
 
-    m_diagnostics = new QPlainTextEdit(details);
+    m_diagnostics = new QPlainTextEdit(m_details);
     m_diagnostics->setReadOnly(true);
     m_diagnostics->setObjectName(QStringLiteral("v2Diagnostics"));
 
@@ -1833,6 +1833,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_mainSplitter->setSizes({0, 660, 400});
 
     connect(m_scene, &QGraphicsScene::selectionChanged, this, &BlueprintV2View::showSelection);
+    showDocumentControls(false);
     rebuildNodeLibraryCategories();
     retranslateUi();
     updateBannerAndButtons();
@@ -1843,6 +1844,19 @@ BlueprintV2View::~BlueprintV2View()
 {
     disconnect(m_scene, nullptr, this, nullptr);
     clearSceneItems();
+}
+
+void BlueprintV2View::showDocumentControls(bool visible)
+{
+    m_details->setVisible(visible);
+    m_banner->setVisible(visible);
+    m_findButton->setVisible(visible);
+    m_fitButton->setVisible(visible);
+    m_gridSnapCheck->setVisible(visible);
+    m_saveLayoutButton->setVisible(visible);
+    m_undoButton->setVisible(visible);
+    m_redoButton->setVisible(visible);
+    m_editButton->setVisible(visible);
 }
 
 bool BlueprintV2View::isTopologyEditable() const
@@ -1862,6 +1876,8 @@ void BlueprintV2View::openDocument(const QJsonObject &reply, const BlueprintV2La
     m_missingConnection = {};
     m_reply = reply;
     m_hasDocument = true;
+    showDocumentControls(true);
+    if (isVisible()) layout()->activate();
     m_sessionPositions.clear();
     m_sessionPositionsById.clear();
     m_pendingNodePositions.clear();
@@ -1926,6 +1942,7 @@ void BlueprintV2View::clearDocument()
     m_missingConnection = {};
     m_reply = {};
     m_hasDocument = false;
+    showDocumentControls(false);
     m_sessionPositions.clear();
     m_sessionPositionsById.clear();
     m_pendingNodePositions.clear();
@@ -3067,6 +3084,7 @@ void BlueprintV2View::handleUserViewportChanged()
 
 void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoint &viewportPos)
 {
+    if (!m_hasDocument) return;
     const QPointF scenePos = m_view->mapToScene(viewportPos);
     QGraphicsItem *hit = m_scene->itemAt(scenePos, m_view->transform());
     V2NodeItem *hitNode = nodeItemFrom(hit);

@@ -28,6 +28,7 @@
 #include <QComboBox>
 #include <QLabel>
 #include <QSettings>
+#include <QScopeGuard>
 #include <QPointer>
 #include <QDirIterator>
 #include <QDockWidget>
@@ -646,6 +647,60 @@ private slots:
    w.findChild<QAction *>("openV2ProjectAction")->trigger();
    QCOMPARE(openText,QString("打开")); QCOMPARE(cancelText,QString("取消")); QVERIFY(!w.isV2Mode());
  }
+ void openDialogRetainsInputAndAcceptsBlueprintFile_data() {
+   QTest::addColumn<bool>("openFolder");
+   QTest::newRow("file") << false;
+   QTest::newRow("exact-folder-and-bundle-paths") << true;
+ }
+ void openDialogRetainsInputAndAcceptsBlueprintFile() {
+   QFETCH(bool, openFolder);
+   QTemporaryDir project;
+   QVERIFY(project.isValid());
+   const auto folder = project.filePath(QStringLiteral("project\u3000"));
+   const auto trust = project.filePath(QStringLiteral("trust.json\u3000"));
+   QVERIFY(QDir().mkdir(folder));
+   const auto file = QDir(folder).filePath("blueprint.json");
+   write(file, read(v2GenerationFixture("blueprint.json")));
+   write(trust, read(v2GenerationFixture("trust.json")));
+   const auto input = QDir::toNativeSeparators(openFolder ? folder : file);
+   const auto before = files(folder);
+   MainWindow w;
+   configure(w);
+   w.show();
+   QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+   QTimer::singleShot(0, &w, [&] {
+       auto *dialog = w.findChild<QDialog *>("openV2ProjectDialog");
+       QVERIFY(dialog);
+       const auto cleanup = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
+       auto *directory = dialog->findChild<QLineEdit *>("v2ProjectDirectoryEdit");
+       auto *library = dialog->findChild<QLineEdit *>("v2TrustedBundleEdit");
+       auto *open = dialog->findChild<QPushButton *>("confirmOpenProjectButton");
+       auto *issue = dialog->findChild<QLabel *>("openProjectIssue");
+       QVERIFY(directory && library && open && issue);
+       directory->setText("   ");
+       QVERIFY(!open->isEnabled());
+       const auto missing = project.filePath("missing");
+       directory->setText(missing);
+       library->setText(missing);
+       open->click();
+       QVERIFY(dialog->isVisible() && issue->isVisible() && loaded.isEmpty());
+       QCOMPARE(library->text(), missing);
+       directory->setText(input);
+       QVERIFY(!issue->isVisible());
+       open->click();
+       QVERIFY(dialog->isVisible() && issue->isVisible() && loaded.isEmpty());
+       QCOMPARE(directory->text(), input);
+       library->setText(trust);
+       open->click();
+       QCOMPARE(dialog->result(), int(QDialog::Accepted));
+   });
+   w.findChild<QAction *>("openV2ProjectAction")->trigger();
+   QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+   QVERIFY(loaded.first().first().toBool());
+   QCOMPARE(w.projectDirectory(), folder);
+   QTRY_VERIFY_WITH_TIMEOUT(w.isV2GenerationAvailable(), 30000);
+   QCOMPARE(files(folder), before);
+ }
  void knownNodesSelectionAndNoWrites() {
    QTemporaryDir temp; QVERIFY(temp.isValid()); auto trust=bundle(temp); const auto before=files(temp.path());const auto beforeInput=files(QStringLiteral(V2_FIXTURE_DIR));
    MainWindow w; configure(w); QSignalSpy done(&w,&MainWindow::v2LoadFinished); w.openV2Project(QStringLiteral(V2_FIXTURE_DIR),trust);
@@ -841,7 +896,32 @@ private slots:
    QTemporaryDir workspace,project;V2DeferredClient *client=nullptr;MainWindow w([&](const AiProviderSettings &,QObject *p){client=new V2DeferredClient(p);return client;});QVERIFY(prepareGeneration(w,project,workspace.path()));w.findChild<QAction *>("generateSelectedNodeAction")->trigger();QVERIFY(client);QPointer<V2DeferredClient> retained=client;const auto before=files(workspace.path());QSignalSpy done(&w,&MainWindow::v2LoadFinished);w.openV2Project(QStringLiteral(V2_FIXTURE_DIR));QTRY_COMPARE_WITH_TIMEOUT(done.size(),1,20000);QVERIFY(done[0][0].toBool());if(retained)retained->replyWithFixture();QCoreApplication::processEvents();QVERIFY(!w.findChild<CandidateReviewDialog *>());QCOMPARE(files(workspace.path()),before);QVERIFY(!w.findChild<QAction *>("generateSelectedNodeAction")->isEnabled());
  }
  void activeBuildPreventsTransition() {
-   QTemporaryDir temp;QVERIFY(QDir().mkpath(temp.filePath("generated-project")));write(temp.filePath("slow.cjs"),"setTimeout(()=>process.exit(0),600);");MainWindow w;configure(w);w.setBuildToolConfiguration(QStringLiteral(V2_NODE_EXECUTABLE),{temp.filePath("slow.cjs")});w.findChild<QLineEdit *>("workspacePathEdit")->setText(temp.path());w.findChild<QLineEdit *>("buildDirectoryEdit")->setText(temp.filePath("build"));w.findChild<QAction *>("toolbarBuildAction")->trigger();auto *build=w.findChild<BuildService *>();QVERIFY(build->isRunning());QSignalSpy done(&w,&MainWindow::v2LoadFinished);w.openV2Project(QStringLiteral(V2_FIXTURE_DIR));QCOMPARE(done.size(),1);QVERIFY(!done[0][0].toBool());QVERIFY(!w.isV2Mode());QTRY_VERIFY_WITH_TIMEOUT(!build->isRunning(),5000);
+   QTemporaryDir temp;
+   QVERIFY(QDir().mkpath(temp.filePath("generated-project")));
+   write(temp.filePath("slow.cjs"), "setTimeout(()=>process.exit(0),600);");
+   MainWindow w;
+   configure(w);
+   w.setBuildToolConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), {temp.filePath("slow.cjs")});
+   w.findChild<QLineEdit *>("workspacePathEdit")->setText(temp.path());
+   w.findChild<QLineEdit *>("buildDirectoryEdit")->setText(temp.filePath("build"));
+   w.findChild<QAction *>("toolbarBuildAction")->trigger();
+   auto *build = w.findChild<BuildService *>();
+   QVERIFY(build->isRunning());
+   const auto checkEntries = [&](bool enabled) {
+       for (const auto *action : {"openV2ProjectAction", "newV2ProjectAction"}) {
+           QCOMPARE(w.findChild<QAction *>(action)->isEnabled(), enabled);
+           QCOMPARE(w.findChild<QPushButton *>(QString::fromLatin1(action) + "Button")->isEnabled(), enabled);
+       }
+       QCOMPARE(w.findChild<QPushButton *>("tryExampleButton")->isEnabled(), enabled);
+   };
+   checkEntries(false);
+   QSignalSpy done(&w, &MainWindow::v2LoadFinished);
+   w.openV2Project(QStringLiteral(V2_FIXTURE_DIR));
+   QCOMPARE(done.size(), 1);
+   QVERIFY(!done[0][0].toBool());
+   QVERIFY(!w.isV2Mode());
+   QTRY_VERIFY_WITH_TIMEOUT(!build->isRunning(), 5000);
+   checkEntries(true);
  }
  void openIsBlockedWhileEditingCurrentProject() {
    QTemporaryDir project;

@@ -26,6 +26,7 @@ class QFileSystemWatcher;
 class BlueprintV2Reader;
 enum class BlueprintV2TransportOutcome;
 class BlueprintV2View;
+class BlueprintWelcomePanel;
 class RuntimeLauncher;
 class WorkspaceBrowserWidget;
 class CandidateReviewDialog;
@@ -102,7 +103,7 @@ protected:
 
 private:
     void chooseNewV2Project();
-    void chooseOpenV2Project();
+    void chooseOpenV2Project(const QString &suggestedDirectory = {});
     void updateModePermissions();
     bool isV2WriteInFlight() const;
     void cancelV2Load();
@@ -288,10 +289,7 @@ private:
     bool chooseSaveProjectDirectory();
     void resetProjectGenerationContext();
     QMenu *m_fileMenu = nullptr;
-    QWidget *m_welcome = nullptr;
-    QLabel *m_welcomeTitle = nullptr;
-    QLabel *m_welcomeHint = nullptr;
-    QPushButton *m_exampleButton = nullptr;
+    BlueprintWelcomePanel *m_welcome = nullptr;
     bool isOfflineContext(const QString &workspace) const;
     bool m_offlineProject = false;
     QString m_checkedWorkspace;

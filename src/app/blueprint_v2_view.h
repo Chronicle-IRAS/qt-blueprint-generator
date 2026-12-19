@@ -104,6 +104,7 @@ protected:
 private:
     bool isTopologyEditable() const;
     bool canEditProperties() const;
+    void showDocumentControls(bool visible);
     void rebuildScene(bool preservePositions, bool preserveSelection, bool preserveViewport,
                       const BlueprintV2Layout *savedLayout);
     void clearSceneItems();
@@ -145,6 +146,7 @@ private:
     bool m_hasDocument = false;
 
     QSplitter *m_mainSplitter = nullptr;
+    QSplitter *m_details = nullptr;
     QWidget *m_nodeLibraryPanel = nullptr;
     QLabel *m_libraryTitle = nullptr;
     QComboBox *m_libraryCategoryCombo = nullptr;

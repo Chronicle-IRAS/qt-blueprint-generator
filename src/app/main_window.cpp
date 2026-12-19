@@ -4,6 +4,7 @@
 #include "app/blueprint_v2_project_dialog.h"
 #include "app/blueprint_v2_reader.h"
 #include "app/blueprint_v2_view.h"
+#include "app/blueprint_welcome_panel.h"
 #include "app/blueprint_v2_edit_dialog.h"
 #include "app/editor_example.h"
 #include "app/generation_plan_dialog.h"
@@ -491,52 +492,23 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_saveV2LayoutAction = m_fileMenu->addAction(tr("Save Layout"));
     m_saveV2LayoutAction->setObjectName(QStringLiteral("saveV2LayoutAction"));
     connect(m_newV2Action, &QAction::triggered, this, &MainWindow::chooseNewV2Project);
-    connect(m_openV2Action, &QAction::triggered, this, &MainWindow::chooseOpenV2Project);
+    connect(m_openV2Action, &QAction::triggered, this, [this] { chooseOpenV2Project(); });
     // Keep the real canvas in place. An empty viewport offers the same actions as File.
     auto *viewport = m_v2View->graphicsView()->viewport();
     auto *welcomeLayout = new QVBoxLayout(viewport);
     welcomeLayout->setSizeConstraint(QLayout::SetNoConstraint);
-    m_welcome = new QWidget(viewport);
-    m_welcome->setObjectName(QStringLiteral("welcomePanel"));
-    auto *choices = new QVBoxLayout(m_welcome);
-    choices->setSpacing(EditorTheme::SpaceMedium);
-    m_welcomeTitle = new QLabel(m_welcome);
-    m_welcomeTitle->setAlignment(Qt::AlignCenter);
-    auto heading = m_welcomeTitle->font();
-    heading.setBold(true);
-    heading.setPointSizeF(heading.pointSizeF() + 5);
-    m_welcomeTitle->setFont(heading);
-    choices->addWidget(m_welcomeTitle);
-    m_exampleButton = new QPushButton(m_welcome);
-    m_exampleButton->setObjectName(QStringLiteral("tryExampleButton"));
-    m_exampleButton->setProperty("role", "primary");
-    choices->addWidget(m_exampleButton);
-    connect(m_exampleButton, &QPushButton::clicked, this, [this] {
+    m_welcome = new BlueprintWelcomePanel(m_newV2Action, m_openV2Action, viewport);
+    welcomeLayout->addWidget(m_welcome, 0, Qt::AlignCenter);
+    connect(m_welcome, &BlueprintWelcomePanel::projectDropped, this, [this](const QString &directory) {
+        // Leave the native drag loop before asking the user to choose a trusted library.
+        if (isVisible() && !m_v2Mode && m_openV2Action->isEnabled() && !QApplication::activeModalWidget())
+            chooseOpenV2Project(directory);
+    }, Qt::QueuedConnection);
+    connect(m_welcome, &BlueprintWelcomePanel::exampleRequested, this, [this] {
         const auto parentDir = QFileDialog::getExistingDirectory(
             this, tr("Choose where to create a new example folder"));
         if (!parentDir.isEmpty()) openOfflineExample(parentDir);
     });
-    auto *projectButtons = new QHBoxLayout;
-    for (auto *action : {m_newV2Action, m_openV2Action}) {
-        auto *button = new QPushButton(m_welcome);
-        button->setObjectName(action->objectName() + QStringLiteral("Button"));
-        const auto sync = [button, action] {
-            button->setText(action->text());
-            button->setEnabled(action->isEnabled());
-            button->setToolTip(action->shortcut().toString(QKeySequence::NativeText));
-        };
-        sync();
-        connect(action, &QAction::changed, button, sync);
-        connect(button, &QPushButton::clicked, action, &QAction::trigger);
-        projectButtons->addWidget(button);
-    }
-    choices->addLayout(projectButtons);
-    m_welcomeHint = new QLabel(m_welcome);
-    m_welcomeHint->setAlignment(Qt::AlignCenter);
-    m_welcomeHint->setWordWrap(true);
-    m_welcomeHint->setMaximumWidth(355);
-    choices->addWidget(m_welcomeHint);
-    welcomeLayout->addWidget(m_welcome, 0, Qt::AlignCenter);
     connect(m_saveV2LayoutAction, &QAction::triggered, this, [this] { saveV2Layout(); });
     m_fileMenu->addSeparator();
     m_saveProjectAction = addFileAction(tr("Save"), QStringLiteral("saveProjectAction"), QKeySequence::Save);
@@ -760,6 +732,11 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     addDockWidget(Qt::BottomDockWidgetArea, m_buildDock);
     m_buildDock->hide();
 
+    // The standalone workspace can still be built before opening a blueprint.
+    m_blueprintToolbar->hide();
+    connect(m_buildDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (!m_v2Mode) m_blueprintToolbar->setVisible(visible);
+    });
     m_buildDockAction = m_buildDock->toggleViewAction();
     m_buildDockAction->setObjectName(QStringLiteral("buildExportDockAction"));
     m_viewMenu->addAction(m_buildDockAction);
@@ -1697,6 +1674,7 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     ++m_v2SemanticEpoch;
     clearV2Resume();
     m_buildDock->hide();
+    if (!m_v2Mode) m_blueprintToolbar->show();
     layout()->activate();
     m_v2Mode=true;m_v2Directory=directory;m_v2CanonicalDirectory=resolveCanonicalPath(directory);m_v2Registry=registry;m_v2Baseline=reply;m_v2Accepted=reply;m_v2Edits={};m_v2Uncertain=false;
     const auto exampleWorkspace = EditorExample::pairedWorkspace(directory);
@@ -2079,11 +2057,13 @@ void MainWindow::openV2Project(const QString &directory, const QString &bundlePa
     statusBar()->showMessage(tr("Opening project…"));
     m_v2Reader->load(m_pendingV2Directory, registry);
 }
-void MainWindow::chooseOpenV2Project() {
+void MainWindow::chooseOpenV2Project(const QString &suggestedDirectory) {
     if (m_v2Mode) ++m_v2InteractionEpoch;
     QDialog dialog(this); dialog.setObjectName("openV2ProjectDialog"); dialog.setWindowTitle(tr("Open Project"));
     auto *layout = new QFormLayout(&dialog);
     auto *directory = new QLineEdit(&dialog); directory->setObjectName("v2ProjectDirectoryEdit");
+    directory->setPlaceholderText(tr("Project folder or blueprint.json"));
+    directory->setText(suggestedDirectory);
     auto *bundle = new QLineEdit(&dialog); bundle->setObjectName("v2TrustedBundleEdit");
     auto *browse = new QPushButton(tr("Browse..."), &dialog), *trustBrowse = new QPushButton(tr("Browse..."), &dialog);
     auto *projectRow = new QWidget(&dialog); auto *pr = new QHBoxLayout(projectRow); pr->setContentsMargins(0,0,0,0); pr->addWidget(directory); pr->addWidget(browse);
@@ -2094,16 +2074,53 @@ void MainWindow::chooseOpenV2Project() {
     layout->addRow(builtIn);
     connect(builtIn, &QCheckBox::toggled, bundleRow, &QWidget::setDisabled);
     auto *note = new QLabel(tr("Default: no plugins. The optional bundle is independent trusted metadata; it does not install or execute plugins."), &dialog); note->setWordWrap(true); layout->addRow(note);
-    connect(browse, &QPushButton::clicked, &dialog, [&] { auto path = QFileDialog::getExistingDirectory(&dialog, tr("Project directory")); if (!path.isEmpty()) directory->setText(path); });
+    connect(browse, &QPushButton::clicked, &dialog, [&] {
+        const auto path = QFileDialog::getExistingDirectory(&dialog, tr("Project directory"), directory->text());
+        if (!path.isEmpty()) directory->setText(path);
+    });
     connect(trustBrowse, &QPushButton::clicked, &dialog, [&] { auto path = QFileDialog::getOpenFileName(&dialog, tr("Trusted declaration bundle"), {}, "JSON (*.json)"); if (!path.isEmpty()) bundle->setText(path); });
+    auto *issue = new QLabel(&dialog);
+    issue->setObjectName("openProjectIssue");
+    issue->setTextFormat(Qt::PlainText);
+    issue->setWordWrap(true);
+    issue->hide();
+    layout->addRow(issue);
     auto *buttons = new QDialogButtonBox(&dialog); layout->addRow(buttons);
-    buttons->addButton(tr("Open"), QDialogButtonBox::AcceptRole);
+    auto *open = buttons->addButton(tr("Open"), QDialogButtonBox::AcceptRole);
+    open->setObjectName("confirmOpenProjectButton");
+    open->setProperty("role", "primary");
+    open->setEnabled(!directory->text().trimmed().isEmpty());
     buttons->addButton(tr("Cancel"), QDialogButtonBox::RejectRole);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept); connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(directory, &QLineEdit::textChanged, &dialog, [open, issue](const QString &text) {
+        open->setEnabled(!text.trimmed().isEmpty());
+        issue->hide();
+    });
+    connect(bundle, &QLineEdit::textChanged, issue, &QLabel::hide);
+    connect(builtIn, &QCheckBox::toggled, issue, &QLabel::hide);
+    QString selectedDirectory;
+    QString selectedBundle;
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        selectedDirectory = BlueprintWelcomePanel::projectDirectoryForPath(directory->text());
+        if (selectedDirectory.isEmpty()) {
+            issue->setText(tr("Choose a folder containing blueprint.json or select the file itself."));
+            issue->show();
+            directory->setFocus();
+            return;
+        }
+        selectedBundle = builtIn->isChecked() ? BlueprintV2ProjectDialog::builtInBundlePath()
+                                             : bundle->text();
+        if (!builtIn->isChecked() && !selectedBundle.isEmpty() && !QFileInfo(selectedBundle).isFile()) {
+            issue->setText(tr("Choose an existing trusted declaration file or leave the field empty."));
+            issue->show();
+            bundle->setFocus();
+            return;
+        }
+        dialog.accept();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     dialog.resize(650, 230);
-    if (dialog.exec() == QDialog::Accepted)
-        openV2Project(directory->text(), builtIn->isChecked()
-            ? BlueprintV2ProjectDialog::builtInBundlePath() : bundle->text());
+    if (dialog.exec() == QDialog::Accepted && !selectedDirectory.isEmpty())
+        openV2Project(selectedDirectory, selectedBundle);
 }
 void MainWindow::updateModePermissions() {
     const bool buildExportAvailable = m_v2Operation.isEmpty() && (!m_v2Mode || canUseV2BuildExport());
@@ -2115,12 +2132,13 @@ void MainWindow::updateModePermissions() {
     m_buildDock->widget()->setEnabled(buildExportAvailable);
     m_workspaceBrowser->setReadOnly(m_v2Mode); updateGenerationUi();
     const bool busy = !m_v2Operation.isEmpty() || m_v2Dialog;
+    const bool canOpenProject = !busy && !m_buildService->isRunning() && !m_runtime->isRunning();
     m_welcome->setVisible(!m_v2Mode);
-    m_exampleButton->setEnabled(!busy && !m_buildService->isRunning());
+    m_welcome->setExampleEnabled(canOpenProject);
     const bool editable = m_v2Mode && m_v2Baseline["writable"].toBool() && !m_v2Uncertain;
     const QString policy = m_v2Baseline["readOnlyReason"].toString();
-    m_newV2Action->setEnabled(!busy && !m_runtime->isRunning());
-    m_openV2Action->setEnabled(!busy && !m_runtime->isRunning());
+    m_newV2Action->setEnabled(canOpenProject);
+    m_openV2Action->setEnabled(canOpenProject);
     m_saveProjectAction->setEnabled(editable && !busy && isV2SemanticModified());
     m_saveProjectAsAction->setEnabled(editable && !busy && !m_buildService->isRunning() && !m_runtime->isRunning());
     m_v2View->setEditState(editable, busy, m_v2Uncertain
@@ -2337,14 +2355,12 @@ void MainWindow::updateThemeActions()
 
 void MainWindow::retranslateUi()
 {
+    m_welcome->retranslateUi();
     m_planAction->setText(tr("Generation plan..."));
     m_checkAction->setText(tr("Save and check"));
     m_prepareOutputAction->setText(tr("Prepare output folders..."));
     m_runAction->setText(tr("Run..."));
     m_stopAction->setText(tr("Stop"));
-    m_welcomeTitle->setText(tr("Start a blueprint"));
-    m_exampleButton->setText(tr("Try the offline example..."));
-    m_welcomeHint->setText(tr("Explore four connected nodes and review sample code. No API key needed."));
     m_reviewCompute->setText(tr("Review Compute"));
     m_reviewResult->setText(tr("Review Result"));
     m_browseBuild->setText(tr("Browse..."));
