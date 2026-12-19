@@ -12,6 +12,7 @@
 #include <QDropEvent>
 #include <QEvent>
 #include <QFocusEvent>
+#include <QFontMetricsF>
 #include <QGraphicsLineItem>
 #include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
@@ -937,6 +938,7 @@ public:
         , m_targetNode(targetNode)
         , m_targetPortIndex(targetPortIndex)
         , m_isChannel(isChannel)
+        , m_labelText(labelText)
     {
         setZValue(-1.0);
         // Never set data(0) on edges — data(0) is reserved exclusively for V2NodeItem sourceIndex.
@@ -950,10 +952,18 @@ public:
         }
         applyThemeColors();
 
-        m_labelItem = new QGraphicsTextItem(labelText, this);
-        m_labelItem->setDefaultTextColor(EditorTheme::colors().textMuted);
-        m_labelItem->setTextWidth(250.0);
-        m_labelItem->setAcceptedMouseButtons(Qt::NoButton);
+        const auto endpoint = [](const V2NodeItem *node, int port) {
+            return (node->nodeId() + '.' + node->ports().at(port).id).toHtmlEscaped();
+        };
+        setToolTip(QStringLiteral("<qt>%1<br>%2 → %3</qt>")
+                       .arg(labelText.toHtmlEscaped(), endpoint(sourceNode, sourcePortIndex),
+                            endpoint(targetNode, targetPortIndex)));
+
+        // Keep the complete ID on hover rather than wrapping a long ID across wires.
+        const QFontMetricsF metrics(m_labelFont);
+        const qreal width = std::ceil(metrics.horizontalAdvance(labelText)) + 12.0;
+        if (width <= 250.0)
+            m_labelSize = QSizeF(width, std::ceil(metrics.height()) + 6.0);
 
         updateEndpoints();
     }
@@ -969,9 +979,6 @@ public:
             edgePen.setStyle(Qt::DashLine);
         }
         setPen(edgePen);
-        if (m_labelItem) {
-            m_labelItem->setDefaultTextColor(isSelected() ? colors.selection : colors.textMuted);
-        }
         update();
     }
 
@@ -994,8 +1001,14 @@ public:
         m_hitPath = stroker.createStroke(linePath);
         m_arrowPolygon = arrowPolygonForLine(line());
 
-        if (m_labelItem) {
-            m_labelItem->setPos((p1 + p2) * 0.5);
+        m_labelRect = {};
+        if (!m_labelSize.isEmpty()) {
+            QRectF box(QPointF(), m_labelSize);
+            box.moveCenter(line().center());
+            const auto padded = box.adjusted(-4, -4, 4, 4);
+            if (!m_sourceNode->sceneBoundingRect().intersects(padded)
+                && !m_targetNode->sceneBoundingRect().intersects(padded))
+                m_labelRect = box;
         }
         update();
     }
@@ -1009,6 +1022,8 @@ public:
         if (!m_arrowPolygon.isEmpty()) {
             result = result.united(m_arrowPolygon.boundingRect().adjusted(-2.0, -2.0, 2.0, 2.0));
         }
+        if (!m_labelRect.isEmpty())
+            result = result.united(m_labelRect.adjusted(-1, -1, 1, 1));
         return result;
     }
 
@@ -1053,14 +1068,18 @@ public:
             painter->setBrush(strokeColor);
             painter->drawPolygon(m_arrowPolygon);
         }
-        painter->restore();
-
-        if (m_labelItem) {
-            const QColor labelColor = selected ? colors.selection : colors.textMuted;
-            if (m_labelItem->defaultTextColor() != labelColor) {
-                m_labelItem->setDefaultTextColor(labelColor);
-            }
+        // The label covers its own stroke but never expands the edge's hit area.
+        if (!m_labelRect.isEmpty()
+            && QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform()) >= 0.75
+            && labelAreaClear()) {
+            painter->setPen(selected ? colors.selection : colors.border);
+            painter->setBrush(colors.surface);
+            painter->drawRoundedRect(m_labelRect, 4, 4);
+            painter->setFont(m_labelFont);
+            painter->setPen(selected ? colors.selection : colors.textMuted);
+            painter->drawText(m_labelRect, Qt::AlignCenter | Qt::TextSingleLine, m_labelText);
         }
+        painter->restore();
     }
 
 protected:
@@ -1079,6 +1098,23 @@ protected:
     }
 
 private:
+    bool labelAreaClear() const
+    {
+        // Unrelated nodes can cross this line without moving either endpoint.
+        // Query just the label's neighbourhood, only for visible, legible labels.
+        if (!scene()) return true;
+        const auto nearby = scene()->items(m_labelRect, Qt::IntersectsItemBoundingRect);
+        for (const auto *item : nearby) {
+            if (item == this) continue;
+            if (dynamic_cast<const V2NodeItem *>(item)) return false;
+            if (const auto *edge = dynamic_cast<const V2EdgeItem *>(item)) {
+                if (edge->m_labelRect.intersects(m_labelRect) || edge->m_hitPath.intersects(m_labelRect))
+                    return false;
+            }
+        }
+        return true;
+    }
+
     QString m_edgeId;
     V2NodeItem *m_sourceNode = nullptr;
     int m_sourcePortIndex = 0;
@@ -1088,7 +1124,10 @@ private:
     bool m_hovered = false;
     QPainterPath m_hitPath;
     QPolygonF m_arrowPolygon;
-    QGraphicsTextItem *m_labelItem = nullptr;
+    QString m_labelText;
+    QFont m_labelFont = QApplication::font();
+    QSizeF m_labelSize;
+    QRectF m_labelRect;
 };
 
 QVariant V2NodeItem::itemChange(GraphicsItemChange change, const QVariant &value)

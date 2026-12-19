@@ -1171,6 +1171,67 @@ private slots:
         QVERIFY(hint->isHidden() && locate->isHidden() && repair->isHidden());
     }
 
+    void edgeLabelsRespectAvailableSpace()
+    {
+        BlueprintV2View view;
+        const auto sample = makeSampleReadResult().value("document").toObject();
+        const auto nodes = sample.value("nodes").toArray();
+        auto relation = sample.value("edges").toArray().first().toObject();
+        relation["id"] = QStringLiteral("flow");
+        BlueprintV2Layout layout;
+        layout.positions.insert("start", QPointF(0, 0));
+        layout.positions.insert("compute", QPointF(384, 0));
+        layout.positions.insert("result", QPointF(1400, 0));
+        layout.positions.insert("isolated", QPointF(0, 480));
+        view.openDocument(makeReadResult(nodes, {relation}), &layout);
+        auto *scene = view.graphicsView()->scene();
+        auto *edge = edgeItemForId(scene, "flow");
+        auto *target = nodeItemForIndex(scene, 1);
+        auto *other = nodeItemForIndex(scene, 3);
+        QVERIFY(edge && target && other);
+        QVERIFY(edge->toolTip().contains(" · flow"));
+        QVERIFY(edge->toolTip().contains("start.flow-out"));
+        QVERIFY(edge->toolTip().contains("compute.flow-in"));
+
+        // Sample the label background, not individual glyphs or font-dependent widths.
+        const auto hasLabel = [scene, &edge](qreal scale) {
+            QImage patch(24, 12, QImage::Format_ARGB32);
+            patch.fill(Qt::transparent);
+            QPainter painter(&patch);
+            QRectF source(0, 0, patch.width() / scale, patch.height() / scale);
+            source.moveCenter(edge->line().center());
+            scene->render(&painter, patch.rect(), source);
+            painter.end();
+            for (int y = 0; y < patch.height(); ++y)
+                for (int x = 0; x < patch.width(); ++x)
+                    if (patch.pixelColor(x, y) == EditorTheme::colors().surface) return true;
+            return false;
+        };
+        QVERIFY(!hasLabel(1.0));
+        QVERIFY(edge->shape().contains(edge->line().center()));
+        target->setPos(880, 0);
+        QVERIFY(hasLabel(1.0));
+        QVERIFY(!hasLabel(0.5));
+        QVERIFY(edge->shape().contains(edge->line().center()));
+        other->setPos(edge->line().center().x() + 32, 0);
+        QVERIFY(!hasLabel(1.0));
+        other->setPos(0, 480);
+        QVERIFY(hasLabel(1.0));
+        target->setPos(384, 0);
+        QVERIFY(!hasLabel(1.0));
+        QVERIFY(edge->toolTip().contains(" · flow"));
+
+        const QString longId = QStringLiteral("<b>edge</b>") + QString(300, 'x');
+        relation["id"] = longId;
+        layout.positions.insert("compute", QPointF(880, 0));
+        view.openDocument(makeReadResult(nodes, {relation}), &layout);
+        edge = edgeItemForId(scene, longId);
+        QVERIFY(edge);
+        QVERIFY(!hasLabel(1.0));
+        QVERIFY(edge->toolTip().contains(longId.toHtmlEscaped()));
+        QVERIFY(!edge->toolTip().contains("<b>"));
+    }
+
     void edgeSelectionAndDeletionAndChannelsNonDeletable()
     {
         BlueprintV2View view;
