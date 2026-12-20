@@ -19,6 +19,7 @@ struct AiProviderSettings
     AiCredentialSource credentialSource = AiCredentialSource::Environment;
 
     bool validate(QString *errorMessage = nullptr) const;
+    QString displayOrigin() const;
     bool credentialAvailable() const;
     // QSettings status is sticky after a backend error. Destroy and recreate the
     // QSettings object before retrying save() after such an error.

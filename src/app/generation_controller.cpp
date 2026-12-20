@@ -4,6 +4,7 @@
 #include "generation/project_scaffolder.h"
 #include "generation/prompt_compiler.h"
 #include "generation/review_feedback_formatter.h"
+#include "generation/review_lock.h"
 #include "generation/review_store.h"
 #include "generation/workspace_io.h"
 #include <QDir>
@@ -97,6 +98,20 @@ bool GenerationController::start(BlueprintDocument document, QString nodeId,
                        ProjectScaffolder::Mode::ModulesOnly);
 }
 
+bool GenerationController::contextStillValid(const QUuid &token, const ContextGuard &contextGuard)
+{
+    if (m_token != token || m_state != State::Generating) return false;
+    if (!contextGuard) return true;
+    QString error;
+    const QPointer<GenerationController> guard(this);
+    const bool ok = contextGuard(&error);
+    if (!guard || m_token != token || m_state != State::Generating) return false;
+    if (!ok)
+        finish(State::Failed, error.isEmpty() ? QT_TR_NOOP("The generation context changed.")
+                                              : QT_TR_NOOP("The generation context changed: %1"), error);
+    return ok;
+}
+
 bool GenerationController::startInMode(BlueprintDocument document, QString nodeId,
                                       QString workspace, AiProviderSettings provider, ProjectScaffolder::Mode mode,
                                       ContextGuard contextGuard)
@@ -175,6 +190,14 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
             "- UiPage factory must construct the actual QWidget from the supplied Inputs. Please copy values the page retains: the factory's Inputs reference is valid only during the call; do not retain this reference for asynchronous UI work.\n"
             "- Runtime owns factory results and passes nullptr parents. Do not introduce a second owner or delete the returned objects.\n"
             "- The protected controller binds direct predecessor outputs by exact port name/type, executes logic in flow order, then shows the terminal page. End means startup assembly completed.\n");
+    ReviewStore::InitialRevision initialRevision;
+    if (mode == ProjectScaffolder::Mode::LinearRuntime) {
+        QString error;
+        if (ReviewStore::initialStatus(workspace, nodeId, &error, &initialRevision) != ReviewStore::InitialStatus::Ready) {
+            finish(State::Failed, QT_TR_NOOP("Cannot start a new review: %1"), error);
+            return false;
+        }
+    }
     if (!m_factory) return fail(QT_TR_NOOP("AI client is unavailable."));
     auto *session = new QObject(this);
     IAiClient *client = m_factory(provider, session);
@@ -195,30 +218,37 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
     const QUuid token = m_token = QUuid::createUuid();
     const QString generationId = QStringLiteral("generation_") + token.toString(QUuid::Id128);
     const QString capturedWorkspace = m_workspace;
+    const auto reviewUnchanged = [mode, capturedWorkspace, nodeId, initialRevision](QString *error) {
+        if (mode != ProjectScaffolder::Mode::LinearRuntime) return true;
+        ReviewStore::InitialRevision current;
+        if (ReviewStore::initialStatus(capturedWorkspace, nodeId, error, &current) != ReviewStore::InitialStatus::Ready)
+            return false;
+        if (current == initialRevision) return true;
+        *error = tr("The review changed during generation.");
+        return false;
+    };
     connect(service, &GenerationService::generationSucceeded, this,
             [this, token, document, capturedWorkspace, provider, prompt = *prompt, generationId, mode, scaffold,
-             contextGuard = std::move(contextGuard)]
-            (const QUuid &, const GenerationResult &result) {
-        if (m_token != token || m_state != State::Generating) return;
-        if (contextGuard) {
-            QString guardError;
-            const QPointer<GenerationController> guard(this);
-            const bool ok = contextGuard(&guardError);
-            if (!guard || m_token != token || m_state != State::Generating) return;
-            if (!ok) {
-                if (guardError.isEmpty())
-                    finish(State::Failed, QT_TR_NOOP("The generation context changed."));
-                else
-                    finish(State::Failed, QT_TR_NOOP("The generation context changed: %1"), guardError);
-                return;
-            }
-        }
+             contextGuard, reviewUnchanged](const QUuid &, const GenerationResult &result) {
+        if (!contextStillValid(token, contextGuard)) return;
         if (!scaffold(document, capturedWorkspace, nullptr)) {
             finish(State::Failed, QT_TR_NOOP("The workspace scaffold changed during generation."));
             return;
         }
-        if (!GenerationService::persistCandidate(capturedWorkspace, generationId, result, provider.model, prompt)) {
-            finish(State::Failed, QT_TR_NOOP("The generated candidate could not be safely saved."));
+        // Another editor could have used the last review slot during the request.
+        // Serialize only the final check and write, never provider calls or UI signals.
+        QString reviewError;
+        const auto persist = [&] {
+            std::optional<WorkspaceIo::ReviewLock> lock;
+            if (mode == ProjectScaffolder::Mode::LinearRuntime) {
+                lock.emplace(capturedWorkspace, result.nodeId);
+                if (!lock->acquire(&reviewError) || !reviewUnchanged(&reviewError)) return false;
+            }
+            return GenerationService::persistCandidate(capturedWorkspace, generationId, result, provider.model, prompt);
+        };
+        if (!persist()) {
+            finish(State::Failed, reviewError.isEmpty() ? QT_TR_NOOP("The generated candidate could not be safely saved.")
+                                                         : QT_TR_NOOP("Cannot start a new review: %1"), reviewError);
             return;
         }
         const CandidateBatch batch{generationId, capturedWorkspace, result, mode};
@@ -255,6 +285,13 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
     const QPointer<GenerationController> guard(this);
     emit stateChanged(m_state);
     if (!guard || m_token != token || m_state != State::Generating) return true;
+    // A synchronous observer may have changed the active plan before dispatch.
+    if (!contextStillValid(token, contextGuard)) return false;
+    QString reviewError;
+    if (!reviewUnchanged(&reviewError)) {
+        finish(State::Failed, QT_TR_NOOP("Cannot start a new review: %1"), reviewError);
+        return false;
+    }
     service->generate(*prompt, nodeId, QDir(capturedWorkspace).filePath("candidates/" + generationId + '/' + nodeId));
     return true;
 }
@@ -286,6 +323,9 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
         return fail(QT_TR_NOOP("The review session changed. Reload the latest submitted review before regenerating."));
     if (latest->id != submitted.id || latest->revision != submitted.revision)
         return fail(QT_TR_NOOP("The review session changed. Reload the latest submitted review before regenerating."));
+    // Older editors could commit feedback even when no version slot remained.
+    if (ReviewStore::atVersionLimit(*latest))
+        return fail(QT_TR_NOOP("Review version limit reached. Keep this workspace and use a new workspace to generate again."));
     if (!ReviewStore::verifySubmission(absoluteWorkspace, submitted, &storeError))
         return fail(QT_TR_NOOP("The review session changed. Reload the latest submitted review before regenerating."));
     // The freshly loaded record is authoritative for the exact frozen submission.
@@ -352,8 +392,26 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
                    "Keep every existing candidate path listed in \"files\"; you may add new files under the allowed candidate roots, and every returned path is still validated.\n")
         + *fb + QStringLiteral("\n");
     if (!m_factory) return fail(QT_TR_NOOP("AI client is unavailable."));
+
+    // Only this submission is busy while waiting for the provider. Both IDs are
+    // validated and dot-free. Hash the pair to bound the length of the lock path.
+    const QString lockPath = QStringLiteral("reviews/regenerate.")
+        + WorkspaceIo::sha256((frozen.nodeId + '.' + frozen.versions.last().submissionId).toUtf8())
+        + QStringLiteral(".lock");
+    const char *lockError = QT_TR_NOOP("Cannot lock the review for regeneration. Check the workspace and try again.");
+    if (!WorkspaceIo::checkPath(absoluteWorkspace, lockPath, nullptr)) return fail(lockError);
+    auto claim = std::make_unique<QLockFile>(QDir(absoluteWorkspace).filePath(lockPath));
+    claim->setStaleLockTime(0);
+    if (!claim->tryLock(0))
+        return fail(claim->error() == QLockFile::LockFailedError
+            ? QT_TR_NOOP("Regeneration for this review is already in progress. Wait for it to finish, then resume the latest review.")
+            : lockError);
+
     auto *session = new QObject(this);
+    const QPointer<GenerationController> factoryGuard(this);
     IAiClient *client = m_factory(provider, session);
+    if (!factoryGuard) return false;
+    m_regenerationLock = std::move(claim);
     if (!client) { session->deleteLater(); return fail(QT_TR_NOOP("AI client is unavailable.")); }
     client->setParent(session);
     auto providerFailure = std::make_shared<std::pair<QUuid, AiErrorKind>>();
@@ -370,22 +428,9 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
     const QString capturedWorkspace = m_workspace;
     connect(service, &GenerationService::generationSucceeded, this,
             [this, token, document, capturedWorkspace, provider, prompt = *prompt, generationId, mode, scaffold,
-             contextGuard = std::move(contextGuard), frozen]
+             contextGuard, frozen]
             (const QUuid &, const GenerationResult &result) {
-        if (m_token != token || m_state != State::Generating) return;
-        if (contextGuard) {
-            QString guardError;
-            const QPointer<GenerationController> guard(this);
-            const bool ok = contextGuard(&guardError);
-            if (!guard || m_token != token || m_state != State::Generating) return;
-            if (!ok) {
-                if (guardError.isEmpty())
-                    finish(State::Failed, QT_TR_NOOP("The generation context changed."));
-                else
-                    finish(State::Failed, QT_TR_NOOP("The generation context changed: %1"), guardError);
-                return;
-            }
-        }
+        if (!contextStillValid(token, contextGuard)) return;
         if (!scaffold(document, capturedWorkspace, nullptr)) {
             finish(State::Failed, QT_TR_NOOP("The workspace scaffold changed during generation."));
             return;
@@ -400,8 +445,19 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
             finish(State::Failed, QT_TR_NOOP("A reviewed file changed on disk since the review was submitted."));
             return;
         }
-        if (!GenerationService::persistCandidate(capturedWorkspace, generationId, result, provider.model, prompt)) {
-            finish(State::Failed, QT_TR_NOOP("The generated candidate could not be safely saved."));
+        // Reject superseded replies before they can create even a cancelled batch.
+        // Release the lock before appendVersion reacquires it or UI signals run.
+        QString reviewError;
+        const auto persist = [&] {
+            WorkspaceIo::ReviewLock lock(capturedWorkspace, frozen.nodeId);
+            return lock.acquire(&reviewError)
+                && ReviewStore::canRegenerate(capturedWorkspace, frozen, &reviewError)
+                && GenerationService::persistCandidate(capturedWorkspace, generationId, result, provider.model, prompt);
+        };
+        if (!persist()) {
+            finish(State::Failed, reviewError.isEmpty()
+                ? QT_TR_NOOP("The generated candidate could not be safely saved.")
+                : QT_TR_NOOP("The review session changed. Reload the latest submitted review before regenerating."));
             return;
         }
         auto linked = frozen;
@@ -449,6 +505,11 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
     const QPointer<GenerationController> guard(this);
     emit stateChanged(m_state);
     if (!guard || m_token != token || m_state != State::Generating) return true;
+    if (!contextStillValid(token, contextGuard)) return false;
+    if (!ReviewStore::canRegenerate(capturedWorkspace, frozen))
+        return fail(QT_TR_NOOP("The review session changed. Reload the latest submitted review before regenerating."));
+    if (!baselineMatches(capturedWorkspace, frozen.versions.last().files))
+        return fail(QT_TR_NOOP("A reviewed file changed on disk since the review was submitted."));
     service->generate(*prompt, nodeId, QDir(capturedWorkspace).filePath("candidates/" + generationId + '/' + nodeId));
     return true;
 }
@@ -456,6 +517,7 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
 void GenerationController::finish(State state, const char *safeError, const QString &localDetail)
 {
     m_token = QUuid();
+    m_regenerationLock.reset();
     if (m_session) m_session->deleteLater();
     m_session.clear();
     m_state = state;

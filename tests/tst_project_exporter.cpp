@@ -1,4 +1,6 @@
+#include "generation/generation_service.h"
 #include "generation/project_scaffolder.h"
+#include "generation/workspace_io.h"
 #include "workspace/external_code_importer.h"
 #include "workspace/build_service.h"
 #include "workspace/project_exporter.h"
@@ -138,6 +140,7 @@ class ProjectExporterTest final : public QObject
 
 private slots:
     void rejectsNonEmptyTarget();
+    void refusesInFlightAcceptanceAndAllowsRetry();
     void preservesEveryMappedFileHash();
     void exportsVerifiedExternalSources();
     void rejectsMalformedInputsAndMappingCollisions();
@@ -908,6 +911,56 @@ void ProjectExporterTest::rejectsNonEmptyTarget()
     QVERIFY(!ProjectExporter::exportProject(workspace, target, &error));
     QCOMPARE(readFile(QDir(target).filePath(QStringLiteral("keep.txt"))), QByteArray("keep"));
     QCOMPARE(fileHashes(target).size(), 1);
+}
+
+void ProjectExporterTest::refusesInFlightAcceptanceAndAllowsRetry()
+{
+    QTemporaryDir root;
+    const QString workspace = root.filePath(QStringLiteral("workspace"));
+    const QString target = root.filePath(QStringLiteral("export"));
+    QVERIFY(QDir().mkpath(workspace));
+    QVERIFY(QDir().mkpath(target));
+    QString error;
+    QVERIFY2(ProjectScaffolder::create(blueprint(), workspace, &error), qPrintable(error));
+    const QString path = QStringLiteral("src/modules/page/implementation/page.cpp");
+    const QString source = QDir(workspace).filePath("generated-project/" + path);
+    GenerationResult result{"page", "initial", {{path, {}, "// old"}}};
+    QVERIFY2(GenerationService::persistCandidate(workspace, "first", result, "model", "prompt", &error), qPrintable(error));
+    const auto first = GenerationService::previewCandidate(workspace, "first", "page", path, &error);
+    QVERIFY2(first, qPrintable(error));
+    QVERIFY2(GenerationService::acceptCandidate(workspace, *first, false, {}, &error), qPrintable(error));
+    result.files.first().content = "// new";
+    QVERIFY2(GenerationService::persistCandidate(workspace, "second", result, "model", "prompt", &error), qPrintable(error));
+    const auto second = GenerationService::previewCandidate(workspace, "second", "page", path, &error);
+    QVERIFY2(second, qPrintable(error));
+
+    {
+        // Pause acceptance between the source and manifest commits.
+        const auto writer = WorkspaceIo::lockManifest(workspace, &error);
+        QVERIFY2(writer, qPrintable(error));
+        QVERIFY(writeFile(source, second->candidateContent));
+        const auto before = fileHashes(workspace);
+        const auto entries = QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot;
+        const auto siblings = QDir(root.path()).entryList(entries);
+        QVERIFY(!ProjectExporter::exportProject(workspace, target, &error));
+        QVERIFY2(error.contains("busy"), qPrintable(error));
+        QCOMPARE(fileHashes(workspace), before);
+        QVERIFY(QDir(target).exists() && QDir(target).entryList(entries).isEmpty());
+        QCOMPARE(QDir(root.path()).entryList(entries), siblings);
+        QVERIFY(writeFile(source, first->candidateContent));
+    }
+    QVERIFY2(GenerationService::acceptCandidate(workspace, *second, false, {}, &error), qPrintable(error));
+    QVERIFY2(ProjectExporter::exportProject(workspace, target, &error), qPrintable(error));
+    QCOMPARE(readFile(QDir(target).filePath(path)), second->candidateContent);
+    QCOMPARE(readFile(QDir(target).filePath("generation-manifest.json")),
+             readFile(QDir(workspace).filePath("generation-manifest.json")));
+
+    // A deliberate local edit is still exported even if its accepted hash differs.
+    const QString edited = root.filePath(QStringLiteral("edited"));
+    QVERIFY(QDir().mkpath(edited));
+    QVERIFY(writeFile(source, "// manual"));
+    QVERIFY2(ProjectExporter::exportProject(workspace, edited, &error), qPrintable(error));
+    QCOMPARE(readFile(QDir(edited).filePath(path)), QByteArray("// manual"));
 }
 
 void ProjectExporterTest::exportsVerifiedExternalSources()

@@ -35,11 +35,29 @@
         <message><source>Connection Status</source><translation>连接状态</translation></message>
     </context>
     <context>
+        <name>BlueprintWelcomePanel</name>
+        <message><source>Start a blueprint</source><translation>开始设计蓝图</translation></message>
+        <message><source>Try the offline example...</source><translation>体验离线示例…</translation></message>
+        <message><source>Explore four connected nodes and review sample code. No API key needed.</source><translation>查看四个节点如何连线，试着审阅示例代码。无需 API 密钥。</translation></message>
+        <message><source>Drop a project folder or blueprint.json here.</source><translation>也可以将工程文件夹或 blueprint.json 拖到这里。</translation></message>
+        <message><source>Release to choose a node library and open the project.</source><translation>松开后可选择节点库，确认打开工程。</translation></message>
+    </context>
+    <context>
         <name>BlueprintV2EditDialog</name>
         <message><source>Edit properties</source><translation>编辑属性</translation></message>
-        <message><source>Only declared fields are editable. Property values are JSON scalar literals, for example: "text", true, 12, null. Preview does not save.</source><translation>仅允许编辑已声明字段。属性值使用 JSON 标量字面量，例如："文字"、true、12、null。预览不会保存。</translation></message>
+        <message><source>Enter text without JSON quotes. Apply previews your changes. Save the project to write them to disk.</source><translation>输入文本时无需加 JSON 引号。点击“应用预览”可查看修改，保存工程后才会写入磁盘。</translation></message>
         <message><source>Project name</source><translation>工程名称</translation></message>
-        <message><source>Property %1 (JSON scalar)</source><translation>属性 %1（JSON 标量）</translation></message>
+        <message><source>Node name</source><translation>节点名称</translation></message>
+        <message><source>Description</source><translation>描述</translation></message>
+        <message><source>Property %1</source><translation>属性 %1</translation></message>
+        <message><source>Type of %1</source><translation>%1 的类型</translation></message>
+        <message><source>Text</source><translation>文本</translation></message>
+        <message><source>Number</source><translation>数字</translation></message>
+        <message><source>Boolean</source><translation>布尔值</translation></message>
+        <message><source>Null</source><translation>空值</translation></message>
+        <message><source>True</source><translation>真</translation></message>
+        <message><source>False</source><translation>假</translation></message>
+        <message><source>Enter a number for %1.</source><translation>请为“%1”输入有效数字。</translation></message>
         <message><source>Port %1 display name</source><translation>端口 %1 显示名称</translation></message>
         <message><source>Apply preview (not saved)</source><translation>应用预览（未保存）</translation></message>
         <message><source>Cancel</source><translation>取消</translation></message>
@@ -47,26 +65,34 @@
     </context>
     <context>
         <name>BlueprintV2ProjectDialog</name>
-        <message><source>Choose an existing empty project directory using an absolute path.</source><translation>请选择已有的空目录，并使用绝对路径。</translation></message>
-        <message><source>New Blueprint project</source><translation>新建蓝图 工程</translation></message>
+        <message><source>New Blueprint project</source><translation>新建蓝图工程</translation></message>
+        <message><source>Use Browse to select or create an empty folder, or enter its full path.</source><translation>点击“浏览”选择或新建空文件夹，也可直接输入完整路径。</translation></message>
         <message><source>Browse...</source><translation>浏览…</translation></message>
         <message><source>Project directory</source><translation>工程目录</translation></message>
+        <message><source>Choose an existing empty folder</source><translation>请选择已存在的空文件夹</translation></message>
         <message><source>Project ID</source><translation>工程 ID</translation></message>
+        <message><source>Suggested from the project name</source><translation>根据工程名称自动生成，可自行修改</translation></message>
         <message><source>Project name</source><translation>工程名称</translation></message>
         <message><source>Trusted declaration bundle</source><translation>可信声明文件</translation></message>
+        <message><source>Choose a trusted JSON file outside the project folder</source><translation>请选择工程目录外的可信 JSON 文件</translation></message>
         <message><source>Target</source><translation>目标</translation></message>
         <message><source>Available node types</source><translation>可用节点类型</translation></message>
-        <message><source>Select an independent trusted declaration bundle to list targets. No plugins are installed or executed.</source><translation>选择独立的可信声明文件以列出目标。不会安装或执行任何插件。</translation></message>
+        <message><source>Built-in Qt Widgets (bundled with the editor)</source><translation>内置 Qt Widgets（随编辑器提供）</translation></message>
+        <message><source>External JSON file</source><translation>外部 JSON 文件</translation></message>
+        <message><source>No plugins</source><translation>无插件</translation></message>
+        <message><source>Node library</source><translation>节点库</translation></message>
+        <message><source>No plugins are installed or executed. Choose the same library when reopening the project.</source><translation>不会安装或执行任何插件。重新打开工程时，请选择相同的节点库。</translation></message>
         <message><source>Catalog</source><translation>节点库</translation></message>
         <message><source>Create</source><translation>创建</translation></message>
         <message><source>Cancel</source><translation>取消</translation></message>
         <message><source>Cannot read the trusted declaration bundle.</source><translation>无法读取可信声明文件。</translation></message>
+        <message><source>Cannot read the external JSON file. Check the full path, including leading and trailing spaces.</source><translation>无法读取外部 JSON 文件。请核对完整路径，包括开头和末尾的空格。</translation></message>
         <message><source>Invalid trusted declaration bundle JSON.</source><translation>可信声明文件的 JSON 无效。</translation></message>
         <message><source>Invalid trusted declaration bundle: descriptors and trustedLocks are required.</source><translation>可信声明文件必须包含 descriptors 和 trustedLocks。</translation></message>
         <message><source>Catalog unavailable: %1</source><translation>节点库不可用：%1</translation></message>
         <message><source>Loading catalog…</source><translation>正在加载节点库…</translation></message>
         <message><source>Supported targets: %1</source><translation>支持的目标：%1</translation></message>
-        <message><source>No trusted targets are available. Select an independent trusted declaration bundle.</source><translation>没有可用的可信目标。请选择独立的可信声明文件。</translation></message>
+        <message><source>No trusted targets are available. Select the built-in Qt library or a trusted external JSON file.</source><translation>没有可用的可信目标。请选择内置 Qt 节点库或可信的外部 JSON 文件。</translation></message>
         <message><source>%1 target(s), %2 node type(s) available.</source><translation>有 %1 个目标和 %2 种节点可用。</translation></message>
     </context>
     <context>
@@ -83,7 +109,34 @@
     </context>
     <context>
         <name>BlueprintV2View</name>
+        <message><source>Find node</source><translation>查找节点</translation></message>
+        <message><source>Find a node on the canvas (%1)</source><translation>在画布中查找节点（%1）</translation></message>
+        <message><source>Fit all nodes in view (Home)</source><translation>让所有节点适应视图（Home）</translation></message>
+        <message><source>Node name, ID or type</source><translation>节点名称、ID 或类型</translation></message>
+        <message><source>Previous match (Shift+Enter)</source><translation>上一个匹配项（Shift+Enter）</translation></message>
+        <message><source>Next match (Enter)</source><translation>下一个匹配项（Enter）</translation></message>
+        <message><source>Close search (Esc)</source><translation>关闭查找栏（Esc）</translation></message>
+        <message><source>%1 / %2</source><translation>%1 / %2</translation></message>
+        <message><source>No matches</source><translation>无匹配项</translation></message>
         <message><source>Duplicate node ID — movable in session via source index, omitted when saving layout.</source><translation>重复节点 ID — 可在当前会话中按源索引独立移动，保存布局时省略。</translation></message>
+        <message><source>A node definition is unavailable.</source><translation>节点定义不可用。</translation></message>
+        <message><source>Port kinds differ.</source><translation>端口类别不同。</translation></message>
+        <message><source>Port types differ.</source><translation>端口类型不同。</translation></message>
+        <message><source>This input already has a connection.</source><translation>该输入端口已有连线。</translation></message>
+        <message><source>Both ports are on the same node.</source><translation>两个端口属于同一节点。</translation></message>
+        <message><source>Try connecting the Qt UI Page directly to End.</source><translation>建议将界面页直接连到结束节点。</translation></message>
+        <message><source>This may create a control flow cycle.</source><translation>这条连线可能形成控制流环路。</translation></message>
+        <message><source>This Qt control output already has a connection.</source><translation>该 Qt 控制输出端口已有连线。</translation></message>
+        <message><source>Qt data port names differ.</source><translation>Qt 数据端口名称不同。</translation></message>
+        <message><source>Check the previous node in the control flow.</source><translation>请检查控制流中的上一个节点。</translation></message>
+        <message><source>Release to check this connection.</source><translation>松开鼠标即可检查此连线。</translation></message>
+        <message><source>This is an output. Drag to an input on the left.</source><translation>这是输出端口。请拖到节点左侧的输入端口。</translation></message>
+        <message><source>Highlighted inputs are suggestions. Esc cancels.</source><translation>高亮表示推荐的输入端口。按 Esc 取消。</translation></message>
+        <message><source>No suggested inputs. Drop on an input to check. Esc cancels.</source><translation>暂无推荐端口。拖到输入端口并松开即可校验，按 Esc 取消。</translation></message>
+        <message><source>Locate input</source><translation>定位输入端口</translation></message>
+        <message><source>Connect ports</source><translation>连接端口</translation></message>
+        <message><source>Input %1.%2 is unconnected. Connect it to %3.%4.</source><translation>输入端口 %1.%2 尚未连接。请将其连接到 %3.%4。</translation></message>
+        <message><source>Input %1.%2 is unconnected. Check for a matching output on %3.</source><translation>输入端口 %1.%2 尚未连接。请检查 %3 上是否有匹配的输出端口。</translation></message>
         <message><source>Snap to grid</source><translation>吸附网格</translation></message>
         <message><source>Save layout</source><translation>保存布局</translation></message>
         <message><source>Undo</source><translation>撤销</translation></message>
@@ -99,10 +152,10 @@
         <message><source>No matching nodes</source><translation>没有匹配的节点</translation></message>
         <message><source>No project open</source><translation>未打开工程</translation></message>
         <message><source>Create a project (Ctrl+N) or open a project (Ctrl+O).</source><translation>新建工程（Ctrl+N）或打开工程（Ctrl+O）。</translation></message>
-        <message><source>Blueprint — Editing · Qt runtime generation, build and export available</source><translation>蓝图 — 编辑 · 支持 Qt 运行时生成、构建与导出</translation></message>
+        <message><source>Blueprint — Editing · Qt runtime compiled · Build and export available</source><translation>蓝图 — 编辑 · Qt 运行时蓝图已编译 · 可构建与导出</translation></message>
         <message><source>Blueprint — Editing · Generation, build and export unavailable</source><translation>蓝图 — 编辑 · 不支持生成、构建与导出</translation></message>
-        <message><source>Blueprint — Read-only · Qt runtime generation available</source><translation>蓝图 — 只读 · 支持 Qt 运行时生成</translation></message>
-        <message><source>Blueprint — Read-only · Saving unavailable · Qt runtime generation, build and export available</source><translation>蓝图 — 只读 · 不支持保存 · 支持 Qt 运行时生成、构建与导出</translation></message>
+        <message><source>Blueprint — Read-only · Qt runtime compiled</source><translation>蓝图 — 只读 · Qt 运行时蓝图已编译</translation></message>
+        <message><source>Blueprint — Read-only · Saving unavailable · Qt runtime compiled · Build and export available</source><translation>蓝图 — 只读 · 不支持保存 · Qt 运行时蓝图已编译 · 可构建与导出</translation></message>
         <message><source>Blueprint — Read-only</source><translation>蓝图 — 只读</translation></message>
         <message><source>Blueprint — Read-only · Generation, saving, build and export unavailable</source><translation>蓝图 — 只读 · 不支持生成、保存、构建与导出</translation></message>
         <message><source>Undo (Ctrl+Z)</source><translation>撤销 (Ctrl+Z)</translation></message>
@@ -154,6 +207,10 @@ Read-only snapshot
     </context>
     <context>
         <name>CandidateReviewDialog</name>
+        <message><source>Review version limit reached. You can still accept or reject pending files.</source><translation>此轮审阅已达到版本上限。仍可接受或拒绝待处理的文件。</translation></message>
+        <message><source>Review version limit reached. Keep this workspace and use a new workspace to generate again.</source><translation>此轮审阅已达到版本上限。请保留原工作区，在新工作区重新生成。</translation></message>
+        <message><source>Review changed. Close this window and resume the latest review.</source><translation>审阅记录已更新。请关闭此窗口，重新打开最新的审阅。</translation></message>
+        <message><source>Copy your unsaved changes from the Draft Editor before closing this window.</source><translation>草稿尚未保存。关闭窗口前，请先从“草稿编辑器”复制需要保留的内容。</translation></message>
         <message><source>The blueprint or workspace changed. Acceptance is disabled.</source><translation>蓝图或工作目录已变更，不能再接受这些候选文件。</translation></message>
         <message><source>Cannot read candidate file: %1</source><translation>无法读取候选文件：%1</translation></message>
         <message><source>Enter a review comment before saving.</source><translation>保存前请输入审阅批注。</translation></message>
@@ -168,7 +225,6 @@ Read-only snapshot
         <message><source>Regenerated version %1 is ready for review.</source><translation>重新生成的版本 %1 已就绪，可供审阅。</translation></message>
         <message><source>Regeneration failed: %1</source><translation>重新生成失败：%1</translation></message>
         <message><source>Regeneration was cancelled. Retry regeneration or review the previous version.</source><translation>重新生成已取消。您可以重试重新生成，或查看上一版本。</translation></message>
-        <message><source>Cannot apply candidate: %1</source><translation>无法应用候选文件：%1</translation></message>
         <message><source>Cannot reload review session: %1</source><translation>无法重新加载审阅会话：%1</translation></message>
         <message><source>Cannot preview candidate: %1</source><translation>无法预览候选文件：%1</translation></message>
         <message><source>Cannot refresh preview: %1</source><translation>无法刷新预览：%1</translation></message>
@@ -211,6 +267,10 @@ Read-only snapshot
         <message><source>Accept edited draft</source><translation>接受编辑后的草稿</translation></message>
         <message><source>Reject file</source><translation>拒绝此文件</translation></message>
         <message><source>Cancel remaining</source><translation>取消剩余候选</translation></message>
+        <message><source>Stop further generation</source><translation>停止后续生成</translation></message>
+        <message><source>Further generation stopped</source><translation>已停止后续生成</translation></message>
+        <message><source>Skip all later modules. Keep accepted files and continue this review.</source><translation>跳过后续模块，保留已接受的文件，仍可继续审阅当前模块。</translation></message>
+        <message><source>No later modules will be requested. You can finish this review.</source><translation>不会再请求后续模块。你仍可完成当前审阅。</translation></message>
         <message><source>Refresh preview</source><translation>刷新预览</translation></message>
         <message><source>Conflict: this file contains manual or newer changes. Accepting requires overwrite confirmation.</source><translation>冲突：此文件包含手工修改或较新的更改，接受前必须确认覆盖。</translation></message>
         <message><source>Version</source><translation>版本</translation></message>
@@ -226,6 +286,8 @@ Read-only snapshot
         <message><source>Edit comment</source><translation>编辑批注</translation></message>
         <message><source>Delete comment</source><translation>删除批注</translation></message>
         <message><source>Submit review</source><translation>提交审阅</translation></message>
+        <message><source>Model %1 on %2</source><translation>模型 %1　服务地址 %2</translation></message>
+        <message><source>Allow AI regeneration</source><translation>允许向此服务发送返工请求</translation></message>
         <message><source>Retry regeneration</source><translation>重试重新生成</translation></message>
         <message><source>Cancel regeneration</source><translation>取消重新生成</translation></message>
         <message><source> — Accepted</source><translation> — 已接受</translation></message>
@@ -240,13 +302,27 @@ Read-only snapshot
         <message><source>Reject all remaining candidates and close? Accepted files will be retained.</source><translation>拒绝所有剩余候选并关闭吗？已经接受的文件会保留。</translation></message>
     </context>
     <context>
+        <name>EditorExample</name>
+        <message><source>Choose a folder outside existing output folders.</source><translation>请选择已有输出目录之外的文件夹。</translation></message>
+        <message><source>Choose a folder outside existing projects and workspaces.</source><translation>请选择现有工程和工作区以外的文件夹。</translation></message>
+        <message><source>Could not create the offline example. Choose a writable folder.</source><translation>无法创建离线示例。请选择有写入权限的文件夹。</translation></message>
+        <message><source>The offline example or its workspace changed. Create a fresh example.</source><translation>离线示例或其工作区已更改。请重新创建示例。</translation></message>
+        <message><source>Offline example code is unavailable.</source><translation>离线示例代码不可用。</translation></message>
+        <message><source>Offline example for %1</source><translation>%1 的离线示例</translation></message>
+    </context>
+    <context>
         <name>GenerationController</name>
+        <message><source>Regeneration for this review is already in progress. Wait for it to finish, then resume the latest review.</source><translation>这份审阅意见正在返工。请等待完成，再恢复最新审阅。</translation></message>
+        <message><source>Cannot lock the review for regeneration. Check the workspace and try again.</source><translation>无法锁定本次返工，请检查工作区后重试。</translation></message>
+        <message><source>Review version limit reached. Keep this workspace and use a new workspace to generate again.</source><translation>此轮审阅已达到版本上限。请保留原工作区，在新工作区重新生成。</translation></message>
         <message><source>Select a UI page, logic module, or decision node.</source><translation>请选择一个界面页面、逻辑模块或条件分支节点。</translation></message>
         <message><source>AI provider settings are invalid.</source><translation>AI 服务设置无效。</translation></message>
         <message><source>Select an existing absolute workspace directory.</source><translation>请选择已存在的工作目录，并使用绝对路径。</translation></message>
         <message><source>Fix blueprint validation errors before generating.</source><translation>请先修正蓝图校验错误，再生成代码。</translation></message>
         <message><source>The generation context changed.</source><translation>生成上下文已改变。</translation></message>
         <message><source>The generation context changed: %1</source><translation>生成上下文已改变：%1</translation></message>
+        <message><source>Cannot start a new review: %1</source><translation>无法开始新的审阅。%1</translation></message>
+        <message><source>The review changed during generation.</source><translation>生成期间审阅记录已变化，请重新确认。</translation></message>
         <message><source>Could not initialize workspace scaffold: %1</source><translation>无法初始化工作区工程骨架：%1</translation></message>
         <message><source>Could not read the workspace contracts.</source><translation>无法读取工作目录中的接口契约。</translation></message>
         <message><source>The workspace blueprint contract is invalid.</source><translation>工作目录中的蓝图契约无效。</translation></message>
@@ -272,7 +348,78 @@ Read-only snapshot
         <message><source>The regeneration response omitted an existing candidate file.</source><translation>返工响应缺少已有的候选文件。</translation></message>
     </context>
     <context>
+        <name>GenerationPlanDialog</name>
+        <message><source>Cancel</source><translation>取消</translation></message>
+        <message><source>Generation plan</source><translation>生成计划</translation></message>
+        <message><source>Model %1 on %2</source><translation>模型 %1　服务地址 %2</translation></message>
+        <message><source>Workspace: %1</source><translation>工作区：%1</translation></message>
+        <message><source>New</source><translation>新模块</translation></message>
+        <message><source>Awaiting review</source><translation>待审阅</translation></message>
+        <message><source>Accepted</source><translation>已接受</translation></message>
+        <message><source>Rejected. Select this row and press Space to toggle retry.</source><translation>已拒绝。选中本行后按空格键勾选或取消重试。</translation></message>
+        <message><source>Review unavailable or outdated</source><translation>审阅记录不可用或已过期</translation></message>
+        <message><source>Review history full. Use a new workspace.</source><translation>审阅记录已满。请换用新工作区。</translation></message>
+        <message><source>Candidate missing its review. Keep this workspace and use a new one.</source><translation>候选缺少审阅记录。请保留原工作区，换用新工作区。</translation></message>
+        <message><source>Review changed. Reopen the generation plan to confirm.</source><translation>审阅状态已改变。请重新打开生成计划并确认。</translation></message>
+        <message><source>%1  ·  %2  ·  %3</source><translation>%1  ·  %2  ·  %3</translation></message>
+        <message><source>Each request sends module instructions and contracts to the provider and may incur charges. Accept all files and close each review to continue. Closing early or rejecting a file stops the queue.</source><translation>每次请求都会向服务提供方发送模块说明和契约，可能产生费用。接受当前模块的全部文件并关闭审阅窗口后，才会继续生成。提前关闭窗口或拒绝文件会停止队列。</translation></message>
+        <message><source>Resume review</source><translation>恢复审阅</translation></message>
+        <message><source>Start generation</source><translation>开始生成</translation></message>
+        <message><source>Selected modules: %1    Planned AI requests: %1</source><translation>已选 %1 个模块    预计发送 %1 次 AI 请求</translation></message>
+    </context>
+    <context>
         <name>MainWindow</name>
+        <message><source>Close the running application or click Stop first.</source><translation>请先关闭正在运行的应用，或点击“停止”。</translation></message>
+        <message><source>Create local project</source><translation>创建本地工程</translation></message>
+        <message><source>This blueprint needs no AI requests. Create the project files in %1?</source><translation>此蓝图无需请求 AI。要在 %1 中创建工程文件吗？</translation></message>
+        <message><source>Local project ready to build. No AI requests were sent.</source><translation>本地工程已就绪，可以构建。未发送 AI 请求。</translation></message>
+        <message><source>Save and check</source><translation>保存并检查</translation></message>
+        <message><source>Prepare output folders...</source><translation>准备输出目录…</translation></message>
+        <message><source>Run...</source><translation>运行…</translation></message>
+        <message><source>Stop</source><translation>停止</translation></message>
+        <message><source>Generation plan...</source><translation>生成计划…</translation></message>
+        <message><source>Application stopped.
+</source><translation>应用已停止。
+</translation></message>
+        <message><source>Application crashed.
+</source><translation>应用已崩溃。
+</translation></message>
+        <message><source>Application exited with code %1.
+</source><translation>应用已退出，退出码为 %1。
+</translation></message>
+        <message><source>Run unavailable: %1
+</source><translation>无法运行：%1
+</translation></message>
+        <message><source>Use the built-in Qt Widgets node library</source><translation>使用内置 Qt Widgets 节点库</translation></message>
+        <message><source>%1 Choose an empty workspace or use Prepare output folders.</source><translation>%1 请选择空工作区，或点击“准备输出目录…”。</translation></message>
+        <message><source>Generation stopped. Check the project, workspace and model before continuing.</source><translation>生成已停止。请检查工程、工作区和模型后再继续。</translation></message>
+        <message><source>Queue stopped. Open the generation plan to review outstanding files.</source><translation>队列已停止。请打开生成计划，继续审阅剩余文件。</translation></message>
+        <message><source>Selected modules accepted. Check any remaining modules before building.</source><translation>已接受所选模块的全部文件。构建前请确认其余模块也已完成。</translation></message>
+        <message><source>Check failed: %1</source><translation>检查失败：%1</translation></message>
+        <message><source>Check passed. The blueprint is ready for generation.</source><translation>检查通过。蓝图已具备生成条件。</translation></message>
+        <message><source>AI settings changed. Reopen the generation plan to confirm the provider.</source><translation>AI 设置已更改。请重新打开生成计划，确认服务提供方。</translation></message>
+        <message><source>Queue %1/%2 · %3</source><translation>队列 %1/%2 · %3</translation></message>
+        <message><source>Run generated application</source><translation>运行生成的应用</translation></message>
+        <message><source>Run this program with your account permissions? Only run code you trust.
+
+%1</source><translation>是否使用当前账户的权限运行此程序？请仅运行你信任的代码。
+
+%1</translation></message>
+        <message><source>Starting %1
+</source><translation>正在启动 %1
+</translation></message>
+        <message><source>Choose a parent for a new workspace, build and export folder</source><translation>选择用于新建工作区、构建目录和导出目录的上级目录</translation></message>
+        <message><source>Cannot create output folders. Choose a writable directory.</source><translation>无法创建输出目录。请选择可写目录。</translation></message>
+        <message><source>Output folders ready. Open the generation plan to choose modules.</source><translation>输出目录已就绪。请打开生成计划，选择要生成的模块。</translation></message>
+        <message><source>Choose where to create a new example folder</source><translation>选择新建示例文件夹的位置</translation></message>
+        <message><source>The example needs Node.js and the Blueprint reader. See the setup guide.</source><translation>请按使用指南安装 Node.js 并构建蓝图读取器后再打开示例。</translation></message>
+        <message><source>Could not prepare the offline review. %1</source><translation>无法准备离线审阅。%1</translation></message>
+        <message><source>Offline example ready. Review Compute and Result on the toolbar, accept each file, then build.</source><translation>离线示例已就绪。请从工具栏依次审阅计算模块和结果页，逐个接受文件后再构建。</translation></message>
+        <message><source>Offline example — AI generation disabled</source><translation>离线示例 · AI 生成已禁用</translation></message>
+        <message><source>Review Compute</source><translation>审阅计算模块</translation></message>
+        <message><source>Review Result</source><translation>审阅结果页</translation></message>
+        <message><source>CMake options</source><translation>CMake 选项</translation></message>
+        <message><source>Open build folder</source><translation>打开构建目录</translation></message>
         <message><source>Opening project…</source><translation>正在打开工程…</translation></message>
         <message><source>%1 must be an absolute directory path.</source><translation>%1 必须是绝对目录路径。</translation></message>
         <message><source>%1 must not contain links or reparse points: %2</source><translation>%1 不能包含符号链接或重解析点：%2</translation></message>
@@ -308,11 +455,20 @@ Read-only snapshot
         <message><source>AI Settings...</source><translation>AI 设置...</translation></message>
         <message><source>Generate runtime module</source><translation>生成运行时模块</translation></message>
         <message><source>Cancel generation</source><translation>取消生成</translation></message>
+        <message><source>Further generation stopped. Accepted files were kept.</source><translation>已停止后续生成，已接受的文件保留在工作区中。</translation></message>
         <message><source>Resume review</source><translation>恢复审阅</translation></message>
         <message><source>Language</source><translation>语言</translation></message>
         <message><source>English</source><translation>英语</translation></message>
         <message><source>Chinese</source><translation>中文</translation></message>
         <message><source>Build and export</source><translation>构建与导出</translation></message>
+        <message><source>Output settings</source><translation>输出设置</translation></message>
+        <message><source>Preparing the offline review…</source><translation>正在准备离线审阅…</translation></message>
+        <message><source>Choose a new empty export folder in Output settings before exporting again.</source><translation>再次导出前，请在“输出设置”中选择新的空目录。</translation></message>
+        <message><source>Offline example — 1/2 accepted. Next, choose %1.</source><translation>离线示例已接受 1/2 份候选。下一步请点击“%1”。</translation></message>
+        <message><source>Offline example — 2/2 accepted. Check Output settings, then build.</source><translation>离线示例已接受 2/2 份候选。请先核对“输出设置”，再点击“构建”。</translation></message>
+        <message><source>The offline review workspace is unavailable. Create a fresh example from the welcome screen.</source><translation>找不到可用的离线审阅工作区。请在欢迎页新建一份示例。</translation></message>
+        <message><source>Some example folders could not be verified. Choose the missing paths in Output settings before building or exporting.</source><translation>部分示例目录无法核实。构建或导出前，请在“输出设置”中补选缺少的路径。</translation></message>
+        <message><source>Show or hide workspace paths, CMake options and build output</source><translation>显示或隐藏工作区路径、CMake 选项和构建日志</translation></message>
         <message><source>Workspace root containing generated-project</source><translation>包含 generated-project 的工作区根目录</translation></message>
         <message><source>Browse...</source><translation>浏览...</translation></message>
         <message><source>Choose an existing workspace directory</source><translation>选择已有的工作区目录</translation></message>
@@ -376,6 +532,9 @@ Read-only snapshot
         <message><source>Cannot read the trusted declaration bundle.</source><translation>无法读取可信声明文件。</translation></message>
         <message><source>Invalid trusted declaration bundle: descriptors and trustedLocks are required.</source><translation>可信声明文件无效：必须包含 descriptors 和 trustedLocks。</translation></message>
         <message><source>Open Project</source><translation>打开工程</translation></message>
+        <message><source>Project folder or blueprint.json</source><translation>工程文件夹或 blueprint.json 文件路径</translation></message>
+        <message><source>Choose a folder containing blueprint.json or select the file itself.</source><translation>请选择含有 blueprint.json 的文件夹，或填入该文件的路径。</translation></message>
+        <message><source>Choose an existing trusted declaration file or leave the field empty.</source><translation>请选择已有的可信声明文件，或将该项留空。</translation></message>
         <message><source>Project directory</source><translation>工程目录</translation></message>
         <message><source>Trusted declaration bundle (optional)</source><translation>可信声明文件（可选）</translation></message>
         <message><source>Default: no plugins. The optional bundle is independent trusted metadata; it does not install or execute plugins.</source><translation>默认不加载插件。可选文件提供独立的可信声明元数据，不会安装或执行插件。</translation></message>
@@ -414,7 +573,9 @@ Read-only snapshot
         <message><source>Ready to generate</source><translation>可以开始生成</translation></message>
         <message><source>Blueprint ready — select a LogicModule or UiPage node</source><translation>蓝图 已就绪 — 请选择一个逻辑模块或界面页面节点</translation></message>
         <message><source>Generating</source><translation>正在生成</translation></message>
-        <message><source>Success — review candidates</source><translation>生成成功 — 请审核候选文件</translation></message>
+        <message><source>Candidates generated</source><translation>已生成候选文件</translation></message>
+        <message><source>Generated application running</source><translation>生成的应用正在运行</translation></message>
+        <message><source>Building project…</source><translation>正在构建工程…</translation></message>
         <message><source>Cancelled</source><translation>已取消</translation></message>
         <message><source>%1: %2</source><translation>%1：%2</translation></message>
         <message><source>Select workspace directory</source><translation>选择工作区目录</translation></message>
@@ -432,8 +593,13 @@ Read-only snapshot
 </source><translation>导出失败：%1
 </translation></message>
         <message><source>Export finished successfully.
-</source><translation>导出成功完成。
+</source><translation>导出成功。
 </translation></message>
+    </context>
+    <context>
+        <name>ProjectExporter</name>
+        <message><source>The workspace changed during export. Try again.</source><translation>导出期间工作区发生变化。请核对文件后重试。</translation></message>
+        <message><source>Export target must be empty. No files were changed. Choose another existing empty folder.</source><translation>所选文件夹不为空，原有文件未改动。请另选一个已存在的空文件夹。</translation></message>
     </context>
     <context>
         <name>QObject</name>
@@ -453,12 +619,30 @@ Read-only snapshot
         </message>
     </context>
     <context>
+        <name>RuntimeLauncher</name>
+        <message><source>The generated application is already running.</source><translation>生成的应用已在运行。</translation></message>
+        <message><source>Build the generated application successfully before running it.</source><translation>请先成功构建生成的应用，再运行。</translation></message>
+        <message><source>Run requires a single-configuration build in a separate directory with the default output path.</source><translation>请在独立目录中使用单配置构建和默认输出路径，然后再运行。</translation></message>
+        <message><source>Could not verify generated_app in the build directory. Rebuild before running.</source><translation>无法验证构建目录中的 generated_app。请重新构建后再运行。</translation></message>
+        <message><source>The built application changed. Rebuild before running.</source><translation>构建出的应用已更改。请重新构建后再运行。</translation></message>
+        <message><source>Could not start the generated application: %1</source><translation>无法启动生成的应用：%1</translation></message>
+    </context>
+    <context>
         <name>ValidationDiagnosticsDialog</name>
         <message><source>node: %1</source><translation>节点：%1</translation></message>
         <message><source>edge: %1</source><translation>连线：%1</translation></message>
         <message><source>Blueprint validation failed</source><translation>蓝图校验失败</translation></message>
         <message><source>Fix these blueprint problems before generating:</source><translation>生成代码前请先修正以下蓝图问题：</translation></message>
         <message><source>Close</source><translation>关闭</translation></message>
+    </context>
+    <context>
+        <name>WorkspaceFilePolicy</name>
+        <message><source>Check the path. File and folder names cannot end in a space or a period on Windows.</source><translation>请核对路径。Windows 下文件和文件夹名称不能以半角空格或句点结尾。</translation></message>
+    </context>
+    <context>
+        <name>WorkspaceIo</name>
+        <message><source>The workspace is busy. Try again.</source><translation>其他操作正在写入工作区，请稍后重试。</translation></message>
+        <message><source>Cannot lock the workspace manifest. Check write permissions.</source><translation>无法锁定工作区清单，请检查写入权限。</translation></message>
     </context>
     <context>
         <name>WorkspaceBrowserWidget</name>

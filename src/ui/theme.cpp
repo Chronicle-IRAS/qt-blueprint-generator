@@ -87,6 +87,9 @@ void apply(QApplication &application)
     QString style = QStringLiteral(R"(
 QToolBar { background: %1; border: 0; border-bottom: 1px solid %2; spacing: 4px; padding: 4px; }
 QDockWidget::title { background: %3; color: %4; padding: 4px 8px; font-weight: bold; }
+QFrame#welcomePanel { background: %1; border: 1px solid %2; border-radius: 12px; }
+#welcomePanel QPushButton { min-height: 24px; border-radius: 6px; }
+#welcomePanel QLabel#welcomeDropHint, #welcomePanel QLabel[role="shortcut"] { color: %12; }
 QPushButton, QToolButton { background: %1; color: %4; border: 1px solid %2; border-radius: 4px; padding: 4px 8px; }
 QPushButton:hover, QToolButton:hover { background: %3; border-color: %5; }
 QPushButton:pressed, QToolButton:pressed, QToolButton:checked { background: %6; }
@@ -114,7 +117,7 @@ QStatusBar { background: %3; color: %4; }
 )");
     const QList<QColor> tokens{c.surface,c.border,c.surfaceAlt,c.text,c.accent,c.nodeHeader,
                               c.onAccent,c.accentHover,c.accentPressed,c.disabledText,
-                              c.disabledSurface};
+                              c.disabledSurface,c.textMuted};
     for (int i = tokens.size(); i > 0; --i)
         style.replace(QStringLiteral("%") + QString::number(i), tokens[i - 1].name());
     application.setStyleSheet(style);

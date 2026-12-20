@@ -12,10 +12,13 @@
 #include <QPainter>
 #include <QPaintEvent>
 #include <QResizeEvent>
+#include <QScrollBar>
 #include <QSignalBlocker>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTextBlock>
+#include <QTextOption>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <limits>
@@ -27,6 +30,41 @@ constexpr int kColRightLine = 2;
 constexpr int kColRightCode = 3;
 constexpr int kColumnCount = 4;
 } // namespace
+
+// Pan only the source text. The comparison divider and both line/comment
+// gutters stay in view, even when one side has a very long line.
+class ReviewDiffWidget::CodeDelegate final : public QStyledItemDelegate
+{
+public:
+    explicit CodeDelegate(QScrollBar *scrollBar, QObject *parent)
+        : QStyledItemDelegate(parent), m_scrollBar(scrollBar) {}
+
+    void setContentWidth(int width) { m_contentWidth = width; }
+    int maximumOffset(int width) const
+    {
+        return std::max(0, m_contentWidth - std::max(0, width - EditorTheme::SpaceLarge));
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        const int offset = std::min(m_scrollBar->value(), maximumOffset(option.rect.width()));
+        if (!offset) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        auto shifted = option;
+        shifted.rect.adjust(-offset, 0, 0, 0);
+        painter->save();
+        painter->setClipRect(option.rect, Qt::IntersectClip);
+        QStyledItemDelegate::paint(painter, shifted, index);
+        painter->restore();
+    }
+
+private:
+    QScrollBar *m_scrollBar;
+    int m_contentWidth = 0;
+};
 
 // ============================================================================
 // ReviewCodeEdit
@@ -206,6 +244,21 @@ ReviewDiffWidget::ReviewDiffWidget(QWidget *parent)
 
     layout->addWidget(m_table, 1);
 
+    m_codeScrollBar = new QScrollBar(Qt::Horizontal, this);
+    m_codeScrollBar->setObjectName(QStringLiteral("reviewDiffCodeScrollBar"));
+    m_codeScrollBar->setFocusPolicy(Qt::TabFocus);
+    m_codeScrollBar->hide();
+    layout->addWidget(m_codeScrollBar);
+    m_leftCode = new CodeDelegate(m_codeScrollBar, m_table);
+    m_rightCode = new CodeDelegate(m_codeScrollBar, m_table);
+    m_table->setItemDelegateForColumn(kColLeftCode, m_leftCode);
+    m_table->setItemDelegateForColumn(kColRightCode, m_rightCode);
+    connect(m_codeScrollBar, &QScrollBar::valueChanged, m_table->viewport(),
+            qOverload<>(&QWidget::update));
+    // Read both stretched widths after the header has finished laying out the sections.
+    connect(hHeader, &QHeaderView::sectionResized, this, &ReviewDiffWidget::updateCodeScrollRange,
+            Qt::QueuedConnection);
+
     connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged,
             this, [this](const QItemSelection &, const QItemSelection &) {
                 handleSelectionChanged();
@@ -244,6 +297,10 @@ void ReviewDiffWidget::setDiff(const QString &leftText, const QString &rightText
         const QSignalBlocker selectionBlocker(m_table->selectionModel());
         m_table->setUpdatesEnabled(false);
         m_table->clearSelection();
+        m_codeScrollBar->setValue(0);
+        const bool candidateOnly = leftText.isEmpty() && m_candidateLineCount > 0;
+        m_table->setColumnHidden(kColLeftLine, candidateOnly);
+        m_table->setColumnHidden(kColLeftCode, candidateOnly);
         m_table->setRowCount(static_cast<int>(m_diff.rows.size()));
 
         for (int r = 0; r < m_diff.rows.size(); ++r) {
@@ -287,6 +344,7 @@ void ReviewDiffWidget::setDiff(const QString &leftText, const QString &rightText
     m_noticeLabel->setVisible(m_diff.boundedFallback);
     applyRowStyles();
     updateGutterWidths();
+    measureCodeWidths();
 
     const std::pair<int, int> emptySelection{0, 0};
     if (m_lastEmittedSelection != emptySelection) {
@@ -339,6 +397,7 @@ void ReviewDiffWidget::setHighlightedCandidateRange(int firstLine, int lastLine)
     lastLine = std::clamp(lastLine, 1, m_candidateLineCount);
 
     m_highlightedRange = {firstLine, lastLine};
+    m_codeScrollBar->setValue(0);
     applyRowStyles();
     selectCandidateLines(firstLine, lastLine);
 }
@@ -415,7 +474,10 @@ void ReviewDiffWidget::refreshTheme()
 
     const auto &c = EditorTheme::colors();
     const QFont codeFont = EditorTheme::codeFont();
-    m_table->setFont(codeFont);
+    if (m_table->font() != codeFont) {
+        m_table->setFont(codeFont);
+        measureCodeWidths();
+    }
 
     const int rowHeight = QFontMetrics(codeFont).height() + EditorTheme::SpaceSmall;
     m_table->verticalHeader()->setMinimumSectionSize(rowHeight);
@@ -596,6 +658,39 @@ void ReviewDiffWidget::updateGutterWidths()
 
     m_table->setColumnWidth(kColLeftLine, leftWidth);
     m_table->setColumnWidth(kColRightLine, rightWidth);
+}
+
+void ReviewDiffWidget::measureCodeWidths()
+{
+    // Measure once per diff/font. Selection, comments, scroll and resize only
+    // need the cached width, regardless of the number of rows in the file.
+    const QFontMetrics metrics = m_table->fontMetrics();
+    const QTextOption option;
+    int left = 0;
+    int right = 0;
+    for (const auto &row : m_diff.rows) {
+        const int leftWidth = row.leftLine ? metrics.horizontalAdvance(row.leftText, option) : 0;
+        left = std::max(left, leftWidth);
+        if (row.rightLine) {
+            const int rightWidth = row.rightText == row.leftText
+                ? leftWidth : metrics.horizontalAdvance(row.rightText, option);
+            right = std::max(right, rightWidth);
+        }
+    }
+    m_leftCode->setContentWidth(left);
+    m_rightCode->setContentWidth(right);
+    m_codeScrollBar->setSingleStep(metrics.horizontalAdvance(QLatin1Char('M')));
+    updateCodeScrollRange();
+}
+
+void ReviewDiffWidget::updateCodeScrollRange()
+{
+    const int width = m_table->columnWidth(kColRightCode);
+    const int leftLimit = m_table->isColumnHidden(kColLeftCode)
+        ? 0 : m_leftCode->maximumOffset(m_table->columnWidth(kColLeftCode));
+    m_codeScrollBar->setPageStep(std::max(0, width - EditorTheme::SpaceLarge));
+    m_codeScrollBar->setRange(0, std::max(leftLimit, m_rightCode->maximumOffset(width)));
+    m_codeScrollBar->setVisible(m_codeScrollBar->maximum() > 0);
 }
 
 void ReviewDiffWidget::handleSelectionChanged()

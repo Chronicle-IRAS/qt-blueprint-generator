@@ -694,6 +694,14 @@ set_tests_properties(validation_diagnostics_dialog PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
 )
 
+qt_add_executable(tst_runtime_launcher tst_runtime_launcher.cpp)
+target_link_libraries(tst_runtime_launcher PRIVATE BlueprintEditorCore Qt6::Test)
+add_test(NAME runtime_launcher COMMAND tst_runtime_launcher
+    -o "${CMAKE_CURRENT_BINARY_DIR}/runtime_launcher-qt.txt,txt")
+set_tests_properties(runtime_launcher PROPERTIES TIMEOUT 60
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 add_test(NAME reader_dependencies
     COMMAND "${CMAKE_COMMAND}" "-Dnode=${BLUEPRINT_NODE_EXECUTABLE}"
         "-Dcheck=${reader_check}" -P "${CMAKE_CURRENT_SOURCE_DIR}/reader_dependencies.cmake")

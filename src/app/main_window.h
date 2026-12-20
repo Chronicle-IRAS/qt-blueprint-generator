@@ -10,8 +10,10 @@
 #include "app/blueprint_v2_history.h"
 #include "app/blueprint_v2_layout.h"
 #include "app/generation_controller.h"
+#include "app/generation_plan_dialog.h"
 #include "generation/review_store.h"
 #include "ui/theme.h"
+#include "workspace/build_service.h"
 #include <QPointer>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -25,7 +27,8 @@ class QFileSystemWatcher;
 class BlueprintV2Reader;
 enum class BlueprintV2TransportOutcome;
 class BlueprintV2View;
-class BuildService;
+class BlueprintWelcomePanel;
+class RuntimeLauncher;
 class WorkspaceBrowserWidget;
 class CandidateReviewDialog;
 class QLabel;
@@ -55,6 +58,8 @@ public:
                          const QString &targetId,
                          const QJsonObject &registry);
     void openV2Project(const QString &directory, const QString &trustedBundlePath = {});
+    void openOfflineExample(const QString &parentDirectory);
+    bool createOutputFolders(const QString &parentDirectory);
     bool isV2Mode() const { return m_v2Mode; }
     bool saveV2Layout();
     bool isV2SemanticModified() const { return m_v2Mode && !m_v2Edits.isEmpty(); }
@@ -99,13 +104,14 @@ protected:
 
 private:
     void chooseNewV2Project();
-    void chooseOpenV2Project();
+    void chooseOpenV2Project(const QString &suggestedDirectory = {});
     void updateModePermissions();
     bool isV2WriteInFlight() const;
     void cancelV2Load();
     void cancelV2Compile();
     void cancelV2Catalog();
-    void startV2Compile();
+    void startV2Compile(bool reportSuccess = false);
+    void showCheckStatus(const QString &message);
     void startV2Catalog();
     void finishV2Compile(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
     void finishV2Catalog(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
@@ -125,7 +131,7 @@ private:
     void updateV2BlueprintWatcher();
     void clearV2BlueprintWatcher();
     void onV2BlueprintDiskChanged();
-    enum class V2LayoutNotice { None, OpenFailed, Saved, SaveFailed };
+    enum class V2LayoutNotice { None, OpenFailed, SaveFailed };
     enum class V2CompileState { None, UnsavedDraft, Uncertain, Compiling, Compiled, Failed };
     enum class V2PreviewSource { None, EditDialog, Topology };
     struct PendingV2Preview {
@@ -142,6 +148,7 @@ private:
         QJsonObject registry;
     };
     struct PendingV2Compile {
+        bool reportSuccess = false;
         quint64 compileSerial = 0;
         quint64 projectEpoch = 0;
         quint64 documentEpoch = 0;
@@ -182,6 +189,8 @@ private:
         QString unitIrSha256;
         QString workspace;
         QString nodeId;
+        AiProviderSettings provider;
+        bool resumedWithoutPlan = false;
     };
     bool verifyV2SessionContext(const V2GenerationSession &session, QString *error, bool invalidateOnFailure);
     QJsonObject m_v2Registry, m_pendingV2Registry, m_v2Baseline, m_v2Accepted;
@@ -225,9 +234,11 @@ private:
     std::function<bool()> m_createOriginUnchanged;
     QString m_v2BaselineSourceText, m_v2BaselineSha256;
     quint64 m_v2LoadSerial = 0;
+    bool m_creatingExample = false;
     V2CompileState m_v2CompileState = V2CompileState::None;
     QString m_v2CompileError;
     QString m_v2CompileErrorCode;
+    QJsonObject m_v2CompileDiagnostic;
     QString m_v2LastGenerationError;
     std::optional<PendingV2Catalog> m_v2PendingCatalog;
     std::optional<PendingV2Compile> m_v2PendingCompile;
@@ -244,11 +255,31 @@ private:
     void finishAbortedWorkspaceOperationClick();
     bool prepareWorkspaceOperation();
     void startBuild();
+    void invalidateBuild();
+    void runApplication();
+    void prepareOutputFolders();
+    void showGenerationPlan();
+    void advanceGenerationPlan();
+    void finishPlannedReview(const QString &nodeId, const QString &sessionId);
+    struct GenerationPlan {
+        QVector<GenerationPlanDialog::Request> remaining;
+        QString workspace;
+        QString sourceIdentity;
+        AiProviderSettings provider;
+        quint64 projectEpoch, documentEpoch, semanticEpoch;
+        int total = 0;
+    };
+    std::optional<GenerationPlan> m_plan;
+    QAction *m_planAction = nullptr;
+    QAction *m_checkAction = nullptr;
+    QAction *m_prepareOutputAction = nullptr;
     void exportProject();
     void resetWindowLayout();
     void appendBuildLog(const QString &text);
     void startGeneration();
-    void resumeReview();
+    void generateNode(const QString &nodeId);
+    void resumeReview(const QString &requestedNode = {}, bool example = false,
+                      std::optional<AiProviderSettings> plannedProvider = {});
     void openReviewDialog(const BlueprintDocument &snapshot,
                           const QString &workspace,
                           ProjectScaffolder::Mode mode,
@@ -260,7 +291,19 @@ private:
     void updateProjectTitle();
     bool chooseSaveProjectDirectory();
     void resetProjectGenerationContext();
+    QString restoreExampleWorkspace(bool leavingExample);
+    void clearExampleReviewProgress();
+    void showExampleReviewProgress();
     QMenu *m_fileMenu = nullptr;
+    BlueprintWelcomePanel *m_welcome = nullptr;
+    bool isOfflineContext(const QString &workspace) const;
+    bool m_offlineProject = false;
+    QString m_checkedWorkspace;
+    bool m_offlineWorkspace = false;
+    QString m_exampleWorkspace;
+    QString m_exampleProgress;
+    QAction *m_reviewCompute = nullptr;
+    QAction *m_reviewResult = nullptr;
     QAction *m_saveProjectAction = nullptr;
     QAction *m_saveProjectAsAction = nullptr;
     BlueprintDocument m_generationSnapshot;
@@ -295,6 +338,10 @@ private:
     QAction *m_darkThemeAction = nullptr;
     EditorTheme::Theme m_theme = EditorTheme::Theme::Light;
     BuildService *m_buildService = nullptr;
+    RuntimeLauncher *m_runtime = nullptr;
+    std::optional<BuildRequest> m_pendingBuild;
+    QAction *m_runAction = nullptr;
+    QAction *m_stopAction = nullptr;
     QDockWidget *m_buildDock = nullptr;
     QDockWidget *m_workspaceDock = nullptr;
     WorkspaceBrowserWidget *m_workspaceBrowser = nullptr;
@@ -307,6 +354,11 @@ private:
     bool m_deferredWorkspaceEdit = false;
     QLineEdit *m_buildDirectoryEdit = nullptr;
     QLineEdit *m_exportTargetEdit = nullptr;
+    QPushButton *m_browseBuild = nullptr;
+    QPushButton *m_browseExport = nullptr;
+    QPushButton *m_advancedBuild = nullptr;
+    QPushButton *m_openBuildFolder = nullptr;
+    QString m_lastBuildDirectory;
     QLineEdit *m_cmakeExecutableEdit = nullptr;
     QLineEdit *m_configureArgumentsEdit = nullptr;
     QPushButton *m_buildProjectButton = nullptr;

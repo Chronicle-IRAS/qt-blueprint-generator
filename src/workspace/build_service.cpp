@@ -1,4 +1,5 @@
 #include "workspace/build_service.h"
+#include "workspace/workspace_file_policy.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -130,6 +131,10 @@ bool BuildService::start(const BuildRequest &request, QString *error)
         return fail(error, QStringLiteral("A build is already running"));
     if (request.cmakeExecutable.trimmed().isEmpty())
         return fail(error, QStringLiteral("CMake executable must not be empty"));
+    if (!WorkspaceFilePolicy::validatePathSpelling(request.cmakeExecutable, error)
+        || !WorkspaceFilePolicy::validatePathSpelling(request.sourceDirectory, error)
+        || !WorkspaceFilePolicy::validatePathSpelling(request.buildDirectory, error))
+        return false;
     if (!validConfigureArguments(request.configureArguments, error))
         return false;
     if (!safeAbsolutePath(request.sourceDirectory, true, error)
