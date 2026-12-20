@@ -23,23 +23,12 @@ add_test(NAME workspace_browser COMMAND tst_workspace_browser)
 set_tests_properties(workspace_browser PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
-set(external_code_gui_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_external_code_gui.moc")
-add_custom_command(OUTPUT "${external_code_gui_moc}"
-    COMMAND Qt6::moc -o tst_external_code_gui.moc "${CMAKE_CURRENT_SOURCE_DIR}/tst_external_code_gui.cpp"
-    DEPENDS tst_external_code_gui.cpp WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" VERBATIM)
-qt_add_executable(tst_external_code_gui tst_external_code_gui.cpp "${external_code_gui_moc}")
-set_target_properties(tst_external_code_gui PROPERTIES AUTOMOC OFF)
-target_include_directories(tst_external_code_gui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(tst_external_code_gui PRIVATE BlueprintEditorCore Qt6::Test)
-add_test(NAME external_code_gui COMMAND tst_external_code_gui)
-set_tests_properties(external_code_gui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
-
 set(blueprint_project_store_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_blueprint_project_store.moc")
 add_custom_command(OUTPUT "${blueprint_project_store_moc}"
     COMMAND Qt6::moc -o tst_blueprint_project_store.moc "${CMAKE_CURRENT_SOURCE_DIR}/tst_blueprint_project_store.cpp"
     DEPENDS tst_blueprint_project_store.cpp WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" VERBATIM)
-qt_add_executable(tst_blueprint_project_store tst_blueprint_project_store.cpp "${blueprint_project_store_moc}")
+qt_add_executable(tst_blueprint_project_store tst_blueprint_project_store.cpp
+    "${PROJECT_SOURCE_DIR}/src/blueprint/blueprint_project_store.cpp" "${blueprint_project_store_moc}")
 set_target_properties(tst_blueprint_project_store PROPERTIES AUTOMOC OFF)
 target_include_directories(tst_blueprint_project_store PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tst_blueprint_project_store PRIVATE BlueprintEditorCore Qt6::Test)
@@ -105,7 +94,7 @@ target_include_directories(tst_p2c_review_ui PRIVATE "${CMAKE_CURRENT_BINARY_DIR
 target_link_libraries(tst_p2c_review_ui PRIVATE BlueprintEditorCore Qt6::Test)
 target_compile_definitions(tst_p2c_review_ui PRIVATE
     V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
-    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
     V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
 if(TARGET blueprint_v2_reader)
     add_dependencies(tst_p2c_review_ui blueprint_v2_reader)
@@ -407,103 +396,6 @@ set_tests_properties(blueprint_validator PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
 )
 
-set(blueprint_scene_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_blueprint_scene.moc")
-
-set(node_properties_editor_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_node_properties_editor.moc")
-
-add_custom_command(
-    OUTPUT "${node_properties_editor_moc}"
-    COMMAND Qt6::moc -o tst_node_properties_editor.moc
-            "${CMAKE_CURRENT_SOURCE_DIR}/tst_node_properties_editor.cpp"
-    DEPENDS tst_node_properties_editor.cpp
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-    VERBATIM
-)
-
-qt_add_executable(tst_node_properties_editor
-    tst_node_properties_editor.cpp
-    "${node_properties_editor_moc}"
-)
-
-set_target_properties(tst_node_properties_editor PROPERTIES AUTOMOC OFF)
-target_include_directories(tst_node_properties_editor PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(tst_node_properties_editor PRIVATE BlueprintEditorCore Qt6::Test)
-
-add_test(NAME node_properties_editor COMMAND tst_node_properties_editor)
-set_tests_properties(node_properties_editor PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
-)
-
-set(validation_diagnostics_dialog_moc
-    "${CMAKE_CURRENT_BINARY_DIR}/tst_validation_diagnostics_dialog.moc")
-
-add_custom_command(
-    OUTPUT "${validation_diagnostics_dialog_moc}"
-    COMMAND Qt6::moc -o tst_validation_diagnostics_dialog.moc
-            "${CMAKE_CURRENT_SOURCE_DIR}/tst_validation_diagnostics_dialog.cpp"
-    DEPENDS tst_validation_diagnostics_dialog.cpp
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-    VERBATIM
-)
-
-qt_add_executable(tst_validation_diagnostics_dialog
-    tst_validation_diagnostics_dialog.cpp
-    "${validation_diagnostics_dialog_moc}"
-)
-
-set_target_properties(tst_validation_diagnostics_dialog PROPERTIES AUTOMOC OFF)
-target_include_directories(tst_validation_diagnostics_dialog
-    PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(tst_validation_diagnostics_dialog PRIVATE BlueprintEditorCore Qt6::Test)
-
-add_test(NAME validation_diagnostics_dialog COMMAND tst_validation_diagnostics_dialog)
-set_tests_properties(validation_diagnostics_dialog PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
-)
-
-add_custom_command(
-    OUTPUT "${blueprint_scene_moc}"
-    COMMAND Qt6::moc -o tst_blueprint_scene.moc "${CMAKE_CURRENT_SOURCE_DIR}/tst_blueprint_scene.cpp"
-    DEPENDS tst_blueprint_scene.cpp
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-    VERBATIM
-)
-
-qt_add_executable(tst_blueprint_scene
-    tst_blueprint_scene.cpp
-    "${blueprint_scene_moc}"
-)
-
-set_target_properties(tst_blueprint_scene PROPERTIES
-    AUTOMOC OFF
-)
-
-target_include_directories(tst_blueprint_scene PRIVATE
-    "${CMAKE_CURRENT_BINARY_DIR}"
-)
-
-target_link_libraries(tst_blueprint_scene PRIVATE
-    BlueprintEditorCore
-    Qt6::Test
-)
-
-add_test(NAME blueprint_scene COMMAND tst_blueprint_scene)
-
-set_tests_properties(blueprint_scene PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
-)
-
-add_test(NAME blueprint_scene_fractional_dpi COMMAND tst_blueprint_scene
-    canvasGridPartialRepaintIsStable movingConnectedNodesLeavesNoPartialRepaintResidue
-    edgeBoundsContainPaintedGeometry)
-set_tests_properties(blueprint_scene_fractional_dpi PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=1.5"
-    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
-)
-
 set(ir_compiler_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_ir_compiler.moc")
 
 add_custom_command(
@@ -516,6 +408,7 @@ add_custom_command(
 
 qt_add_executable(tst_ir_compiler
     tst_ir_compiler.cpp
+    "${PROJECT_SOURCE_DIR}/src/blueprint/blueprint_project_store.cpp"
     "${ir_compiler_moc}"
 )
 
@@ -663,7 +556,7 @@ if(TARGET blueprint_v2_reader)
     add_dependencies(tst_blueprint_v2_canvas blueprint_v2_reader)
     target_compile_definitions(tst_blueprint_v2_canvas PRIVATE
         V2_EDITOR_TRUST_FILE="${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor/trust.json"
-        V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+        V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
         V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
 endif()
 add_test(NAME blueprint_v2_canvas COMMAND tst_blueprint_v2_canvas -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_v2_canvas-qt.txt,txt")
@@ -687,7 +580,7 @@ target_link_libraries(tst_blueprint_v2_gui PRIVATE BlueprintEditorCore Qt6::Test
 target_compile_definitions(tst_blueprint_v2_gui PRIVATE
     V2_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/plugin-descriptors"
     V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
-    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
     V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}"
     RUNTIME_CMAKE_COMMAND="${CMAKE_COMMAND}"
     RUNTIME_CMAKE_GENERATOR="${CMAKE_GENERATOR}"
@@ -706,7 +599,7 @@ qt_add_executable(tst_blueprint_v2_project tst_blueprint_v2_project.cpp)
 target_link_libraries(tst_blueprint_v2_project PRIVATE BlueprintEditorCore Qt6::Test)
 target_compile_definitions(tst_blueprint_v2_project PRIVATE
     V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
-    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
     V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
 if(TARGET blueprint_v2_reader)
     add_dependencies(tst_blueprint_v2_project blueprint_v2_reader)
@@ -719,7 +612,7 @@ qt_add_executable(tst_blueprint_v2_runtime tst_blueprint_v2_runtime.cpp)
 target_link_libraries(tst_blueprint_v2_runtime PRIVATE BlueprintEditorCore Qt6::Test)
 target_compile_definitions(tst_blueprint_v2_runtime PRIVATE
     V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
-    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
     V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
 if(TARGET blueprint_v2_reader)
     add_dependencies(tst_blueprint_v2_runtime blueprint_v2_reader)
@@ -733,7 +626,7 @@ qt_add_executable(tst_p2d_editor_integration tst_p2d_editor_integration.cpp)
 target_link_libraries(tst_p2d_editor_integration PRIVATE BlueprintEditorCore Qt6::Test)
 target_compile_definitions(tst_p2d_editor_integration PRIVATE
     V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
-    V2_READER_ENTRY="${PROJECT_BINARY_DIR}/v2-reader/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
     V2_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/plugin-descriptors"
     V2_EDITOR_TRUST_FILE="${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor/trust.json"
     V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
@@ -755,3 +648,60 @@ target_link_libraries(tst_review_store PRIVATE BlueprintEditorCore Qt6::Test)
 add_test(NAME review_store COMMAND tst_review_store)
 set_tests_properties(review_store PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+# Real Reader integration for single-editor lifecycle, review, workspace and theme tests.
+foreach(single_editor_test IN ITEMS blueprint_persistence workspace_main_integration generation_workflow theme_switch)
+    target_compile_definitions(tst_${single_editor_test} PRIVATE
+        V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
+        V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
+        V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
+    if(TARGET blueprint_v2_reader)
+        add_dependencies(tst_${single_editor_test} blueprint_v2_reader)
+    endif()
+    set_tests_properties(${single_editor_test} PROPERTIES TIMEOUT 300)
+endforeach()
+add_test(NAME blueprint_v2_canvas_fractional_dpi COMMAND tst_blueprint_v2_canvas
+    -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_v2_canvas_fractional_dpi-qt.txt,txt")
+set_tests_properties(blueprint_v2_canvas_fractional_dpi PROPERTIES TIMEOUT 180
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=1.25;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+set(validation_diagnostics_dialog_moc
+    "${CMAKE_CURRENT_BINARY_DIR}/tst_validation_diagnostics_dialog.moc")
+
+add_custom_command(
+    OUTPUT "${validation_diagnostics_dialog_moc}"
+    COMMAND Qt6::moc -o tst_validation_diagnostics_dialog.moc
+            "${CMAKE_CURRENT_SOURCE_DIR}/tst_validation_diagnostics_dialog.cpp"
+    DEPENDS tst_validation_diagnostics_dialog.cpp
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    VERBATIM
+)
+
+qt_add_executable(tst_validation_diagnostics_dialog
+    tst_validation_diagnostics_dialog.cpp
+    "${validation_diagnostics_dialog_moc}"
+)
+
+set_target_properties(tst_validation_diagnostics_dialog PROPERTIES AUTOMOC OFF)
+target_include_directories(tst_validation_diagnostics_dialog
+    PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(tst_validation_diagnostics_dialog PRIVATE BlueprintEditorCore Qt6::Test)
+
+add_test(NAME validation_diagnostics_dialog COMMAND tst_validation_diagnostics_dialog)
+set_tests_properties(validation_diagnostics_dialog PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
+)
+
+qt_add_executable(tst_runtime_launcher tst_runtime_launcher.cpp)
+target_link_libraries(tst_runtime_launcher PRIVATE BlueprintEditorCore Qt6::Test)
+add_test(NAME runtime_launcher COMMAND tst_runtime_launcher
+    -o "${CMAKE_CURRENT_BINARY_DIR}/runtime_launcher-qt.txt,txt")
+set_tests_properties(runtime_launcher PROPERTIES TIMEOUT 60
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+add_test(NAME reader_dependencies
+    COMMAND "${CMAKE_COMMAND}" "-Dnode=${BLUEPRINT_NODE_EXECUTABLE}"
+        "-Dcheck=${reader_check}" -P "${CMAKE_CURRENT_SOURCE_DIR}/reader_dependencies.cmake")

@@ -2,17 +2,25 @@ cmake_minimum_required(VERSION 3.22)
 
 project(BlueprintEditor LANGUAGES CXX)
 
-find_program(BLUEPRINT_NODE_EXECUTABLE NAMES node)
-set(BLUEPRINT_READER_DEPENDENCIES_AVAILABLE TRUE)
-foreach(reader_dependency IN ITEMS typescript ajv fast-deep-equal fast-uri json-schema-traverse require-from-string)
-    if(NOT EXISTS "${PROJECT_SOURCE_DIR}/tools/schema-contracts/node_modules/${reader_dependency}/package.json")
-        set(BLUEPRINT_READER_DEPENDENCIES_AVAILABLE FALSE)
+option(BUILD_BLUEPRINT_EDITOR "Build the desktop editor (requires the Blueprint Reader)" ON)
+include(CTest)
+
+if(BUILD_BLUEPRINT_EDITOR OR BUILD_TESTING)
+    find_program(BLUEPRINT_NODE_EXECUTABLE NAMES node)
+    set(reader_dir "${PROJECT_SOURCE_DIR}/tools/schema-contracts")
+    set(reader_check "${PROJECT_SOURCE_DIR}/cmake/RequireReader.cmake")
+    include("${reader_check}")
+    set(reader_output "${PROJECT_BINARY_DIR}/v2-reader")
+    if(BUILD_BLUEPRINT_EDITOR)
+        # The editor resolves the Reader relative to the executable, including multi-config builds.
+        set(reader_output "$<TARGET_FILE_DIR:BlueprintEditor>/v2-reader")
     endif()
-endforeach()
-if(BLUEPRINT_NODE_EXECUTABLE AND BLUEPRINT_READER_DEPENDENCIES_AVAILABLE)
+    # Recheck at build time in case node_modules changed after configuration.
     add_custom_target(blueprint_v2_reader ALL
-        COMMAND "${BLUEPRINT_NODE_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/schema-contracts/build-reader.mjs" "${PROJECT_BINARY_DIR}/v2-reader"
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/tools/schema-contracts" VERBATIM)
+        COMMAND "${CMAKE_COMMAND}" "-DBLUEPRINT_NODE_EXECUTABLE=${BLUEPRINT_NODE_EXECUTABLE}"
+                "-Dreader_dir=${reader_dir}" -P "${reader_check}"
+        COMMAND "${BLUEPRINT_NODE_EXECUTABLE}" "${reader_dir}/build-reader.mjs" "${reader_output}"
+        WORKING_DIRECTORY "${reader_dir}" VERBATIM)
 endif()
 
 option(BUILD_MANUAL_AI_INTEGRATION
@@ -23,13 +31,14 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 REQUIRED COMPONENTS LinguistTools Network Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Network Widgets)
+if(BUILD_BLUEPRINT_EDITOR OR BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS LinguistTools)
+endif()
 
 qt_standard_project_setup()
 
 qt_add_library(BlueprintEditorCore STATIC
-    src/ui/node_type_display.cpp
-    src/ui/node_type_display.h
     src/ui/theme.cpp
     src/ui/theme.h
     src/ai/ai_connection_tester.cpp
@@ -51,6 +60,8 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/review_diff_widget.h
     src/app/generation_controller.cpp
     src/app/generation_controller.h
+    src/app/validation_diagnostics_dialog.cpp
+    src/app/validation_diagnostics_dialog.h
     src/app/main_window.cpp
     src/app/main_window.h
     src/app/blueprint_v2_history.h
@@ -60,35 +71,27 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/blueprint_v2_project_dialog.h
     src/app/blueprint_v2_view.cpp
     src/app/blueprint_v2_view.h
+    src/app/blueprint_welcome_panel.cpp
+    src/app/blueprint_welcome_panel.h
     src/app/blueprint_v2_canvas_helpers.h
     src/app/blueprint_v2_layout.cpp
     src/app/blueprint_v2_layout.h
     src/app/blueprint_v2_edit_dialog.cpp
     src/app/blueprint_v2_edit_dialog.h
-    src/app/external_code_dialog.cpp
-    src/app/external_code_dialog.h
+    src/app/editor_example.cpp
+    src/app/editor_example.h
+    src/app/generation_plan_dialog.cpp
+    src/app/generation_plan_dialog.h
     src/app/workspace_browser_widget.cpp
     src/app/workspace_browser_widget.h
     src/workspace/workspace_file_policy.cpp
     src/workspace/workspace_file_policy.h
-    src/app/validation_diagnostics_dialog.cpp
-    src/app/validation_diagnostics_dialog.h
     src/blueprint/blueprint_document.cpp
     src/blueprint/blueprint_document.h
     src/blueprint/blueprint_serializer.cpp
     src/blueprint/blueprint_serializer.h
-    src/blueprint/blueprint_project_store.cpp
-    src/blueprint/blueprint_project_store.h
     src/blueprint/blueprint_validator.cpp
     src/blueprint/blueprint_validator.h
-    src/editor/blueprint_scene.cpp
-    src/editor/blueprint_scene.h
-    src/editor/edge_item.cpp
-    src/editor/edge_item.h
-    src/editor/node_properties_editor.cpp
-    src/editor/node_properties_editor.h
-    src/editor/node_item.cpp
-    src/editor/node_item.h
     src/generation/ir_compiler.cpp
     src/generation/ir_compiler.h
     src/generation/generation_service.cpp
@@ -111,9 +114,33 @@ qt_add_library(BlueprintEditorCore STATIC
     src/workspace/external_code_importer.h
     src/workspace/build_service.cpp
     src/workspace/build_service.h
+    src/workspace/runtime_launcher.cpp
+    src/workspace/runtime_launcher.h
     src/workspace/project_exporter.cpp
     src/workspace/project_exporter.h
     src/workspace/project_exporter_recovery_p.h
+)
+
+set(editor_example_root "${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation")
+set(editor_example_candidates
+    "${editor_example_root}/candidates/compute.cpp"
+    "${editor_example_root}/candidates/result.cpp"
+)
+# The implementations are reviewable source text, never editor translation units.
+set_source_files_properties(${editor_example_candidates} PROPERTIES HEADER_FILE_ONLY TRUE SKIP_AUTOGEN TRUE)
+qt_add_resources(BlueprintEditorCore "offline_editor_example"
+    PREFIX "/editor-example"
+    BASE "${editor_example_root}"
+    FILES
+        "${editor_example_root}/blueprint.json"
+        "${editor_example_root}/trust.json"
+        ${editor_example_candidates}
+)
+
+qt_add_resources(BlueprintEditorCore "qt_editor_catalog"
+    PREFIX "/qt-editor-catalog"
+    BASE "${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor"
+    FILES "${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor/trust.json"
 )
 
 target_include_directories(BlueprintEditorCore PUBLIC
@@ -126,14 +153,34 @@ target_link_libraries(BlueprintEditorCore PUBLIC
     Qt6::Network
 )
 
-qt_add_executable(BlueprintEditor
-    src/main.cpp
-)
+set(translation_targets)
+if(BUILD_BLUEPRINT_EDITOR)
+    qt_add_executable(BlueprintEditor
+        src/main.cpp
+    )
+    qt_add_resources(BlueprintEditor "editor_icons"
+        PREFIX "/"
+        FILES resources/BlueprintEditor.png
+    )
+    if(WIN32)
+        enable_language(RC)
+        target_sources(BlueprintEditor PRIVATE resources/BlueprintEditor.rc)
+        set_target_properties(BlueprintEditor PROPERTIES WIN32_EXECUTABLE TRUE)
+        add_custom_target(stage_windows_editor
+            COMMAND "${CMAKE_COMMAND}"
+                "-Deditor=$<TARGET_FILE:BlueprintEditor>"
+                "-Dnode=${BLUEPRINT_NODE_EXECUTABLE}"
+                "-Dreader=${reader_output}"
+                "-Ddeploy=$<TARGET_FILE_DIR:Qt6::Core>/windeployqt.exe"
+                "-Ddestination=${PROJECT_BINARY_DIR}/windows-preview"
+                -P "${PROJECT_SOURCE_DIR}/cmake/StageWindowsEditor.cmake"
+            DEPENDS BlueprintEditor VERBATIM)
+    endif()
 
-target_link_libraries(BlueprintEditor PRIVATE
-    BlueprintEditorCore
-)
-if(TARGET blueprint_v2_reader)
+    target_link_libraries(BlueprintEditor PRIVATE
+        BlueprintEditorCore
+    )
+    list(APPEND translation_targets BlueprintEditor)
     add_dependencies(BlueprintEditor blueprint_v2_reader)
 endif()
 
@@ -147,21 +194,17 @@ if(BUILD_MANUAL_AI_INTEGRATION)
     target_link_libraries(manual_ai_integration PRIVATE BlueprintEditorCore Qt6::Network)
 endif()
 
-include(CTest)
-
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     add_subdirectory(tests)
+    list(APPEND translation_targets tst_language_switch tst_theme_switch tst_ai_settings_dialog tst_generation_workflow tst_candidate_review_dialog tst_p2c_review_ui tst_editor_theme tst_validation_diagnostics_dialog tst_blueprint_persistence tst_workspace_browser tst_workspace_main_integration tst_blueprint_v2_gui)
 endif()
 
-set(translation_targets BlueprintEditor)
-if(BUILD_TESTING)
-    list(APPEND translation_targets tst_language_switch tst_theme_switch tst_ai_settings_dialog tst_generation_workflow tst_candidate_review_dialog tst_p2c_review_ui tst_editor_theme tst_validation_diagnostics_dialog tst_blueprint_persistence tst_external_code_gui tst_workspace_browser tst_workspace_main_integration tst_blueprint_v2_gui)
+if(translation_targets)
+    qt_add_translations(
+        TARGETS ${translation_targets}
+        SOURCE_TARGETS BlueprintEditorCore
+        TS_FILES translations/BlueprintEditor_zh_CN.ts
+        RESOURCE_PREFIX "/i18n"
+    )
 endif()
-
-qt_add_translations(
-    TARGETS ${translation_targets}
-    SOURCE_TARGETS BlueprintEditorCore
-    TS_FILES translations/BlueprintEditor_zh_CN.ts
-    RESOURCE_PREFIX "/i18n"
-)

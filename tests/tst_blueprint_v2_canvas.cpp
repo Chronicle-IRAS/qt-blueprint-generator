@@ -22,6 +22,8 @@
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QHelpEvent>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -33,12 +35,17 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
+#include <QToolTip>
 #include <QTreeWidget>
+#include <QWheelEvent>
 #include <QtTest/QtTest>
 
 #include <cmath>
@@ -221,6 +228,18 @@ QGraphicsRectItem *nodeItemForIndex(QGraphicsScene *scene, int sourceIndex)
         }
     }
     return nullptr;
+}
+
+// Sample the centre of each input in scene units, independent of the screen DPI.
+QColor inputColour(QGraphicsRectItem *node, int index)
+{
+    QImage patch(8, 8, QImage::Format_ARGB32);
+    patch.fill(Qt::transparent);
+    QPainter painter(&patch);
+    const auto centre = node->mapToScene(0, 118 + index * 40);
+    node->scene()->render(&painter, QRectF(0, 0, 8, 8), QRectF(centre - QPointF(4, 4), QSizeF(8, 8)));
+    painter.end();
+    return patch.pixelColor(4, 4);
 }
 
 QGraphicsLineItem *edgeItemForId(QGraphicsScene *scene, const QString &edgeId)
@@ -536,6 +555,161 @@ private slots:
         QCOMPARE(step1.value(QStringLiteral("edgeIds")).toArray(), QJsonArray{});
     }
 
+    void findCanvasNodesByNameIdAndTypeWithoutEditing()
+    {
+        const auto first = makeNodeData("left", "main", "org.blueprint.qt/logic-module", {}, {{"name", "Producer"}});
+        const auto second = makeNodeData("right", "main", "org.blueprint.qt/logic-module", {}, {{"name", "Consumer"}});
+        BlueprintV2Layout layout;
+        layout.positions.insert("left", QPointF(-2000, 0));
+        layout.positions.insert("right", QPointF(2000, 0));
+        layout.center = QPointF(0, 0);
+        layout.zoom = 1.25;
+        BlueprintV2View view;
+        view.resize(960, 640);
+        view.show();
+        view.activateWindow();
+        view.openDocument(makeReadResult({first, second}, {}), &layout);
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(false, false, false); // Navigation also works read-only.
+        auto *gv = view.graphicsView();
+        gv->setFocus();
+        QCoreApplication::processEvents();
+        auto *find = view.findChild<QToolButton *>("v2FindNodeButton");
+        auto *query = view.findChild<QLineEdit *>("v2FindNodeEdit");
+        auto *status = view.findChild<QLabel *>("v2FindNodeStatus");
+        auto *previous = view.findChild<QToolButton *>("v2FindPreviousButton");
+        auto *next = view.findChild<QToolButton *>("v2FindNextButton");
+        auto *library = view.findChild<QLineEdit *>("v2NodeLibrarySearchEdit");
+        QVERIFY(find && query && status && previous && next && library);
+        QVERIFY(find->isEnabled() && !query->isVisible());
+        library->setText("start");
+        QSignalSpy topology(&view, &BlueprintV2View::topologyRequested);
+        QSignalSpy changed(&view, &BlueprintV2View::layoutChanged);
+        QTest::keyClick(gv, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(query->hasFocus());
+        query->setText("  PRODUCER ");
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        auto *left = nodeItemForIndex(gv->scene(), 0);
+        QVERIFY(left && pointsNear(view.viewportCenter(), left->sceneBoundingRect().center()));
+        query->setText("right");
+        QCOMPARE(view.selectedSourceIndex(), 1);
+        auto *right = nodeItemForIndex(gv->scene(), 1);
+        QVERIFY(right && pointsNear(view.viewportCenter(), right->sceneBoundingRect().center()));
+        QCOMPARE(view.viewportZoom(), layout.zoom);
+        query->setText("Logic-Module");
+        QCOMPARE(status->text(), QStringLiteral("1 / 2"));
+        QTest::keyClick(query, Qt::Key_Return);
+        QCOMPARE(view.selectedSourceIndex(), 1);
+        QCOMPARE(status->text(), QStringLiteral("2 / 2"));
+        next->click();
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        QTest::keyClick(query, Qt::Key_Return, Qt::ShiftModifier);
+        QCOMPARE(view.selectedSourceIndex(), 1);
+        previous->click();
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        query->setText("missing");
+        QVERIFY(!previous->isEnabled() && !next->isEnabled());
+        QCOMPARE(status->text(), QStringLiteral("No matches"));
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        QCOMPARE(library->text(), QStringLiteral("start"));
+        QCOMPARE(view.exportLayout().positions, layout.positions);
+        QVERIFY(!view.isLayoutModified() && changed.isEmpty() && topology.isEmpty());
+
+        // Rebuilds must not leave dangling matches or move the viewport.
+        query->setText("right");
+        const auto center = view.viewportCenter();
+        view.setReply(makeReadResult({first}, {}));
+        QVERIFY(!next->isEnabled());
+        QVERIFY(pointsNear(view.viewportCenter(), center));
+        view.setReply(makeReadResult({second, first}, {}));
+        next->click();
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        view.refreshPresentation();
+        QCOMPARE(status->text(), QStringLiteral("1 / 1"));
+        QTest::keyClick(query, Qt::Key_Escape);
+        QVERIFY(!query->isVisible() && gv->hasFocus());
+        find->click();
+        QVERIFY(query->isVisible());
+        view.clearDocument();
+        QVERIFY(!query->isVisible() && query->text().isEmpty() && !find->isEnabled());
+    }
+
+    void fitButtonAndHomeRestoreCanvasOverview()
+    {
+        BlueprintV2View view;
+        view.resize(900, 600);
+        view.show();
+        view.activateWindow();
+        view.openDocument(makeSampleReadResult());
+        auto *gv = view.graphicsView();
+        auto *fit = view.findChild<QToolButton *>("v2FitViewButton");
+        QVERIFY(fit && fit->isEnabled());
+        QCoreApplication::processEvents();
+        view.setViewportState(QPointF(-5000, 4000), 2.0);
+        fit->click();
+        const auto center = view.viewportCenter();
+        const auto zoom = view.viewportZoom();
+        QVERIFY(zoom < 2.0);
+        view.setViewportState(QPointF(3500, 3000), 2.0);
+        gv->setFocus();
+        QTest::keyClick(gv, Qt::Key_Home);
+        QVERIFY(pointsNear(view.viewportCenter(), center));
+        QCOMPARE(view.viewportZoom(), zoom);
+    }
+
+    void unchangedViewportDoesNotDirtyLayout_data()
+    {
+        QTest::addColumn<int>("key");
+        QTest::addColumn<double>("restoredZoom");
+        QTest::newRow("fit") << int(Qt::Key_Home) << 1.0;
+        QTest::newRow("reset") << int(Qt::Key_0) << 1.0;
+        QTest::newRow("zoom-in-at-limit") << int(Qt::Key_Plus) << BlueprintV2View::MaxZoom;
+        QTest::newRow("zoom-out-at-limit") << int(Qt::Key_Minus) << BlueprintV2View::MinZoom;
+        QTest::newRow("restored-above-limit") << int(Qt::Key_Plus) << 4.0;
+        QTest::newRow("restored-below-limit") << int(Qt::Key_Minus) << 0.1;
+    }
+
+    void unchangedViewportDoesNotDirtyLayout()
+    {
+        QFETCH(int, key);
+        QFETCH(double, restoredZoom);
+        BlueprintV2Layout saved;
+        saved.center = {120, 180};
+        saved.zoom = restoredZoom;
+        BlueprintV2View view;
+        view.resize(900, 600);
+        view.show();
+        view.activateWindow();
+        view.openDocument(makeSampleReadResult(), &saved);
+        auto *gv = view.graphicsView();
+        gv->setFocus();
+        QCoreApplication::processEvents();
+        if (key == Qt::Key_Home) view.fitView();
+        else if (key == Qt::Key_0) view.resetView();
+        else QCOMPARE(view.viewportZoom(), restoredZoom);
+        view.setLayoutModified(false);
+        QCoreApplication::processEvents();
+        const auto before = view.exportLayout();
+        QSignalSpy changed(&view, &BlueprintV2View::layoutChanged);
+        QTest::keyClick(gv, Qt::Key(key), key == Qt::Key_Home ? Qt::NoModifier : Qt::ControlModifier);
+        if (key == Qt::Key_Plus || key == Qt::Key_Minus) {
+            const QPoint anchor(30, 30);
+            QWheelEvent wheel(anchor, gv->viewport()->mapToGlobal(anchor), QPoint(),
+                              QPoint(0, key == Qt::Key_Plus ? 120 : -120), Qt::NoButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(gv->viewport(), &wheel);
+        }
+        QCOMPARE(view.viewportZoom(), before.zoom);
+        QVERIFY(pointsNear(view.viewportCenter(), before.center));
+        QCOMPARE(changed.size(), 0);
+        QVERIFY(!view.isLayoutModified());
+
+        QTest::keyClick(gv, key == Qt::Key_Plus ? Qt::Key_Minus : Qt::Key_Plus, Qt::ControlModifier);
+        QVERIFY(key == Qt::Key_Plus ? view.viewportZoom() < before.zoom : view.viewportZoom() > before.zoom);
+        QVERIFY(view.isLayoutModified());
+        QCOMPARE(changed.size(), 1);
+    }
+
     void nodeLibraryCategorySearchAndCreateAtPosition()
     {
         BlueprintV2View view;
@@ -765,21 +939,31 @@ private slots:
         QVERIFY2(preview != nullptr, "dragging from output port must show a visual preview curve");
         QVERIFY(!preview->data(0).isValid());
         QCOMPARE(preview->pen().style(), Qt::DashLine);
+        auto *hint = view.findChild<QLabel *>(QStringLiteral("v2PortDragHint"));
+        QVERIFY(hint && hint->isVisible());
+        QVERIFY(hint->testAttribute(Qt::WA_TransparentForMouseEvents));
 
         // Move through empty space -> still dashed.
         sendHeldMouseMove(gv, midVp, Qt::LeftButton);
         QVERIFY(portDragPreviewItem(gv->scene()) != nullptr);
         QCOMPARE(preview->pen().style(), Qt::DashLine);
 
+        auto *isolatedNode = nodeItemForIndex(gv->scene(), 3);
+        QVERIFY(isolatedNode);
+        sendHeldMouseMove(gv, gv->mapFromScene(isolatedNode->mapToScene(0, 118)), Qt::LeftButton);
+        QVERIFY(hint->text().contains("control output already has a connection"));
+
         // Hover over target input port -> neutral target-snap focus (solid accent, NOT portCompatible green).
         sendHeldMouseMove(gv, inVp, Qt::LeftButton);
         QCOMPARE(preview->pen().style(), Qt::SolidLine);
         QCOMPARE(preview->pen().color(), EditorTheme::colors().accent);
         QVERIFY(preview->pen().color() != EditorTheme::colors().portCompatible);
+        QVERIFY(hint->text().contains(QStringLiteral("Port kinds differ")));
 
         // Release on input port -> emits exact add-edge edit and cleans up preview.
         QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, inVp);
         QVERIFY(portDragPreviewItem(gv->scene()) == nullptr);
+        QVERIFY(hint->isHidden());
         QCOMPARE(topoSpy.size(), 1);
 
         const QJsonArray edits = topoSpy.at(0).at(0).toJsonArray();
@@ -809,6 +993,7 @@ private slots:
         QVERIFY(portDragPreviewItem(gv->scene()) != nullptr);
         QTest::keyClick(gv, Qt::Key_Escape);
         QVERIFY(portDragPreviewItem(gv->scene()) == nullptr);
+        QVERIFY(hint->isHidden());
         QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, inVp);
         QCOMPARE(topoSpy.size(), 2);
 
@@ -819,17 +1004,468 @@ private slots:
         QCOMPARE(topoSpy.size(), 2);
     }
 
+    void portSuggestionsHighlightFreeMatchesAndExplainOtherPorts()
+    {
+        const auto nodes = QJsonArray{
+            makeNodeData("source", "main", "org.blueprint.qt/logic-module", {
+                makePort("out", "message", "out", "data", "org.blueprint.qt/QString@1"),
+            }),
+            makeNodeData("target", "main", "org.blueprint.qt/ui-page", {
+                makePort("in", "message", "in", "data", "org.blueprint.qt/QString@1"),
+                makePort("count", "count", "in", "data", "org.blueprint.qt/int@1"),
+                makePort("renamed", "text", "in", "data", "org.blueprint.qt/QString@1"),
+                makePort("flow-in", "Flow", "in", "control", "org.blueprint.core/control-flow@1"),
+            }),
+            makeNodeData("busy", "main", "org.blueprint.qt/logic-module", {
+                makePort("in", "message", "in", "data", "org.blueprint.qt/QString@1"),
+                makePort("out", "message", "out", "data", "org.blueprint.qt/QString@1"),
+                makePort("flow-out", "Flow", "out", "control", "org.blueprint.core/control-flow@1"),
+            }),
+        };
+        const QJsonObject edge{{"id", "used"}, {"kind", "data"},
+                               {"source", QJsonObject{{"nodeId", "source"}, {"portId", "out"}}},
+                               {"target", QJsonObject{{"nodeId", "busy"}, {"portId", "in"}}}};
+        BlueprintV2View view;
+        view.resize(1400, 850);
+        view.show();
+        BlueprintV2Layout layout;
+        layout.positions.insert("source", QPointF(0, 0));
+        layout.positions.insert("target", QPointF(450, 0));
+        layout.positions.insert("busy", QPointF(450, 270));
+        layout.center = QPointF(480, 240);
+        layout.zoom = 0.7;
+        view.openDocument(makeReadResult(nodes, {edge}), &layout);
+        view.setEditorCatalog(makeSampleCatalog(), QStringLiteral("main"));
+        view.setEditorState(true, false, false);
+        QCoreApplication::processEvents();
+
+        auto *gv = view.graphicsView();
+        auto *source = nodeItemForIndex(gv->scene(), 0);
+        auto *target = nodeItemForIndex(gv->scene(), 1);
+        auto *busy = nodeItemForIndex(gv->scene(), 2);
+        auto *hint = view.findChild<QLabel *>("v2PortDragHint");
+        QVERIFY(source && target && busy && hint);
+        QSignalSpy requests(&view, &BlueprintV2View::topologyRequested);
+        const auto port = [gv](QGraphicsRectItem *node, int index, bool output = false) {
+            return gv->mapFromScene(node->mapToScene(output ? node->rect().width() : 0, 118 + index * 40));
+        };
+        const QPoint start = port(source, 0, true);
+        QVERIFY(gv->viewport()->rect().contains(start));
+        QVERIFY(gv->viewport()->rect().contains(port(busy, 1, true)));
+        QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        QVERIFY(hint->isVisible());
+        QVERIFY(hint->text().contains("suggestions"));
+        QCOMPARE(inputColour(target, 0), EditorTheme::colors().accent);
+        // Core may allow a conversion or multiple connections to an input.
+        QCOMPARE(inputColour(target, 1), EditorTheme::colors().portInput);
+        QCOMPARE(inputColour(busy, 0), EditorTheme::colors().portInput);
+        sendHeldMouseMove(gv, port(target, 1), Qt::LeftButton);
+        QVERIFY(hint->text().contains("Port types differ"));
+        QVERIFY(hint->text().contains("Release to check"));
+        sendHeldMouseMove(gv, port(target, 2), Qt::LeftButton);
+        QVERIFY(hint->text().contains("port names differ"));
+        sendHeldMouseMove(gv, port(busy, 0), Qt::LeftButton);
+        QVERIFY(hint->text().contains("already has a connection"));
+        QVERIFY(hint->text().contains("Release to check"));
+        sendHeldMouseMove(gv, port(busy, 1, true), Qt::LeftButton);
+        QVERIFY(hint->text().contains("This is an output"));
+        QVERIFY(gv->viewport()->rect().contains(hint->geometry()));
+        sendHeldMouseMove(gv, port(target, 0), Qt::LeftButton);
+        QVERIFY(hint->text().contains("Release to check"));
+
+        // Switching to a busy or read-only state mid-gesture drops all drag feedback.
+        view.setEditorState(false, false, false);
+        QVERIFY(hint->isHidden());
+        QCOMPARE(inputColour(target, 0), EditorTheme::colors().portInput);
+        QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, port(target, 0));
+        QVERIFY(requests.isEmpty());
+        QVERIFY(!view.isLayoutModified());
+
+        view.setEditorState(true, false, false);
+        for (const auto &drop : {port(target, 1), port(busy, 0)}) {
+            QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+            sendHeldMouseMove(gv, drop, Qt::LeftButton);
+            QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, drop);
+            QCOMPARE(requests.size(), 1);
+            const auto edit = requests.takeFirst().at(0).toJsonArray().at(0).toObject();
+            QCOMPARE(edit.value("to").toObject().value("portId").toString(),
+                     drop == port(target, 1) ? QStringLiteral("count") : QStringLiteral("in"));
+            QVERIFY(hint->isHidden());
+        }
+
+        // A new control edge changes the direct predecessor. Refresh suggestions
+        // from the new document and leave the final validation to Core.
+        const QJsonObject flow{{"id", "next"}, {"kind", "control"},
+                               {"source", QJsonObject{{"nodeId", "busy"}, {"portId", "flow-out"}}},
+                               {"target", QJsonObject{{"nodeId", "target"}, {"portId", "flow-in"}}}};
+        view.setReply(makeReadResult(nodes, {edge, flow}));
+        view.setEditorState(true, false, false);
+        target = nodeItemForIndex(gv->scene(), 1);
+        QVERIFY(target);
+        QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        QVERIFY(hint->text().contains("No suggested inputs"));
+        QVERIFY(hint->text().contains("Drop on an input to check"));
+        sendHeldMouseMove(gv, port(target, 0), Qt::LeftButton);
+        QVERIFY(hint->text().contains("previous node"));
+        QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, port(target, 0));
+        QCOMPARE(requests.size(), 1);
+        QVERIFY(hint->isHidden());
+    }
+
+    void qtControlSuggestionsAvoidCyclesAndKeepUiPageTerminal()
+    {
+        const auto input = makePort("in", "Flow", "in", "control", "org.blueprint.core/control-flow@1");
+        const auto output = makePort("out", "Flow", "out", "control", "org.blueprint.core/control-flow@1");
+        const QJsonArray nodes{
+            makeNodeData("a", "main", "org.blueprint.qt/logic-module", {input, output}),
+            makeNodeData("b", "main", "org.blueprint.qt/logic-module", {input, output}),
+            makeNodeData("page", "main", "org.blueprint.qt/ui-page", {input, output}),
+            makeNodeData("end", "main", "org.blueprint.qt/end", {input}),
+        };
+        const QJsonObject edge{{"id", "next"}, {"kind", "control"},
+                               {"source", QJsonObject{{"nodeId", "a"}, {"portId", "out"}}},
+                               {"target", QJsonObject{{"nodeId", "b"}, {"portId", "in"}}}};
+        BlueprintV2Layout layout;
+        layout.positions.insert("a", QPointF(0, 0));
+        layout.positions.insert("b", QPointF(450, 0));
+        layout.positions.insert("page", QPointF(0, 260));
+        layout.positions.insert("end", QPointF(450, 260));
+        layout.center = QPointF(390, 230);
+        layout.zoom = 0.6;
+        BlueprintV2View view;
+        view.resize(1400, 850);
+        view.show();
+        view.openDocument(makeReadResult(nodes, {edge}), &layout);
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false);
+        QCoreApplication::processEvents();
+
+        auto *gv = view.graphicsView();
+        auto *hint = view.findChild<QLabel *>("v2PortDragHint");
+        auto *a = nodeItemForIndex(gv->scene(), 0);
+        auto *end = nodeItemForIndex(gv->scene(), 3);
+        QVERIFY(hint && a && end);
+        const auto target = gv->mapFromScene(a->mapToScene(0, 118));
+        QSignalSpy requests(&view, &BlueprintV2View::topologyRequested);
+        for (int source : {1, 2}) {
+            auto *node = nodeItemForIndex(gv->scene(), source);
+            QVERIFY(node);
+            // Press the visible outer half of the port as well as the centre.
+            const qreal x = node->rect().width() + (source == 1 ? 0.0 : 3.0);
+            const auto start = gv->mapFromScene(node->mapToScene(x, 158));
+            QVERIFY(gv->viewport()->rect().contains(start));
+            QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+            QVERIFY(portDragPreviewItem(gv->scene()));
+            QCOMPARE(inputColour(a, 0), EditorTheme::colors().portInput);
+            QCOMPARE(inputColour(end, 0), EditorTheme::colors().accent);
+            sendHeldMouseMove(gv, target, Qt::LeftButton);
+            QVERIFY(hint->text().contains(source == 1 ? "cycle" : "directly to End"));
+            QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, target);
+        }
+        QCOMPARE(requests.size(), 2); // Core still validates both drops.
+    }
+
+    void missingInputUsesStructuredDiagnosticAndUniquePredecessorOutput()
+    {
+        const auto sample = makeSampleReadResult().value("document").toObject();
+        auto nodes = sample.value("nodes").toArray();
+        auto edges = sample.value("edges").toArray();
+        edges.removeLast(); // Remove compute.msg-out -> result.msg-in.
+        const QJsonObject diagnostic{{"code", "QT_DATA_INPUT_UNBOUND"}, {"nodeId", "result"}, {"portId", "msg-in"}};
+        BlueprintV2View view;
+        view.resize(1200, 760);
+        view.show();
+        view.openDocument(makeReadResult(nodes, edges));
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false);
+        auto *hint = view.findChild<QLabel *>("v2MissingInputHint");
+        auto *locate = view.findChild<QPushButton *>("v2LocateInputButton");
+        auto *repair = view.findChild<QPushButton *>("v2ConnectInputButton");
+        QVERIFY(hint && locate && repair);
+        QSignalSpy requests(&view, &BlueprintV2View::topologyRequested);
+
+        // A message alone cannot authorize an edit.
+        view.setGenerationCapability(false, "QT_DATA_INPUT_UNBOUND: result.msg-in");
+        QVERIFY(hint->isHidden() && repair->isHidden());
+        view.setGenerationCapability(false, "compile failed", diagnostic);
+        QCoreApplication::processEvents();
+        QVERIFY(hint->isVisible() && locate->isVisible() && repair->isVisible());
+        QVERIFY(hint->text().contains("result.msg-in"));
+        QVERIFY(hint->text().contains("compute.msg-out"));
+        view.setViewportState(QPointF(-5000, -5000), 1.0);
+        locate->click();
+        QCOMPARE(view.selectedSourceIndex(), 2);
+        QVERIFY(pointsNear(view.viewportCenter(), view.nodePosition(2) + QPointF(0, 158)));
+        QVERIFY(requests.isEmpty());
+
+        view.setEditorState(false, false, false);
+        QVERIFY(locate->isVisible() && repair->isHidden());
+        repair->click();
+        QVERIFY(requests.isEmpty());
+        view.setEditorState(true, false, false);
+        repair->click();
+        repair->click(); // Wait for the topology preview before offering another repair.
+        QCOMPARE(requests.size(), 1);
+        QCOMPARE(requests.takeFirst().first().toJsonArray(),
+                 QJsonArray{BlueprintV2CanvasHelpers::makeAddEdgeEdit("edge-1", "compute", "msg-out", "result", "msg-in")});
+
+        view.setReply(makeSampleReadResult());
+        QVERIFY(hint->isHidden() && locate->isHidden() && repair->isHidden());
+        view.setGenerationCapability(false, "stale", diagnostic);
+        QVERIFY(hint->isHidden() && repair->isHidden());
+
+        // Two matching outputs make a one-click repair ambiguous.
+        auto compute = nodes.at(1).toObject();
+        auto ports = compute.value("ports").toArray();
+        ports.append(makePort("other", "Message", "out", "data", "org.blueprint.qt/QString@1"));
+        compute["ports"] = ports;
+        nodes[1] = compute;
+        view.setReply(makeReadResult(nodes, edges));
+        view.setGenerationCapability(false, "compile failed", diagnostic);
+        QVERIFY(locate->isVisible() && repair->isHidden());
+        QVERIFY(hint->text().contains("matching output"));
+        view.setGenerationCapability(false);
+        QVERIFY(hint->isHidden() && locate->isHidden() && repair->isHidden());
+    }
+
+    void reverseEdgesUseSeparateLanesBetweenRows()
+    {
+        QFile file(QFINDTESTDATA("fixtures/p2b-qt-generation/blueprint.json"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto doc = QJsonDocument::fromJson(file.readAll()).object();
+        const auto nodes = doc.value("nodes").toArray();
+        const auto edges = doc.value("edges").toArray();
+        BlueprintV2View view;
+        view.resize(1280, 760);
+        view.show();
+        view.openDocument(makeReadResult(nodes, edges));
+        view.setEditorState(true, false, false, {});
+        QCoreApplication::processEvents();
+        view.fitView();
+        auto *gv = view.graphicsView();
+        auto *scene = gv->scene();
+        auto *compute = nodeItemForIndex(scene, 1);
+        auto *result = nodeItemForIndex(scene, 2);
+        auto *forward = edgeItemForId(scene, "flow-start");
+        QVERIFY(compute && result && forward);
+        const auto direct = forward->line();
+        QVERIFY(forward->shape().contains(direct.center()));
+        const qreal gapTop = compute->mapRectToScene(compute->rect()).bottom();
+        const qreal gapBottom = result->mapRectToScene(result->rect()).top();
+        const QStringList ids{"flow-result", "data-message", "data-count"};
+        const auto originalPos = result->pos();
+        for (int i = 0; i < ids.size(); ++i) {
+            auto *edge = edgeItemForId(scene, ids.at(i));
+            QVERIFY(edge);
+            const auto line = edge->line();
+            const qreal laneY = gapTop + (gapBottom - gapTop) * (3 - i) / 4;
+            const QPointF lane(line.center().x(), laneY);
+            const QPointF right(line.x1() + 16 + 12 * (2 - i), gapTop);
+            const QPointF left(line.x2() - 16 - 12 * i, gapBottom);
+            for (const auto &point : {right, lane, left}) {
+                QVERIFY(gv->viewport()->rect().contains(gv->mapFromScene(point)));
+                QCOMPARE(scene->itemAt(point, QTransform()), static_cast<QGraphicsItem *>(edge));
+            }
+            QVERIFY(!edge->shape().contains(line.pointAt(0.25)));
+            QVERIFY(edge->shape().contains(line.p1() + QPointF(14, 0)));
+            QVERIFY(edge->shape().contains(line.p2() - QPointF(14, 0)));
+            QVERIFY(edge->toolTip().contains(ids.at(i)));
+            QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, gv->mapFromScene(lane));
+            QCOMPARE(view.selectedEdgeIds(), QStringList{ids.at(i)});
+        }
+
+        // The same endpoints revert to a straight wire when the gap is too narrow.
+        auto *edge = edgeItemForId(scene, ids.first());
+        const auto initial = edge->line();
+        const QPointF outer(initial.x1() + 40, gapTop);
+        result->setPos(originalPos.x(), gapTop + 24);
+        QVERIFY(edge->line() != initial);
+        QVERIFY(edge->shape().contains(edge->line().center()));
+        QVERIFY(!edge->shape().contains(outer));
+        result->setPos(originalPos);
+        QCOMPARE(edge->line(), initial);
+        QVERIFY(edge->shape().contains(outer));
+        QCOMPARE(forward->line(), direct);
+        QVERIFY(forward->shape().contains(direct.center()));
+    }
+
+    void reverseEdgesAvoidOccupiedRows()
+    {
+        const auto node = [](const QString &id, const QString &direction) {
+            return makeNodeData(id, "main", "org.blueprint.qt/logic-module",
+                                {makePort("port", "Value", direction, "data", "org.blueprint.qt/QString@1")});
+        };
+        const auto wire = [](const QString &id, const QString &from, const QString &to) {
+            return QJsonObject{{"id", id}, {"kind", "data"},
+                               {"source", QJsonObject{{"nodeId", from}, {"portId", "port"}}},
+                               {"target", QJsonObject{{"nodeId", to}, {"portId", "port"}}}};
+        };
+        QJsonArray nodes{node("A", "out"), node("B", "out"), node("C", "in"), node("D", "in")};
+        BlueprintV2Layout layout;
+        layout.positions.insert("A", QPointF(864, 0));
+        layout.positions.insert("B", QPointF(1296, 0));
+        layout.positions.insert("C", QPointF(0, 384));
+        layout.positions.insert("D", QPointF(432, 384));
+        BlueprintV2View view;
+        view.resize(1280, 760);
+        view.show();
+        auto *gv = view.graphicsView();
+        auto *scene = gv->scene();
+        // Two unrelated pairs and fan-out from the same port both used to
+        // put the entire middle segment under the last wire in paint order.
+        for (const auto &source : QStringList{"B", "A"}) {
+            const QJsonArray edges{wire("first", "A", "C"), wire("second", source, "D")};
+            view.openDocument(makeReadResult(nodes, edges), &layout);
+            view.setEditorState(true, false, false, {});
+            QCoreApplication::processEvents();
+            view.fitView();
+            auto *first = edgeItemForId(scene, "first");
+            auto *second = edgeItemForId(scene, "second");
+            auto *a = nodeItemForIndex(scene, 0);
+            QVERIFY(first && second && a);
+            const auto y = (a->mapRectToScene(a->rect()).bottom() + layout.positions.value("C").y()) / 2;
+            const QPointF one(first->line().center().x(), y);
+            const QPointF two(second->line().center().x(), y + 20);
+            QVERIFY(first->shape().contains(one) && !second->shape().contains(one));
+            QVERIFY(second->shape().contains(two) && !first->shape().contains(two));
+            QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, gv->mapFromScene(one));
+            QCOMPARE(view.selectedEdgeIds(), QStringList{"first"});
+            QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, gv->mapFromScene(two));
+            QCOMPARE(view.selectedEdgeIds(), QStringList{"second"});
+        }
+
+        // With three rows the geometric midpoint is inside the middle row.
+        nodes.append(node("E", "in"));
+        nodes.append(node("F", "in"));
+        view.openDocument(makeReadResult(nodes, {wire("long", "B", "E")}));
+        auto *edge = edgeItemForId(scene, "long");
+        auto *middle = nodeItemForIndex(scene, 2);
+        QVERIFY(edge && middle);
+        const auto card = middle->mapRectToScene(middle->rect());
+        const qreal x = card.center().x();
+        QVERIFY(!edge->shape().contains(QPointF(x, card.center().y())));
+        QVERIFY(edge->shape().contains(QPointF(x, card.bottom() + 20))
+                || edge->shape().contains(QPointF(x, card.top() - 20)));
+    }
+
+    void edgeLabelsRespectAvailableSpace()
+    {
+        BlueprintV2View view;
+        view.resize(1280, 760);
+        view.show();
+        const auto sample = makeSampleReadResult().value("document").toObject();
+        const auto nodes = sample.value("nodes").toArray();
+        auto relation = sample.value("edges").toArray().first().toObject();
+        relation["id"] = QStringLiteral("flow");
+        BlueprintV2Layout layout;
+        layout.positions.insert("start", QPointF(0, 0));
+        layout.positions.insert("compute", QPointF(384, 0));
+        layout.positions.insert("result", QPointF(1400, 0));
+        layout.positions.insert("isolated", QPointF(0, 480));
+        view.openDocument(makeReadResult(nodes, {relation}), &layout);
+        auto *scene = view.graphicsView()->scene();
+        auto *edge = edgeItemForId(scene, "flow");
+        auto *target = nodeItemForIndex(scene, 1);
+        auto *other = nodeItemForIndex(scene, 3);
+        QVERIFY(edge && target && other);
+        QVERIFY(edge->toolTip().contains(" · flow"));
+        QVERIFY(edge->toolTip().contains("start.flow-out"));
+        QVERIFY(edge->toolTip().contains("compute.flow-in"));
+
+        // Sample the label background, not individual glyphs or font-dependent widths.
+        const auto hasLabel = [scene, &edge](qreal scale) {
+            QImage patch(24, 12, QImage::Format_ARGB32);
+            patch.fill(Qt::transparent);
+            QPainter painter(&patch);
+            QRectF source(0, 0, patch.width() / scale, patch.height() / scale);
+            source.moveCenter(edge->line().center());
+            scene->render(&painter, patch.rect(), source);
+            painter.end();
+            for (int y = 0; y < patch.height(); ++y)
+                for (int x = 0; x < patch.width(); ++x)
+                    if (patch.pixelColor(x, y) == EditorTheme::colors().surface) return true;
+            return false;
+        };
+        QVERIFY(!hasLabel(1.0));
+        QVERIFY(edge->shape().contains(edge->line().center()));
+        target->setPos(880, 0);
+        QVERIFY(hasLabel(1.0));
+        QVERIFY(!hasLabel(0.5));
+        QVERIFY(edge->shape().contains(edge->line().center()));
+        // Both positions lie to the right of the midpoint. Only the right
+        // end of the label is touched, but both halves must be repainted.
+        const auto midpoint = edge->line().center();
+        const auto away = midpoint.x() + 180;
+        other->setPos(away, 0);
+        view.setViewportState(midpoint, 1.0);
+        QCoreApplication::processEvents();
+        // Observe actual viewport updates: Qt can repaint an item directly
+        // without emitting QGraphicsScene::changed.
+        struct PaintProbe : QObject {
+            QPoint point;
+            bool painted = false;
+            bool eventFilter(QObject *, QEvent *event) override
+            {
+                if (event->type() == QEvent::Paint && static_cast<QPaintEvent *>(event)->region().contains(point))
+                    painted = true;
+                return false;
+            }
+        } probe;
+        probe.point = view.graphicsView()->mapFromScene(midpoint);
+        auto *viewport = view.graphicsView()->viewport();
+        QVERIFY(viewport->rect().contains(probe.point));
+        viewport->installEventFilter(&probe);
+        other->setPos(midpoint.x() + 32, 0);
+        QTRY_VERIFY(probe.painted);
+        QVERIFY(!hasLabel(1.0));
+        probe.painted = false;
+        other->setPos(away, 0);
+        QTRY_VERIFY(probe.painted);
+        viewport->removeEventFilter(&probe);
+        QVERIFY(hasLabel(1.0));
+        other->setPos(0, 480);
+        target->setPos(384, 0);
+        QVERIFY(!hasLabel(1.0));
+        QVERIFY(edge->toolTip().contains(" · flow"));
+
+        const QString longId = QStringLiteral("<b>edge</b>") + QString(300, 'x');
+        relation["id"] = longId;
+        layout.positions.insert("compute", QPointF(880, 0));
+        view.openDocument(makeReadResult(nodes, {relation}), &layout);
+        edge = edgeItemForId(scene, longId);
+        QVERIFY(edge);
+        QVERIFY(!hasLabel(1.0));
+        QVERIFY(edge->toolTip().contains(longId.toHtmlEscaped()));
+        QVERIFY(!edge->toolTip().contains("<b>"));
+    }
+
+    void edgeSelectionAndDeletionAndChannelsNonDeletable_data()
+    {
+        QTest::addColumn<bool>("reverse");
+        QTest::newRow("forward") << false;
+        QTest::newRow("reverse") << true;
+    }
+
     void edgeSelectionAndDeletionAndChannelsNonDeletable()
     {
+        QFETCH(bool, reverse);
         BlueprintV2View view;
         view.resize(1200, 760);
         view.show();
         QCoreApplication::processEvents();
 
         QJsonObject sample = makeSampleReadResult();
+        const auto edgeId = reverse ? QStringLiteral("E1") : QStringLiteral("e-start-compute");
+        if (reverse) {
+            const auto doc = sample.value("document").toObject();
+            const auto nodes = doc.value("nodes").toArray();
+            auto relation = doc.value("edges").toArray().first().toObject();
+            relation["id"] = edgeId;
+            sample = makeReadResult({nodes.at(0), nodes.at(1)}, {relation});
+        }
         BlueprintV2Layout layout;
-        layout.positions.insert(QStringLiteral("start"), QPointF(0.0, 0.0));
-        layout.positions.insert(QStringLiteral("compute"), QPointF(480.0, 0.0));
+        layout.positions.insert(QStringLiteral("start"), reverse ? QPointF(480, 0) : QPointF(0, 0));
+        layout.positions.insert(QStringLiteral("compute"), reverse ? QPointF(0, 384) : QPointF(480, 0));
         layout.positions.insert(QStringLiteral("result"), QPointF(960.0, 0.0));
         layout.positions.insert(QStringLiteral("isolated"), QPointF(480.0, 320.0));
         layout.center = QPointF(480.0, 120.0);
@@ -840,17 +1476,39 @@ private slots:
         QCoreApplication::processEvents();
 
         QGraphicsView *gv = view.graphicsView();
-        QGraphicsLineItem *edge = edgeItemForId(gv->scene(), QStringLiteral("e-start-compute"));
+        QGraphicsLineItem *edge = edgeItemForId(gv->scene(), edgeId);
         QVERIFY(edge);
         QVERIFY(!edge->data(0).isValid());
 
-        const QPoint edgeMidVp = gv->mapFromScene(edge->line().center());
+        auto midpoint = edge->line().center();
+        if (reverse) {
+            auto *start = nodeItemForIndex(gv->scene(), 0);
+            auto *compute = nodeItemForIndex(gv->scene(), 1);
+            QVERIFY(start && compute);
+            midpoint.setY((start->mapRectToScene(start->rect()).bottom() + compute->pos().y()) / 2);
+            QVERIFY(edge->shape().contains(midpoint));
+            // Sample above the stroke on the label and both wings of the
+            // right-pointing arrow, without relying on the current theme.
+            const auto paintedAt = [edge](const QPointF &point) {
+                QImage patch(32, 32, QImage::Format_ARGB32);
+                patch.fill(Qt::transparent);
+                QPainter painter(&patch);
+                painter.translate(QPointF(16, 16) - point);
+                edge->paint(&painter, nullptr, nullptr);
+                painter.end();
+                return patch.pixelColor(16, 16).alpha() > 0;
+            };
+            QVERIFY(paintedAt(edge->line().p2() + QPointF(-9, -3)));
+            QVERIFY(paintedAt(edge->line().p2() + QPointF(-9, 2)));
+            QVERIFY(paintedAt(midpoint - QPointF(0, 5)));
+        }
+        const QPoint edgeMidVp = gv->mapFromScene(midpoint);
         QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, edgeMidVp);
-        QCOMPARE(view.selectedEdgeIds(), QStringList{QStringLiteral("e-start-compute")});
+        QCOMPARE(view.selectedEdgeIds(), QStringList{edgeId});
         QVERIFY(view.selectedSourceIndices().isEmpty());
         QVERIFY(view.findChild<QPlainTextEdit *>(QStringLiteral("v2Properties"))
                     ->toPlainText()
-                    .contains(QStringLiteral("e-start-compute")));
+                    .contains(edgeId));
 
         QSignalSpy topoSpy(&view, &BlueprintV2View::topologyRequested);
         gv->setFocus();
@@ -871,7 +1529,7 @@ private slots:
         QCOMPARE(topoSpy.at(1).at(0).toJsonArray().at(0).toObject().value(QStringLiteral("kind")).toString(),
                  QStringLiteral("remove-edge"));
         QCOMPARE(topoSpy.at(1).at(0).toJsonArray().at(0).toObject().value(QStringLiteral("edgeId")).toString(),
-                 QStringLiteral("e-start-compute"));
+                 edgeId);
 
         // Declared channel items are metadata-only: non-selectable and non-deletable.
         QJsonObject withChannel = makeReadResult(
@@ -900,12 +1558,35 @@ private slots:
         QVERIFY(!(channelLine->flags() & QGraphicsItem::ItemIsSelectable));
         QVERIFY(!channelLine->data(0).isValid());
         QVERIFY(!channelLine->data(1).isValid());
-        const QPoint chanMidVp = gv->mapFromScene(channelLine->line().center());
+        const QPoint chanMidVp = gv->mapFromScene(midpoint);
+        const auto hover = [gv, chanMidVp] {
+            QHelpEvent help(QEvent::ToolTip, chanMidVp, gv->viewport()->mapToGlobal(chanMidVp));
+            QApplication::sendEvent(gv->viewport(), &help);
+            const auto text = QToolTip::text();
+            QToolTip::hideText();
+            return text;
+        };
+        QVERIFY(channelLine->shape().isEmpty());
+        QVERIFY(hover().contains("chan-meta"));
         QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, chanMidVp);
         QVERIFY(view.selectedEdgeIds().isEmpty());
         gv->setFocus();
         QTest::keyClick(gv, Qt::Key_Delete);
         QCOMPARE(topoSpy.size(), 2);
+
+        // A coincident channel must not override a real edge's tip or selection.
+        const auto doc = sample.value("document").toObject();
+        const auto channels = withChannel.value("document").toObject().value("channels").toArray();
+        view.openDocument(makeReadResult(doc.value("nodes").toArray(), doc.value("edges").toArray(), channels), &layout);
+        view.setEditorState(true, false, false, {});
+        QCoreApplication::processEvents();
+        QVERIFY(hover().contains(edgeId));
+        QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, chanMidVp);
+        QCOMPARE(view.selectedEdgeIds(), QStringList{edgeId});
+        QTest::keyClick(gv, Qt::Key_Delete);
+        QCOMPARE(topoSpy.size(), 3);
+        QCOMPARE(topoSpy.last().first().toJsonArray().first().toObject().value("edgeId").toString(),
+                 edgeId);
     }
 
     void marqueeMultiDeleteWithExplicitIncidentEdgeConfirmation()
@@ -1003,18 +1684,17 @@ private slots:
         auto *errorLabel = view.findChild<QLabel *>(QStringLiteral("v2EditorError"));
         auto *undoBtn = view.findChild<QPushButton *>(QStringLiteral("v2UndoButton"));
         auto *redoBtn = view.findChild<QPushButton *>(QStringLiteral("v2RedoButton"));
-        auto *editPropsBtn = view.findChild<QPushButton *>(QStringLiteral("v2EditPropertiesButton"));
         auto *editValuesBtn = view.findChild<QPushButton *>(QStringLiteral("v2EditValuesButton"));
         QVERIFY(errorLabel && errorLabel->isVisible());
         QCOMPARE(errorLabel->text(), QStringLiteral("Sample core diagnostic error"));
         QVERIFY(undoBtn && undoBtn->isEnabled());
         QVERIFY(redoBtn && !redoBtn->isEnabled());
-        QVERIFY(editPropsBtn && editPropsBtn->isEnabled());
+        QVERIFY(editValuesBtn && editValuesBtn->isEnabled());
+        QVERIFY(!view.findChild<QPushButton *>("v2EditPropertiesButton"));
 
         QSignalSpy undoSpy(&view, &BlueprintV2View::undoRequested);
         QSignalSpy redoSpy(&view, &BlueprintV2View::redoRequested);
         QSignalSpy propsSpy(&view, &BlueprintV2View::editPropertiesRequested);
-        QSignalSpy legacyEditSpy(&view, &BlueprintV2View::editRequested);
 
         // Button & shortcut undo.
         undoBtn->click();
@@ -1051,13 +1731,8 @@ private slots:
         QVERIFY(redoMenuClicked);
         QCOMPARE(redoSpy.size(), 4);
 
-        // Properties via button, double-click, and node context menu (legacy editValuesButton stays separate).
-        editPropsBtn->click();
-        QCOMPARE(propsSpy.size(), 1);
-        QCOMPARE(legacyEditSpy.size(), 0);
-
+        // All three gestures share the same properties action.
         editValuesBtn->click();
-        QCOMPARE(legacyEditSpy.size(), 1);
         QCOMPARE(propsSpy.size(), 1);
 
         QGraphicsRectItem *node0 = nodeItemForIndex(gv->scene(), 0);

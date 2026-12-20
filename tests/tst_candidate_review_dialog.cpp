@@ -273,6 +273,137 @@ private slots:
         QCOMPARE(state(dir.path(), secondPath), QString("rejected"));
         QVERIFY(!QFile::exists(currentPath(dir.path())));
     }
+    void staleWindowCannotResolveAnotherReviewersFeedback_data()
+    {
+        QTest::addColumn<QByteArray>("buttonName");
+        QTest::addColumn<bool>("submitted");
+        for (const auto *name : {"acceptCandidateButton", "editAcceptCandidateButton",
+                                 "rejectCandidateButton", "cancelRemainingButton"}) {
+            QTest::addRow("draft-%s", name) << QByteArray(name) << false;
+            QTest::addRow("submitted-%s", name) << QByteArray(name) << true;
+        }
+    }
+
+    void staleWindowCannotResolveAnotherReviewersFeedback()
+    {
+        QFETCH(QByteArray, buttonName);
+        QFETCH(bool, submitted);
+        QTemporaryDir dir; QVERIFY(prepare(dir.path()));
+        auto other = ReviewStore::openInitial(dir.path(), "review", candidate(), "identity");
+        QVERIFY(other);
+        CandidateReviewDialog::ReviewIntegration review;
+        review.session = *other;
+        CandidateReviewDialog dialog(blueprint(), dir.path(), review);
+        auto *button = dialog.findChild<QPushButton *>(buttonName.constData());
+        auto *status = dialog.findChild<QLabel *>("reviewStatus");
+        auto *editor = dialog.findChild<QPlainTextEdit *>("candidateEditor");
+        QVERIFY(button && button->isEnabled() && status && editor);
+        editor->setPlainText("// unfinished local edit");
+
+        // A second reviewer saves a comment while the first window still shows
+        // its original preview. The generation and file hashes are unchanged.
+        const auto file = other->versions.constLast().files.constLast();
+        const ReviewAnchor anchor{"review", file.relativePath, file.candidateSha256, 1, 1};
+        QVERIFY(ReviewStore::saveComment(dir.path(), *other, anchor, "Please revise this"));
+        if (submitted) QVERIFY(ReviewStore::submit(dir.path(), *other));
+        const auto manifest = read(dir.filePath("generation-manifest.json"));
+        const auto metadata = read(dir.filePath("reviews/logic.json"));
+        QVERIFY(!manifest.isEmpty() && !metadata.isEmpty());
+        button->click();
+        QCOMPARE(read(dir.filePath("generation-manifest.json")), manifest);
+        QCOMPARE(read(dir.filePath("reviews/logic.json")), metadata);
+        QVERIFY(!QFile::exists(currentPath(dir.path())));
+        QVERIFY(!QFile::exists(dir.filePath("generated-project/" + secondPath)));
+        QVERIFY2(status->text().contains("resume the latest review"), qPrintable(status->text()));
+        auto *banner = dialog.findChild<QLabel *>("reviewBanner");
+        QVERIFY(banner && !banner->isHidden());
+        QVERIFY2(banner->text().contains("Copy") && banner->text().contains("Draft Editor"),
+                 qPrintable(banner->text()));
+        QVERIFY(!button->isEnabled());
+        QVERIFY(editor->isReadOnly());
+        QCOMPARE(editor->toPlainText(), QStringLiteral("// unfinished local edit"));
+        if (!submitted) QVERIFY(ReviewStore::submit(dir.path(), *other));
+        QVERIFY(ReviewStore::verifySubmission(dir.path(), *other));
+    }
+
+    void deletedDraftStillRequiresReopeningTheReview()
+    {
+        QTemporaryDir dir; QVERIFY(prepare(dir.path()));
+        auto other = ReviewStore::openInitial(dir.path(), "review", candidate(), "identity");
+        QVERIFY(other);
+        CandidateReviewDialog::ReviewIntegration review;
+        review.session = *other;
+        CandidateReviewDialog stale(blueprint(), dir.path(), review);
+        auto *reject = stale.findChild<QPushButton *>("rejectCandidateButton");
+        QVERIFY(reject && reject->isEnabled());
+
+        // The comment list returns to its original state, but the revision changed.
+        const auto file = other->versions.constLast().files.constFirst();
+        const ReviewAnchor anchor{"review", file.relativePath, file.candidateSha256, 1, 1};
+        QVERIFY(ReviewStore::saveComment(dir.path(), *other, anchor, "Temporary comment"));
+        QCOMPARE(other->comments.size(), 1);
+        const QString commentId = other->comments.constFirst().id;
+        QVERIFY(ReviewStore::deleteComment(dir.path(), *other, commentId));
+        QVERIFY(other->comments.isEmpty());
+        QVERIFY(other->revision > review.session.revision);
+
+        reject->click();
+        QVERIFY(!reject->isEnabled());
+        QCOMPARE(state(dir.path()), QString("pending"));
+        QCOMPARE(state(dir.path(), secondPath), QString("pending"));
+        stale.close();
+
+        const auto latest = ReviewStore::loadLatest(dir.path(), "logic");
+        QVERIFY(latest);
+        review.session = *latest;
+        CandidateReviewDialog reopened(blueprint(), dir.path(), review);
+        auto *accept = reopened.findChild<QPushButton *>("acceptCandidateButton");
+        auto *cancel = reopened.findChild<QPushButton *>("cancelRemainingButton");
+        QVERIFY(accept && accept->isEnabled() && cancel);
+        accept->click();
+        QCOMPARE(state(dir.path()), QString("accepted"));
+        QCOMPARE(read(currentPath(dir.path())), QByteArray("// candidate\n"));
+        QVERIFY(cancel->isEnabled());
+        cancel->click();
+        QCOMPARE(state(dir.path()), QString("accepted"));
+        QCOMPARE(state(dir.path(), secondPath), QString("rejected"));
+    }
+
+    void staleWindowCannotCancelFullyAcceptedBatch()
+    {
+        QTemporaryDir dir; QVERIFY(prepare(dir.path()));
+        const auto session = ReviewStore::openInitial(dir.path(), "review", candidate(), "identity");
+        QVERIFY(session);
+        CandidateReviewDialog::ReviewIntegration review;
+        review.session = *session;
+        CandidateReviewDialog stale(blueprint(), dir.path(), review);
+        CandidateReviewDialog other(blueprint(), dir.path(), review);
+        auto *cancel = stale.findChild<QPushButton *>("cancelRemainingButton");
+        auto *status = stale.findChild<QLabel *>("reviewStatus");
+        auto *accept = other.findChild<QPushButton *>("acceptCandidateButton");
+        auto *files = other.findChild<QListWidget *>("candidateFiles");
+        QVERIFY(cancel && status && accept && files);
+        QCOMPARE(files->count(), 2);
+        for (int row = 0; row < files->count(); ++row) {
+            files->setCurrentRow(row);
+            QVERIFY(accept->isEnabled());
+            accept->click();
+        }
+        QCOMPARE(state(dir.path()), QString("accepted"));
+        QCOMPARE(state(dir.path(), secondPath), QString("accepted"));
+
+        // Accepting files updates the manifest without advancing the review revision.
+        const auto manifest = read(dir.filePath("generation-manifest.json"));
+        const auto batch = QJsonDocument::fromJson(manifest).object()
+            .value("batches").toObject().value("review").toObject();
+        QCOMPARE(batch.value("state").toString(), QString("active"));
+        QVERIFY(cancel->isEnabled());
+        cancel->click();
+        QCOMPARE(read(dir.filePath("generation-manifest.json")), manifest);
+        QVERIFY(!cancel->isEnabled());
+        QVERIFY2(status->text().contains("Review changed"), qPrintable(status->text()));
+    }
+
     void conflictRequiresExplicitConfirmation()
     {
         QTemporaryDir dir; QVERIFY(prepare(dir.path()));

@@ -1,4 +1,5 @@
 #include "generation/workspace_io.h"
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -43,6 +44,7 @@ bool checkPath(const QString &workspace, const QString &relative, QString *error
         return fail(error, "Workspace must exist and paths must be portable relative paths");
     const QString absolute = QDir(workspace).absoluteFilePath(relative);
     QString cursor = QDir::cleanPath(absolute);
+    bool rechecking = false;
     while (true) {
         const QFileInfo info(cursor);
         bool link = info.isSymbolicLink();
@@ -52,18 +54,21 @@ bool checkPath(const QString &workspace, const QString &relative, QString *error
         link = link || (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT));
 #endif
         if (link) return fail(error, "Directory links and reparse points are forbidden: " + cursor);
-        if (info.exists()) {
-            if (cursor != absolute && !info.isDir()) return fail(error, "A path ancestor is a file: " + cursor);
-            const QDir parent(info.absolutePath());
-            for (const QString &entry : parent.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot))
-                if (entry.compare(info.fileName(), Qt::CaseInsensitive) == 0 && entry != info.fileName())
-                    return fail(error, "Path case alias is forbidden: " + cursor);
-        } else {
-            const QDir parent(info.absolutePath());
-            for (const QString &entry : parent.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot))
-                if (entry.compare(info.fileName(), Qt::CaseInsensitive) == 0)
-                    return fail(error, "Path case alias is forbidden: " + cursor);
+        const bool exists = info.exists();
+        if (exists && cursor != absolute && !info.isDir())
+            return fail(error, "A path ancestor is a file: " + cursor);
+        const QDir parentDir(info.absolutePath());
+        bool appeared = false;
+        for (const QString &entry : parentDir.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
+            if (entry.compare(info.fileName(), Qt::CaseInsensitive) != 0) continue;
+            if (entry != info.fileName() || (!exists && rechecking))
+                return fail(error, "Path case alias is forbidden: " + cursor);
+            appeared = !exists;
         }
+        // Another writer may have created the lock or its parent after the
+        // first lookup. Check this exact spelling again, including link checks.
+        rechecking = appeared;
+        if (appeared) continue;
         const QString parent = info.absolutePath();
         if (parent == cursor) break;
         cursor = parent;
@@ -82,6 +87,42 @@ bool read(const QString &workspace, const QString &relative, std::optional<QByte
     bytes = data;
     return true;
 }
+namespace {
+const auto manifestLockName = QStringLiteral("generation-manifest.json.lock");
+
+std::unique_ptr<QLockFile> tryManifestLock(const QString &path, int timeoutMs, QString *error)
+{
+    auto lock = std::make_unique<QLockFile>(path);
+    // A slow write must not lose its lock based on the file's age.
+    lock->setStaleLockTime(0);
+    if (lock->tryLock(timeoutMs)) return lock;
+    fail(error, lock->error() == QLockFile::LockFailedError
+                    ? QCoreApplication::translate("WorkspaceIo", "The workspace is busy. Try again.")
+                    : QCoreApplication::translate("WorkspaceIo", "Cannot lock the workspace manifest. Check write permissions."));
+    return {};
+}
+}
+
+std::unique_ptr<QLockFile> lockManifest(const QString &workspace, QString *error)
+{
+    if (!checkPath(workspace, manifestLockName, error)) return {};
+    return tryManifestLock(QDir(workspace).filePath(manifestLockName), 1500, error);
+}
+
+bool loadManifestSnapshot(const QString &workspace, QJsonObject &manifest, QString *error)
+{
+    if (!checkPath(workspace, manifestLockName, error)) return false;
+    const QString path = QDir(workspace).filePath(manifestLockName);
+    // Leave idle, possibly read-only workspaces untouched. If a lock exists,
+    // let QLockFile distinguish an active writer from a crashed process.
+    std::unique_ptr<QLockFile> guard;
+    if (QFileInfo::exists(path)) {
+        guard = tryManifestLock(path, 0, error);
+        if (!guard) return false;
+    }
+    return loadManifest(workspace, manifest, error);
+}
+
 bool transaction(const QString &workspace, const QMap<QString, QByteArray> &writes, QString *error)
 {
     struct Entry { QString path; std::optional<QByteArray> before; std::unique_ptr<QSaveFile> file; };

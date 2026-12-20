@@ -48,6 +48,10 @@ QMap<QString, QByteArray> fileHashes(const QString &root)
     }
     return hashes;
 }
+QStringList regenerationLocks(const QTemporaryDir &dir)
+{
+    return QDir(dir.filePath("reviews")).entryList({"regenerate.*.lock"}, QDir::Files | QDir::Hidden);
+}
 class ManualClient : public IAiClient {
 public:
     using IAiClient::IAiClient;
@@ -328,6 +332,41 @@ private slots:
         }
     }
 
+    void regenerateRechecksBeforeDispatch_data()
+    {
+        QTest::addColumn<bool>("replaceReview");
+        QTest::newRow("context-changed") << false;
+        QTest::newRow("review-replaced") << true;
+    }
+
+    void regenerateRechecksBeforeDispatch()
+    {
+        QFETCH(bool, replaceReview);
+        QTemporaryDir dir;
+        QString error;
+        const auto submitted = submitSession(dir.path(), &error);
+        QVERIFY2(submitted, qPrintable(error));
+        ManualClient *client = nullptr;
+        GenerationController controller([&](const AiProviderSettings &, QObject *parent) {
+            return client = new ManualClient(parent);
+        });
+        bool valid = true;
+        connect(&controller, &GenerationController::stateChanged, [&](GenerationController::State state) {
+            if (state != GenerationController::State::Generating) return;
+            if (replaceReview) {
+                QVERIFY2(openCompetingReview(dir.path(), &error), qPrintable(error));
+            } else {
+                valid = false;
+            }
+        });
+        QVERIFY(!controller.regenerate(document(), dir.path(), {}, ProjectScaffolder::Mode::ModulesOnly,
+                                       *submitted, [&](QString *) { return valid; }));
+        QVERIFY(client && client->last.requestId.isNull());
+        QCOMPARE(controller.state(), GenerationController::State::Failed);
+        QVERIFY(!controller.candidateBatch());
+        QVERIFY(regenerationLocks(dir).isEmpty());
+    }
+
     void staleAppendVersionRevert()
     {
         QTemporaryDir dir;
@@ -349,6 +388,11 @@ private slots:
         // A competing review advances the stored revision while the provider is running.
         auto fresh = openCompetingReview(dir.path(), &error);
         QVERIFY2(fresh.has_value(), qPrintable(error));
+        // Only the active request's lock may disappear when its stale reply arrives.
+        const auto locks = regenerationLocks(dir);
+        QCOMPARE(locks.size(), 1);
+        auto snapshot = fileHashes(dir.path());
+        QVERIFY(snapshot.remove("reviews/" + locks.first()));
 
         client->reply();
         QTRY_COMPARE(controller.state(), GenerationController::State::Failed);
@@ -368,7 +412,8 @@ private slots:
             else if (state == "cancelled") ++cancelled;
         }
         QCOMPARE(active, 2);
-        QCOMPARE(cancelled, 1);
+        QCOMPARE(cancelled, 0);
+        QCOMPARE(fileHashes(dir.path()), snapshot);
         QCOMPARE(batches.value(QStringLiteral("competing_gen")).toObject().value(QStringLiteral("state")).toString(),
                  QStringLiteral("active"));
 
@@ -424,6 +469,122 @@ private slots:
             QVERIFY(WorkspaceIo::loadManifest(dir.path(), manifest, &error));
             QVERIFY(manifest.value("batches").toObject().size() == 1);
         }
+    }
+
+    void concurrentRegeneration_data()
+    {
+        QTest::addColumn<QString>("outcome");
+        for (const char *outcome : {"cancel", "reset", "failure", "success", "destroy"})
+            QTest::newRow(outcome) << QString::fromLatin1(outcome);
+    }
+
+    void concurrentRegeneration()
+    {
+        QFETCH(QString, outcome);
+        QTemporaryDir dir;
+        QString error;
+        const auto submitted = submitSession(dir.path(), &error);
+        QVERIFY2(submitted.has_value(), qPrintable(error));
+        const auto before = fileHashes(dir.path());
+        const auto start = [&](GenerationController &controller) {
+            return controller.regenerate(document(), dir.path(), {}, ProjectScaffolder::Mode::ModulesOnly, *submitted);
+        };
+        ManualClient *firstClient = nullptr, *secondClient = nullptr;
+        QObject owner;
+        auto *first = new GenerationController([&](const AiProviderSettings &, QObject *parent) {
+            return firstClient = new ManualClient(parent);
+        }, &owner);
+        GenerationController second([&](const AiProviderSettings &, QObject *parent) {
+            return secondClient = new ManualClient(parent);
+        });
+        QVERIFY(start(*first));
+        QVERIFY(firstClient && !firstClient->last.requestId.isNull());
+        QVERIFY(!start(second));
+        QVERIFY(!secondClient || secondClient->last.requestId.isNull());
+        QCOMPARE(second.state(), GenerationController::State::Failed);
+        QVERIFY(second.errorMessage().contains("in progress"));
+        QCOMPARE(first->state(), GenerationController::State::Generating);
+
+        // Retry must not depend on an event loop processing deferred deletes.
+        bool releasedOnSignal = false;
+        connect(first, &GenerationController::stateChanged, [&] {
+            releasedOnSignal = regenerationLocks(dir).isEmpty();
+        });
+        if (outcome == "cancel") first->cancel();
+        else if (outcome == "reset") first->resetContext();
+        else if (outcome == "failure") emit firstClient->responseReady(firstClient->last.requestId, "invalid");
+        else if (outcome == "success") firstClient->reply();
+        else delete first;
+        if (outcome != "destroy") QVERIFY(releasedOnSignal);
+        if (outcome == "success") {
+            QCOMPARE(first->state(), GenerationController::State::Success);
+            QVERIFY(!start(second));
+            QVERIFY(!secondClient || secondClient->last.requestId.isNull());
+            return;
+        }
+        QCOMPARE(fileHashes(dir.path()), before);
+        QVERIFY(start(second));
+        QVERIFY(secondClient && !secondClient->last.requestId.isNull());
+        second.cancel();
+        QCOMPARE(fileHashes(dir.path()), before);
+    }
+
+    void regenerationLockCaseAlias()
+    {
+        QTemporaryDir dir;
+        QString error;
+        const auto submitted = submitSession(dir.path(), &error);
+        QVERIFY2(submitted, qPrintable(error));
+        ManualClient *client = nullptr;
+        GenerationController controller([&](const AiProviderSettings &, QObject *parent) {
+            return client = new ManualClient(parent);
+        });
+        const auto start = [&] {
+            return controller.regenerate(document(), dir.path(), {}, ProjectScaffolder::Mode::ModulesOnly, *submitted);
+        };
+        QVERIFY(start());
+        const auto locks = regenerationLocks(dir);
+        QCOMPARE(locks.size(), 1);
+        controller.cancel();
+        QFile alias(dir.filePath("reviews/" + locks.first().toUpper()));
+        QVERIFY(alias.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        alias.close();
+        client = nullptr;
+        const auto before = fileHashes(dir.path());
+        QVERIFY(!start());
+        QVERIFY(!client || client->last.requestId.isNull());
+        QVERIFY(controller.errorMessage().contains("Cannot lock"));
+        QCOMPARE(fileHashes(dir.path()), before);
+    }
+
+    void distinctSubmissionsCanRegenerate()
+    {
+        QTemporaryDir dir;
+        QString error;
+        const auto submitted = submitSession(dir.path(), &error);
+        QVERIFY2(submitted, qPrintable(error));
+        ManualClient *firstClient = nullptr, *secondClient = nullptr;
+        GenerationController first([&](const AiProviderSettings &, QObject *parent) {
+            return firstClient = new ManualClient(parent);
+        });
+        GenerationController second([&](const AiProviderSettings &, QObject *parent) {
+            return secondClient = new ManualClient(parent);
+        });
+        constexpr auto mode = ProjectScaffolder::Mode::ModulesOnly;
+        QVERIFY(first.regenerate(document(), dir.path(), {}, mode, *submitted));
+        auto other = openCompetingReview(dir.path(), &error);
+        QVERIFY2(other, qPrintable(error));
+        QVERIFY(ReviewStore::saveComment(dir.path(), *other, currentAnchor(*other), "other feedback", {}, &error));
+        QVERIFY(ReviewStore::submit(dir.path(), *other, &error));
+        QVERIFY(second.regenerate(document(), dir.path(), {}, mode, *other));
+        QVERIFY(secondClient && !secondClient->last.requestId.isNull());
+        QCOMPARE(regenerationLocks(dir).size(), 2);
+        firstClient->reply();
+        QCOMPARE(first.state(), GenerationController::State::Failed);
+        QCOMPARE(regenerationLocks(dir).size(), 1);
+        secondClient->reply();
+        QCOMPARE(second.state(), GenerationController::State::Success);
+        QVERIFY(regenerationLocks(dir).isEmpty());
     }
 
     void cancellation()
@@ -546,7 +707,7 @@ private slots:
             QCOMPARE(factoryCalls, 0);
             QVERIFY(controller.errorMessage().contains("context changed", Qt::CaseInsensitive));
         }
-        // Second-call guard failure: pending reply ends in Failed with no persist.
+        // Invalidate the context after dispatch. A pending reply must not be saved.
         {
             QTemporaryDir dir;
             QString error;
@@ -558,18 +719,18 @@ private slots:
             });
             int regenerated = 0;
             connect(&controller, &GenerationController::candidateRegenerated, [&] { ++regenerated; });
-            int guardCalls = 0;
+            bool valid = true;
             const auto before = fileHashes(dir.path() + "/generated-project");
             QVERIFY(controller.regenerate(document(), dir.path(), {}, ProjectScaffolder::Mode::ModulesOnly, *submitted,
                 [&](QString *guardError) {
-                    if (++guardCalls == 2) {
+                    if (!valid) {
                         if (guardError) *guardError = QStringLiteral("selection moved");
                         return false;
                     }
                     return true;
                 }));
             QCOMPARE(controller.state(), GenerationController::State::Generating);
-            QCOMPARE(guardCalls, 1);
+            valid = false;
             client->reply();
             QTRY_COMPARE(controller.state(), GenerationController::State::Failed);
             QCOMPARE(regenerated, 0);

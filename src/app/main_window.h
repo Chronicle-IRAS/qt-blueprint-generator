@@ -1,9 +1,6 @@
 #pragma once
 
 #include <QMainWindow>
-#include <QHash>
-#include <QPair>
-#include <QPointF>
 #include <QString>
 #include <QStringList>
 #include <QTranslator>
@@ -13,8 +10,10 @@
 #include "app/blueprint_v2_history.h"
 #include "app/blueprint_v2_layout.h"
 #include "app/generation_controller.h"
+#include "app/generation_plan_dialog.h"
 #include "generation/review_store.h"
 #include "ui/theme.h"
+#include "workspace/build_service.h"
 #include <QPointer>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -25,30 +24,24 @@ class BlueprintV2EditDialog;
 class BlueprintV2LayoutStore;
 class QFileSystemWatcher;
 
-class BlueprintScene;
 class BlueprintV2Reader;
 enum class BlueprintV2TransportOutcome;
 class BlueprintV2View;
-class QStackedWidget;
-class BuildService;
+class BlueprintWelcomePanel;
+class RuntimeLauncher;
 class WorkspaceBrowserWidget;
 class CandidateReviewDialog;
-class ExternalCodeDialog;
 class QLabel;
-class NodePropertiesEditor;
 class QAction;
 class QDockWidget;
 class QEvent;
 class QCloseEvent;
 class QFormLayout;
-class QGraphicsItem;
-class QGraphicsView;
 class QLineEdit;
 class QMenu;
 class QPlainTextEdit;
 class QPushButton;
 class QToolBar;
-class QToolButton;
 
 class MainWindow final : public QMainWindow
 {
@@ -59,23 +52,15 @@ public:
     explicit MainWindow(GenerationController::ClientFactory factory, QWidget *parent = nullptr);
     ~MainWindow() override;
 
-    bool addNodeOfType(NodeType type);
-    // Places a node with its top left corner at scenePosition; the toolbar entry keeps
-    // using the view centre through addNodeOfType().
-    bool addNodeOfTypeAt(NodeType type, const QPointF &scenePosition);
-    const BlueprintDocument &document() const;
-    BlueprintScene *scene() const;
-    QGraphicsView *graphicsView() const;
-    bool newProject();
-    bool openProject(const QString &projectDirectory);
     void createV2Project(const QString &directory,
                          const QString &projectId,
                          const QString &projectName,
                          const QString &targetId,
                          const QJsonObject &registry);
     void openV2Project(const QString &directory, const QString &trustedBundlePath = {});
+    void openOfflineExample(const QString &parentDirectory);
+    bool createOutputFolders(const QString &parentDirectory);
     bool isV2Mode() const { return m_v2Mode; }
-    void exitV2Mode();
     bool saveV2Layout();
     bool isV2SemanticModified() const { return m_v2Mode && !m_v2Edits.isEmpty(); }
     bool isV2LayoutModified() const { return m_v2Mode && m_v2LayoutDirty; }
@@ -119,13 +104,14 @@ protected:
 
 private:
     void chooseNewV2Project();
-    void chooseOpenV2Project();
+    void chooseOpenV2Project(const QString &suggestedDirectory = {});
     void updateModePermissions();
     bool isV2WriteInFlight() const;
     void cancelV2Load();
     void cancelV2Compile();
     void cancelV2Catalog();
-    void startV2Compile();
+    void startV2Compile(bool reportSuccess = false);
+    void showCheckStatus(const QString &message);
     void startV2Catalog();
     void finishV2Compile(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
     void finishV2Catalog(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
@@ -138,7 +124,6 @@ private:
     void clearV2Resume();
     void updateV2LayoutUi();
     bool confirmV2Transition(std::function<void()> resume);
-    void leaveV2Mode();
     bool canUseV2BuildExport() const;
     QString selectedV2NodeId() const;
     void invalidateV2GenerationContext(const QString &reason = {}, bool clearCompiledPlan = true, bool showFeedback = true);
@@ -146,7 +131,7 @@ private:
     void updateV2BlueprintWatcher();
     void clearV2BlueprintWatcher();
     void onV2BlueprintDiskChanged();
-    enum class V2LayoutNotice { None, OpenFailed, Saved, SaveFailed };
+    enum class V2LayoutNotice { None, OpenFailed, SaveFailed };
     enum class V2CompileState { None, UnsavedDraft, Uncertain, Compiling, Compiled, Failed };
     enum class V2PreviewSource { None, EditDialog, Topology };
     struct PendingV2Preview {
@@ -163,6 +148,7 @@ private:
         QJsonObject registry;
     };
     struct PendingV2Compile {
+        bool reportSuccess = false;
         quint64 compileSerial = 0;
         quint64 projectEpoch = 0;
         quint64 documentEpoch = 0;
@@ -203,6 +189,8 @@ private:
         QString unitIrSha256;
         QString workspace;
         QString nodeId;
+        AiProviderSettings provider;
+        bool resumedWithoutPlan = false;
     };
     bool verifyV2SessionContext(const V2GenerationSession &session, QString *error, bool invalidateOnFailure);
     QJsonObject m_v2Registry, m_pendingV2Registry, m_v2Baseline, m_v2Accepted;
@@ -237,10 +225,8 @@ private:
     BlueprintV2Reader *m_v2CatalogReader = nullptr;
     QFileSystemWatcher *m_v2BlueprintWatcher = nullptr;
     BlueprintV2View *m_v2View = nullptr;
-    QStackedWidget *m_canvasStack = nullptr;
-    QAction *m_newV2Action = nullptr, *m_openV2Action = nullptr, *m_exitV2Action = nullptr, *m_saveV2LayoutAction = nullptr;
+    QAction *m_newV2Action = nullptr, *m_openV2Action = nullptr, *m_saveV2LayoutAction = nullptr;
     bool m_v2Mode = false;
-    bool m_legacyPropertiesVisible = true, m_legacyBuildVisible = true;
     QString m_v2Directory, m_v2CanonicalDirectory, m_pendingV2Directory;
     QString m_pendingV2SaveSourceText, m_pendingV2SaveExpectedSha256;
     QString m_pendingV2SaveAsDirectory, m_pendingV2SaveAsSourceText, m_pendingV2SaveAsExpectedSha256;
@@ -248,9 +234,11 @@ private:
     std::function<bool()> m_createOriginUnchanged;
     QString m_v2BaselineSourceText, m_v2BaselineSha256;
     quint64 m_v2LoadSerial = 0;
+    bool m_creatingExample = false;
     V2CompileState m_v2CompileState = V2CompileState::None;
     QString m_v2CompileError;
     QString m_v2CompileErrorCode;
+    QJsonObject m_v2CompileDiagnostic;
     QString m_v2LastGenerationError;
     std::optional<PendingV2Catalog> m_v2PendingCatalog;
     std::optional<PendingV2Compile> m_v2PendingCompile;
@@ -262,88 +250,83 @@ private:
     void retranslateUi();
     void updateLanguageActions();
     void updateThemeActions();
-    void showCanvasContextMenu(QGraphicsItem *target, const QPoint &screenPosition,
-                               const QPointF &scenePosition);
-    void cancelConnection();
-    void editNodeFromCanvas(const QString &nodeId);
-    void applyProperties();
-    void updatePropertyEditor();
     void applyWorkspacePathEdit();
     void browseWorkspace();
     void finishAbortedWorkspaceOperationClick();
     bool prepareWorkspaceOperation();
     void startBuild();
+    void invalidateBuild();
+    void runApplication();
+    void prepareOutputFolders();
+    void showGenerationPlan();
+    void advanceGenerationPlan();
+    void finishPlannedReview(const QString &nodeId, const QString &sessionId);
+    struct GenerationPlan {
+        QVector<GenerationPlanDialog::Request> remaining;
+        QString workspace;
+        QString sourceIdentity;
+        AiProviderSettings provider;
+        quint64 projectEpoch, documentEpoch, semanticEpoch;
+        int total = 0;
+    };
+    std::optional<GenerationPlan> m_plan;
+    QAction *m_planAction = nullptr;
+    QAction *m_checkAction = nullptr;
+    QAction *m_prepareOutputAction = nullptr;
     void exportProject();
     void resetWindowLayout();
     void appendBuildLog(const QString &text);
-    QString selectedNodeId() const;
-    void startGeneration(ProjectScaffolder::Mode mode);
-    void resumeReview();
+    void startGeneration();
+    void generateNode(const QString &nodeId);
+    void resumeReview(const QString &requestedNode = {}, bool example = false,
+                      std::optional<AiProviderSettings> plannedProvider = {});
     void openReviewDialog(const BlueprintDocument &snapshot,
                           const QString &workspace,
                           ProjectScaffolder::Mode mode,
                           ReviewSession session,
-                          std::optional<V2GenerationSession> v2Session);
+                          const V2GenerationSession &v2Session);
     void updateGenerationUi();
     void showValidationDiagnostics();
     void invalidateGenerationContext();
-    void markProjectSaved();
     void updateProjectTitle();
-    bool confirmProjectTransition();
     bool chooseSaveProjectDirectory();
-    void chooseOpenProjectDirectory();
     void resetProjectGenerationContext();
-    void showExternalCodeManagement();
-    void invalidateExternalCodeContext();
-
-    BlueprintDocument m_document;
-    BlueprintDocument m_savedDocument;
-    QHash<QString, QPointF> m_savedLayout;
-    QString m_projectDirectory;
-    bool m_replacingProject = false;
+    QString restoreExampleWorkspace(bool leavingExample);
+    void clearExampleReviewProgress();
+    void showExampleReviewProgress();
     QMenu *m_fileMenu = nullptr;
-    QAction *m_newProjectAction = nullptr;
-    QAction *m_openProjectAction = nullptr;
+    BlueprintWelcomePanel *m_welcome = nullptr;
+    bool isOfflineContext(const QString &workspace) const;
+    bool m_offlineProject = false;
+    QString m_checkedWorkspace;
+    bool m_offlineWorkspace = false;
+    QString m_exampleWorkspace;
+    QString m_exampleProgress;
+    QAction *m_reviewCompute = nullptr;
+    QAction *m_reviewResult = nullptr;
     QAction *m_saveProjectAction = nullptr;
     QAction *m_saveProjectAsAction = nullptr;
     BlueprintDocument m_generationSnapshot;
     GenerationController *m_generationController = nullptr;
     QPointer<CandidateReviewDialog> m_reviewDialog;
-    QPointer<ExternalCodeDialog> m_externalCodeDialog;
     bool m_reviewRegenerating = false;
     quint64 m_projectEpoch = 0;
     QAction *m_generateAction = nullptr;
-    QAction *m_generateLegacyAction = nullptr;
     QAction *m_cancelGenerationAction = nullptr;
     QAction *m_resumeReviewAction = nullptr;
     QLabel *m_generationStatus = nullptr;
     QString m_generationNodeId;
     QTranslator m_translator;
     QString m_currentLanguage = QStringLiteral("en");
-    BlueprintScene *m_scene = nullptr;
-    QGraphicsView *m_view = nullptr;
     QToolBar *m_blueprintToolbar = nullptr;
-    QToolButton *m_addNodeButton = nullptr;
-    QMenu *m_addNodeMenu = nullptr;
-    QVector<QPair<NodeType, QAction *>> m_addNodeActions;
-    QLineEdit *m_connectionLabelEdit = nullptr;
-    QAction *m_deleteAction = nullptr;
-    QAction *m_connectAction = nullptr;
-    QAction *m_cancelConnectionAction = nullptr;
-    QAction *m_toolbarUndoAction = nullptr;
-    QAction *m_toolbarRedoAction = nullptr;
     QAction *m_toolbarBuildAction = nullptr;
     QAction *m_toolbarExportAction = nullptr;
     QMenu *m_editMenu = nullptr;
     QAction *m_menuUndoAction = nullptr;
     QAction *m_menuRedoAction = nullptr;
     QMenu *m_viewMenu = nullptr;
-    QAction *m_selectAllAction = nullptr;
-    QAction *m_fitViewAction = nullptr;
-    QAction *m_resetViewAction = nullptr;
     QMenu *m_aiMenu = nullptr;
     QAction *m_aiSettingsAction = nullptr;
-    QAction *m_propertiesDockAction = nullptr;
     QAction *m_buildDockAction = nullptr;
     QAction *m_workspaceDockAction = nullptr;
     QAction *m_resetLayoutAction = nullptr;
@@ -354,11 +337,11 @@ private:
     QAction *m_lightThemeAction = nullptr;
     QAction *m_darkThemeAction = nullptr;
     EditorTheme::Theme m_theme = EditorTheme::Theme::Light;
-    QDockWidget *m_propertiesDock = nullptr;
-    NodePropertiesEditor *m_nodePropertiesEditor = nullptr;
-    QPushButton *m_applyPropertiesButton = nullptr;
-    QPushButton *m_manageExternalCodeButton = nullptr;
     BuildService *m_buildService = nullptr;
+    RuntimeLauncher *m_runtime = nullptr;
+    std::optional<BuildRequest> m_pendingBuild;
+    QAction *m_runAction = nullptr;
+    QAction *m_stopAction = nullptr;
     QDockWidget *m_buildDock = nullptr;
     QDockWidget *m_workspaceDock = nullptr;
     WorkspaceBrowserWidget *m_workspaceBrowser = nullptr;
@@ -371,6 +354,11 @@ private:
     bool m_deferredWorkspaceEdit = false;
     QLineEdit *m_buildDirectoryEdit = nullptr;
     QLineEdit *m_exportTargetEdit = nullptr;
+    QPushButton *m_browseBuild = nullptr;
+    QPushButton *m_browseExport = nullptr;
+    QPushButton *m_advancedBuild = nullptr;
+    QPushButton *m_openBuildFolder = nullptr;
+    QString m_lastBuildDirectory;
     QLineEdit *m_cmakeExecutableEdit = nullptr;
     QLineEdit *m_configureArgumentsEdit = nullptr;
     QPushButton *m_buildProjectButton = nullptr;

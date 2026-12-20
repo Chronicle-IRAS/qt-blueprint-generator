@@ -1,4 +1,6 @@
+#include "generation/generation_service.h"
 #include "generation/project_scaffolder.h"
+#include "generation/workspace_io.h"
 #include "workspace/external_code_importer.h"
 #include "workspace/build_service.h"
 #include "workspace/project_exporter.h"
@@ -32,6 +34,15 @@
 #endif
 
 namespace {
+bool showBuildPanel(MainWindow &window)
+{
+    window.show();
+    auto *toggle = window.findChild<QAction *>(QStringLiteral("buildExportDockAction"));
+    if (!toggle) return false;
+    if (!toggle->isChecked()) toggle->trigger();
+    return toggle->isChecked();
+}
+
 BlueprintDocument blueprint()
 {
     BlueprintDocument document;
@@ -129,6 +140,7 @@ class ProjectExporterTest final : public QObject
 
 private slots:
     void rejectsNonEmptyTarget();
+    void refusesInFlightAcceptanceAndAllowsRetry();
     void preservesEveryMappedFileHash();
     void exportsVerifiedExternalSources();
     void rejectsMalformedInputsAndMappingCollisions();
@@ -136,6 +148,7 @@ private slots:
     void commitFailureRemovesStagingAndLeavesTargetEmpty();
     void failedBackupRestorationRetainsBothRecoveryDirectories();
     void buildServiceStopsAfterFailedConfigure();
+    void buildServiceExcludesAiApiKeyFromBothStages();
     void buildServiceConfiguresAndBuildsGeneratedProject();
     void buildServiceRejectsOwnedCmakeArguments_data();
     void buildServiceRejectsOwnedCmakeArguments();
@@ -438,7 +451,7 @@ void ProjectExporterTest::mainWindowClickBuildAfterCancelledWorkspaceEdit()
     QTest::keyClicks(editor, QStringLiteral(" local"));
     QVERIFY(browser->hasUnsavedChanges());
     window.resize(1800, 900);
-    window.show();
+    QVERIFY(showBuildPanel(window));
     QVERIFY(window.isVisible());
     QVERIFY(button->isVisible());
 
@@ -505,7 +518,7 @@ void ProjectExporterTest::mainWindowAbortedBuildClickAppliesWorkspaceEdit()
     QVERIFY(browser->setWorkspacePath(first));
     pathEdit->setText(first);
     buildEdit->setText(root.filePath(QStringLiteral("build")));
-    window.show();
+    QVERIFY(showBuildPanel(window));
     pathEdit->setFocus();
     QTRY_VERIFY(pathEdit->hasFocus());
     pathEdit->selectAll();
@@ -545,7 +558,7 @@ void ProjectExporterTest::mainWindowLostBuildMouseGrabAppliesWorkspaceEdit()
     QVERIFY(pathEdit && browser && button && log);
     QVERIFY(browser->setWorkspacePath(first));
     pathEdit->setText(first);
-    window.show();
+    QVERIFY(showBuildPanel(window));
     pathEdit->setFocus();
     QTRY_VERIFY(pathEdit->hasFocus());
     pathEdit->selectAll();
@@ -575,7 +588,7 @@ void ProjectExporterTest::mainWindowExportClickKeepsPathEditBehavior()
     QVERIFY(pathEdit && browser && exportButton);
     QVERIFY(browser->setWorkspacePath(first));
     pathEdit->setText(first);
-    window.show();
+    QVERIFY(showBuildPanel(window));
     QVERIFY(exportButton->isVisible());
     pathEdit->setFocus();
     QTRY_VERIFY(pathEdit->hasFocus());
@@ -825,7 +838,7 @@ void ProjectExporterTest::mainWindowClickExportAfterCancelledWorkspaceEdit()
     editor->selectAll();
     editor->insertPlainText(QStringLiteral("int value = 2;\n"));
     window.resize(1800, 900);
-    window.show();
+    QVERIFY(showBuildPanel(window));
     QVERIFY(button->isVisible());
     pathEdit->setFocus();
     QTRY_VERIFY(pathEdit->hasFocus());
@@ -898,6 +911,56 @@ void ProjectExporterTest::rejectsNonEmptyTarget()
     QVERIFY(!ProjectExporter::exportProject(workspace, target, &error));
     QCOMPARE(readFile(QDir(target).filePath(QStringLiteral("keep.txt"))), QByteArray("keep"));
     QCOMPARE(fileHashes(target).size(), 1);
+}
+
+void ProjectExporterTest::refusesInFlightAcceptanceAndAllowsRetry()
+{
+    QTemporaryDir root;
+    const QString workspace = root.filePath(QStringLiteral("workspace"));
+    const QString target = root.filePath(QStringLiteral("export"));
+    QVERIFY(QDir().mkpath(workspace));
+    QVERIFY(QDir().mkpath(target));
+    QString error;
+    QVERIFY2(ProjectScaffolder::create(blueprint(), workspace, &error), qPrintable(error));
+    const QString path = QStringLiteral("src/modules/page/implementation/page.cpp");
+    const QString source = QDir(workspace).filePath("generated-project/" + path);
+    GenerationResult result{"page", "initial", {{path, {}, "// old"}}};
+    QVERIFY2(GenerationService::persistCandidate(workspace, "first", result, "model", "prompt", &error), qPrintable(error));
+    const auto first = GenerationService::previewCandidate(workspace, "first", "page", path, &error);
+    QVERIFY2(first, qPrintable(error));
+    QVERIFY2(GenerationService::acceptCandidate(workspace, *first, false, {}, &error), qPrintable(error));
+    result.files.first().content = "// new";
+    QVERIFY2(GenerationService::persistCandidate(workspace, "second", result, "model", "prompt", &error), qPrintable(error));
+    const auto second = GenerationService::previewCandidate(workspace, "second", "page", path, &error);
+    QVERIFY2(second, qPrintable(error));
+
+    {
+        // Pause acceptance between the source and manifest commits.
+        const auto writer = WorkspaceIo::lockManifest(workspace, &error);
+        QVERIFY2(writer, qPrintable(error));
+        QVERIFY(writeFile(source, second->candidateContent));
+        const auto before = fileHashes(workspace);
+        const auto entries = QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot;
+        const auto siblings = QDir(root.path()).entryList(entries);
+        QVERIFY(!ProjectExporter::exportProject(workspace, target, &error));
+        QVERIFY2(error.contains("busy"), qPrintable(error));
+        QCOMPARE(fileHashes(workspace), before);
+        QVERIFY(QDir(target).exists() && QDir(target).entryList(entries).isEmpty());
+        QCOMPARE(QDir(root.path()).entryList(entries), siblings);
+        QVERIFY(writeFile(source, first->candidateContent));
+    }
+    QVERIFY2(GenerationService::acceptCandidate(workspace, *second, false, {}, &error), qPrintable(error));
+    QVERIFY2(ProjectExporter::exportProject(workspace, target, &error), qPrintable(error));
+    QCOMPARE(readFile(QDir(target).filePath(path)), second->candidateContent);
+    QCOMPARE(readFile(QDir(target).filePath("generation-manifest.json")),
+             readFile(QDir(workspace).filePath("generation-manifest.json")));
+
+    // A deliberate local edit is still exported even if its accepted hash differs.
+    const QString edited = root.filePath(QStringLiteral("edited"));
+    QVERIFY(QDir().mkpath(edited));
+    QVERIFY(writeFile(source, "// manual"));
+    QVERIFY2(ProjectExporter::exportProject(workspace, edited, &error), qPrintable(error));
+    QCOMPARE(readFile(QDir(edited).filePath(path)), QByteArray("// manual"));
 }
 
 void ProjectExporterTest::exportsVerifiedExternalSources()
@@ -1061,6 +1124,63 @@ void ProjectExporterTest::buildServiceStopsAfterFailedConfigure()
     QVERIFY(result.configureExitCode != 0);
     QVERIFY(result.standardOutput.contains(QStringLiteral("CMakeLists"))
             || result.standardError.contains(QStringLiteral("CMakeLists")));
+}
+
+void ProjectExporterTest::buildServiceExcludesAiApiKeyFromBothStages()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    BuildRequest request;
+    request.sourceDirectory = root.filePath(QStringLiteral("source"));
+    request.buildDirectory = root.filePath(QStringLiteral("build"));
+    request.cmakeExecutable = QString::fromUtf8(TASK9_CMAKE_COMMAND);
+    request.configureArguments = configureArguments();
+    const QDir source(request.sourceDirectory);
+    QVERIFY(writeFile(source.filePath(QStringLiteral("CMakeLists.txt")), R"cmake(
+cmake_minimum_required(VERSION 3.22)
+project(EnvironmentCheck LANGUAGES NONE)
+include(check.cmake)
+add_custom_target(check_environment ALL
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake"
+    VERBATIM)
+)cmake"));
+    QVERIFY(writeFile(source.filePath(QStringLiteral("check.cmake")), R"cmake(
+if(DEFINED ENV{BLUEPRINT_AI_API_KEY})
+    message(FATAL_ERROR "Unexpected AI credential in child environment")
+endif()
+if(NOT "$ENV{BLUEPRINT_TEST_BUILD_MARKER}" STREQUAL "preserved")
+    message(FATAL_ERROR "Missing build environment marker")
+endif()
+if(CMAKE_SCRIPT_MODE_FILE)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/build.checked" "ok")
+endif()
+)cmake"));
+
+    const auto previousKey = qgetenv("BLUEPRINT_AI_API_KEY");
+    const auto previousMarker = qgetenv("BLUEPRINT_TEST_BUILD_MARKER");
+    const auto restore = qScopeGuard([&] {
+        if (previousKey.isNull())
+            qunsetenv("BLUEPRINT_AI_API_KEY");
+        else
+            qputenv("BLUEPRINT_AI_API_KEY", previousKey);
+        if (previousMarker.isNull())
+            qunsetenv("BLUEPRINT_TEST_BUILD_MARKER");
+        else
+            qputenv("BLUEPRINT_TEST_BUILD_MARKER", previousMarker);
+    });
+    QVERIFY(qputenv("BLUEPRINT_AI_API_KEY", "fake-test-only"));
+    QVERIFY(qputenv("BLUEPRINT_TEST_BUILD_MARKER", "preserved"));
+
+    BuildService service;
+    QSignalSpy finished(&service, &BuildService::finished);
+    QString error;
+    QVERIFY2(service.start(request, &error), qPrintable(error));
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 30000);
+    const auto result = qvariant_cast<BuildResult>(finished.first().first());
+    QVERIFY2(result.success, qPrintable(result.error));
+    QCOMPARE(readFile(QDir(request.buildDirectory).filePath(QStringLiteral("build.checked"))),
+             QByteArray("ok"));
+    QVERIFY(qgetenv("BLUEPRINT_AI_API_KEY") == "fake-test-only");
 }
 
 void ProjectExporterTest::buildServiceConfiguresAndBuildsGeneratedProject()

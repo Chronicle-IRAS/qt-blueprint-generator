@@ -1,11 +1,10 @@
-#include "editor/blueprint_scene.h"
 #include "generation/ir_compiler.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
-#include <QUndoStack>
+#include "blueprint/blueprint_project_store.h"
 #include <QtTest>
 
 #include <algorithm>
@@ -172,11 +171,15 @@ void IrCompilerTest::sortsModulesAndProducesCanonicalJson()
 void IrCompilerTest::layoutChangesDoNotAffectIr()
 {
     BlueprintDocument document = documentWithChain();
-    QUndoStack undoStack;
-    BlueprintScene scene(&document, &undoStack);
     const QByteArray before = IrCompiler::toCanonicalJson(IrCompiler::compile(document));
 
-    QVERIFY(scene.moveNode(QStringLiteral("current"), QPointF(420.0, -75.0)));
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QVERIFY(BlueprintProjectStore::save(root.path(), document, {{"current", QPointF(420.0, -75.0)}}));
+    auto loaded = BlueprintProjectStore::load(root.path());
+    QVERIFY(loaded.has_value());
+    QCOMPARE(loaded->layout.value("current"), QPointF(420.0, -75.0));
+    document = loaded->document;
     const QByteArray after = IrCompiler::toCanonicalJson(IrCompiler::compile(document));
 
     QCOMPARE(after, before);

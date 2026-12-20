@@ -2,7 +2,8 @@
 #include <QDialog>
 #include <QJsonArray>
 #include <QJsonObject>
-#include <functional>
+class QCheckBox;
+class QComboBox;
 class QLineEdit;
 class QLabel;
 class QPushButton;
@@ -19,14 +20,16 @@ signals:
 private:
     struct Field {
         QLineEdit *input = nullptr;
+        QComboBox *type = nullptr;
+        QCheckBox *boolean = nullptr;
         QJsonObject target;
         QString current;
-        QString original;
-        bool hasOriginal = false;
-        bool literal = false;
+        QString value() const;
     };
     QList<Field> m_fields;
+    QJsonObject m_baseline;
     QJsonArray m_pending;
+    QWidget *m_formContents;
     QLabel *m_error;
     QPushButton *m_apply;
 protected:

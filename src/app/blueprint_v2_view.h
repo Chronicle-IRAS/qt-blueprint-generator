@@ -25,6 +25,7 @@ class QPushButton;
 class QResizeEvent;
 class QShowEvent;
 class QSplitter;
+class QToolButton;
 class QTreeWidget;
 struct BlueprintV2GroupDragState;
 struct BlueprintV2PortDragState;
@@ -78,8 +79,9 @@ public:
     void setLayoutSaveState(bool enabled, bool modified, const QString &status = {});
 
     void setEditState(bool writable, bool busy, const QString &reason = {});
-    void setGenerationCapability(bool available, const QString &hint = {});
+    void setGenerationCapability(bool available, const QString &hint = {}, const QJsonObject &diagnostic = {});
     void setOperationStatus(const QString &text);
+    QString operationStatus() const;
     void setLayoutStatus(const QString &text);
 
     // P2D canvas editor state & catalog contract.
@@ -87,9 +89,8 @@ public:
     void setEditorState(bool editable, bool canUndo, bool canRedo, const QString &error = {});
 
 signals:
-    void editRequested();
     void saveLayoutRequested();
-    void layoutChanged();
+    void layoutChanged(bool appliedPendingPlacement = false);
     void selectionChanged();
     void topologyRequested(const QJsonArray &edits);
     void undoRequested();
@@ -104,10 +105,14 @@ protected:
 private:
     bool isTopologyEditable() const;
     bool canEditProperties() const;
+    void showDocumentControls(bool visible);
     void rebuildScene(bool preservePositions, bool preserveSelection, bool preserveViewport,
                       const BlueprintV2Layout *savedLayout);
     void clearSceneItems();
     void showSelection();
+    void refreshFindMatches();
+    void updateFindStatus(int selectedIndex);
+    void showFindResult(int direction);
     void updateBannerAndButtons();
     void retranslateUi();
     void rebuildNodeLibraryCategories();
@@ -120,6 +125,9 @@ private:
     void requestUndo();
     void requestRedo();
     void requestEditPropertiesForNode(int sourceIndex);
+    void requestAddEdge(const QString &fromNodeId, const QString &fromPortId,
+                        const QString &toNodeId, const QString &toPortId);
+    void locateMissingInput();
     void beginPortDrag(int sourceNodeIndex, int sourcePortIndex);
     void updatePortDrag(const QPointF &scenePos);
     void finishPortDrag(const QPointF &scenePos);
@@ -139,6 +147,7 @@ private:
     bool m_hasDocument = false;
 
     QSplitter *m_mainSplitter = nullptr;
+    QSplitter *m_details = nullptr;
     QWidget *m_nodeLibraryPanel = nullptr;
     QLabel *m_libraryTitle = nullptr;
     QComboBox *m_libraryCategoryCombo = nullptr;
@@ -148,11 +157,23 @@ private:
 
     QGraphicsScene *m_scene = nullptr;
     QGraphicsView *m_view = nullptr;
+    QLabel *m_portDragHint = nullptr;
     QLabel *m_propertiesTitle = nullptr;
-    QPushButton *m_editPropertiesButton = nullptr;
     QPlainTextEdit *m_properties = nullptr;
     QPlainTextEdit *m_diagnostics = nullptr;
     QLabel *m_banner = nullptr;
+    QToolButton *m_findButton = nullptr;
+    QToolButton *m_fitButton = nullptr;
+    QWidget *m_findBar = nullptr;
+    QLineEdit *m_findEdit = nullptr;
+    QLabel *m_findStatus = nullptr;
+    QToolButton *m_findPrevious = nullptr;
+    QToolButton *m_findNext = nullptr;
+    QToolButton *m_findClose = nullptr;
+    QVector<int> m_findMatches;
+    QLabel *m_missingInputHint = nullptr;
+    QPushButton *m_locateInputButton = nullptr;
+    QPushButton *m_connectInputButton = nullptr;
     QLabel *m_status = nullptr;
     QLabel *m_layoutStatus = nullptr;
     QLabel *m_editorErrorLabel = nullptr;
@@ -183,6 +204,7 @@ private:
     QString m_editorError;
     bool m_generationAvailable = false;
     QString m_generationHint;
+    BlueprintV2IncidentEdgeInfo m_missingConnection;
 
     bool m_layoutSaveEnabled = false;
     bool m_layoutDirty = false;

@@ -1,9 +1,11 @@
 #include "workspace/build_service.h"
+#include "workspace/workspace_file_policy.h"
 
 #include <QDir>
 #include <QFileInfo>
 #include <QPointer>
 #include <QProcess>
+#include <QProcessEnvironment>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -129,6 +131,10 @@ bool BuildService::start(const BuildRequest &request, QString *error)
         return fail(error, QStringLiteral("A build is already running"));
     if (request.cmakeExecutable.trimmed().isEmpty())
         return fail(error, QStringLiteral("CMake executable must not be empty"));
+    if (!WorkspaceFilePolicy::validatePathSpelling(request.cmakeExecutable, error)
+        || !WorkspaceFilePolicy::validatePathSpelling(request.sourceDirectory, error)
+        || !WorkspaceFilePolicy::validatePathSpelling(request.buildDirectory, error))
+        return false;
     if (!validConfigureArguments(request.configureArguments, error))
         return false;
     if (!safeAbsolutePath(request.sourceDirectory, true, error)
@@ -165,6 +171,9 @@ void BuildService::startStage(BuildStage stage)
         arguments = {QStringLiteral("--build"), m_request.buildDirectory};
         arguments.append(m_request.buildArguments);
     }
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.remove(QStringLiteral("BLUEPRINT_AI_API_KEY"));
+    m_process->setProcessEnvironment(environment);
     m_process->start(m_request.cmakeExecutable, arguments);
 }
 

@@ -2,8 +2,6 @@
 
 #include "blueprint/blueprint_project_store.h"
 #include "blueprint/blueprint_serializer.h"
-#include "editor/blueprint_scene.h"
-#include "editor/node_item.h"
 #include "generation/ir_compiler.h"
 
 #include <QCryptographicHash>
@@ -81,7 +79,7 @@ class BlueprintProjectStoreTest : public QObject
     Q_OBJECT
 private slots:
     void roundtripPreservesSemanticsAndPositions();
-    void missingAndPartialLayoutUseSceneDefaults();
+    void missingAndPartialLayoutPreserveDocument();
     void malformedLayout_data();
     void malformedLayout();
     void invalidTechnicalDocuments_data();
@@ -92,10 +90,6 @@ private slots:
     void linksAreRejected();
     void failedCommitRestoresPreviousPair();
     void readAndStagingFailuresPreserveExistingFiles();
-    void sceneResetClearsHistoryAndConnectionState();
-    void sceneResetCancelsAnActivePortGesture();
-    void rejectedSceneResetPreservesEverything();
-    void layoutSignalsAndUndoNeverChangeSemanticIr();
 };
 
 void BlueprintProjectStoreTest::roundtripPreservesSemanticsAndPositions()
@@ -121,7 +115,7 @@ void BlueprintProjectStoreTest::roundtripPreservesSemanticsAndPositions()
     QCOMPARE(IrCompiler::compile(source), beforeIr);
 }
 
-void BlueprintProjectStoreTest::missingAndPartialLayoutUseSceneDefaults()
+void BlueprintProjectStoreTest::missingAndPartialLayoutPreserveDocument()
 {
     QTemporaryDir directory;
     const auto source = document();
@@ -130,17 +124,14 @@ void BlueprintProjectStoreTest::missingAndPartialLayoutUseSceneDefaults()
     auto loaded = BlueprintProjectStore::load(directory.path(), &error);
     QVERIFY2(loaded.has_value(), qPrintable(error));
     QVERIFY(loaded->layout.isEmpty());
-    BlueprintDocument installed;
-    BlueprintScene scene(&installed);
-    QVERIFY(scene.resetDocument(loaded->document, loaded->layout, &error));
-    QCOMPARE(scene.nodePosition("node-1"), QPointF(0, 0));
-    QCOMPARE(scene.nodePosition("node-2"), QPointF(240, 0));
+    QCOMPARE(loaded->document, source);
     QVERIFY(write(directory.filePath("layout.json"), QJsonDocument(layout(source)).toJson()));
     loaded = BlueprintProjectStore::load(directory.path(), &error);
     QVERIFY2(loaded.has_value(), qPrintable(error));
-    QVERIFY(scene.resetDocument(loaded->document, loaded->layout, &error));
-    QCOMPARE(scene.nodePosition("node-1"), QPointF(1, 2));
-    QCOMPARE(scene.nodePosition("node-2"), QPointF(240, 0));
+    QCOMPARE(loaded->layout.size(), 1);
+    QCOMPARE(loaded->layout.value("node-1"), QPointF(1, 2));
+    QVERIFY(!loaded->layout.contains("node-2"));
+    QCOMPARE(loaded->document, source);
 }
 
 void BlueprintProjectStoreTest::malformedLayout_data()
@@ -400,106 +391,6 @@ void BlueprintProjectStoreTest::readAndStagingFailuresPreserveExistingFiles()
 #else
     QSKIP("Deterministic file permissions and sharing failures use Windows APIs");
 #endif
-}
-
-void BlueprintProjectStoreTest::sceneResetClearsHistoryAndConnectionState()
-{
-    auto source = document();
-    BlueprintScene scene(&source);
-    auto *stack = scene.undoStack();
-    QVERIFY(scene.moveNode("node-1", {20, 30}));
-    scene.selectAllItems();
-    QVERIFY(scene.beginConnection());
-    QVERIFY(scene.chooseConnectionNode("node-1"));
-    int notifications = 0;
-    scene.setSemanticChangeHandler([&] { ++notifications; });
-    QSignalSpy layoutChanges(&scene, &BlueprintScene::layoutChanged);
-    auto replacement = document();
-    replacement.projectId = "replacement";
-    QString error;
-    QVERIFY2(scene.resetDocument(replacement, positions(), &error), qPrintable(error));
-    QCOMPARE(source, replacement);
-    QCOMPARE(scene.layoutSnapshot(), positions());
-    QCOMPARE(scene.undoStack(), stack);
-    QCOMPARE(stack->count(), 0);
-    QVERIFY(stack->isClean());
-    QVERIFY(scene.selectedItems().isEmpty());
-    QVERIFY(scene.connectionSource().isEmpty());
-    QVERIFY(!scene.chooseConnectionNode("node-2"));
-    QCOMPARE(scene.items().size(), 3);
-    QCOMPARE(notifications, 1);
-    QCOMPARE(layoutChanges.count(), 0);
-    stack->undo();
-    QCOMPARE(source, replacement);
-}
-
-void BlueprintProjectStoreTest::sceneResetCancelsAnActivePortGesture()
-{
-    auto source = document();
-    BlueprintScene scene(&source);
-    auto *item = scene.nodeItem("node-1");
-    const QPointF anchor = item->outputAnchor();
-    QGraphicsSceneMouseEvent press(QEvent::GraphicsSceneMousePress);
-    press.setButton(Qt::LeftButton);
-    press.setButtons(Qt::LeftButton);
-    press.setScenePos(anchor);
-    press.setPos(item->mapFromScene(anchor));
-    QVERIFY(scene.sendEvent(item, &press));
-    QCOMPARE(scene.items().size(), 4); // Two nodes, one edge and the active port preview.
-    QString error;
-    QVERIFY(scene.resetDocument(document(), positions(), &error));
-    QCOMPARE(scene.items().size(), 3);
-    QVERIFY(scene.mouseGrabberItem() == nullptr);
-    QVERIFY(scene.connectionSource().isEmpty());
-    QCOMPARE(scene.undoStack()->count(), 0);
-    QVERIFY(scene.connectNodes("node-2", "node-1"));
-    QCOMPARE(source.edges.size(), 2);
-}
-
-void BlueprintProjectStoreTest::rejectedSceneResetPreservesEverything()
-{
-    auto source = document();
-    BlueprintScene scene(&source);
-    QVERIFY(scene.moveNode("node-1", {20, 30}));
-    scene.selectAllItems();
-    scene.beginConnection(); scene.chooseConnectionNode("node-1");
-    const auto original = source;
-    const auto originalLayout = scene.layoutSnapshot();
-    const auto originalItems = scene.items();
-    auto bad = document(); bad.nodes.append(bad.nodes.first());
-    QString error;
-    QVERIFY(!scene.resetDocument(bad, positions(), &error));
-    QVERIFY(!scene.resetDocument(document(), {{"unknown", {1, 2}}}, &error));
-    QCOMPARE(source, original);
-    QCOMPARE(scene.layoutSnapshot(), originalLayout);
-    QCOMPARE(scene.items(), originalItems);
-    QCOMPARE(scene.undoStack()->count(), 1);
-    QCOMPARE(scene.selectedItems().size(), 3);
-    QCOMPARE(scene.connectionSource(), QString("node-1"));
-    scene.undoStack()->undo();
-    QCOMPARE(scene.nodePosition("node-1"), QPointF(0, 0));
-}
-
-void BlueprintProjectStoreTest::layoutSignalsAndUndoNeverChangeSemanticIr()
-{
-    auto source = document();
-    const auto original = source;
-    const auto ir = IrCompiler::compile(source);
-    BlueprintScene scene(&source);
-    int semanticChanges = 0;
-    scene.setSemanticChangeHandler([&] { ++semanticChanges; });
-    QSignalSpy changes(&scene, &BlueprintScene::layoutChanged);
-    scene.nodeItem("node-1")->setPos({10, 20});
-    QCOMPARE(scene.layoutSnapshot().value("node-1"), QPointF(10, 20));
-    QCOMPARE(changes.count(), 1);
-    QVERIFY(scene.moveNode("node-1", {30, 40}));
-    scene.undoStack()->setClean();
-    scene.undoStack()->undo();
-    scene.undoStack()->redo();
-    QCOMPARE(source, original);
-    QCOMPARE(IrCompiler::compile(source), ir);
-    QCOMPARE(semanticChanges, 0);
-    QVERIFY(changes.count() >= 4);
 }
 
 QTEST_MAIN(BlueprintProjectStoreTest)
