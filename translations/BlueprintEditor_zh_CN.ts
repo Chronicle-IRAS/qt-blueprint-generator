@@ -109,6 +109,7 @@
     </context>
     <context>
         <name>BlueprintV2View</name>
+        <message><source>A connection is blocked. Move overlapping cards apart.</source><translation>连线受阻，请移开重叠的节点卡片。</translation></message>
         <message><source>Find node</source><translation>查找节点</translation></message>
         <message><source>Find a node on the canvas (%1)</source><translation>在画布中查找节点（%1）</translation></message>
         <message><source>Fit all nodes in view (Home)</source><translation>让所有节点适应视图（Home）</translation></message>
