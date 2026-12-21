@@ -368,6 +368,7 @@ private:
 }
 class BlueprintV2GuiTest : public QObject {
  Q_OBJECT
+ QTemporaryDir settingsDir;
 private slots:
  void malformedOperationSuccessIsRejected_data() {
    QTest::addColumn<QString>("operation");QTest::addColumn<QByteArray>("mutation");
@@ -618,7 +619,14 @@ private slots:
  }
  void initTestCase() {
    QVERIFY2(QFileInfo::exists(QStringLiteral(V2_NODE_EXECUTABLE)) && QFileInfo::exists(QStringLiteral(V2_READER_ENTRY)), "Blueprint reader runtime is required");
-   QCoreApplication::setOrganizationName("BlueprintV2Tests"); QCoreApplication::setApplicationName("BlueprintV2Tests"); QSettings().clear();
+   // Concurrent builds must not clear another review's confirmed provider.
+   QVERIFY(settingsDir.isValid());
+   QSettings::setDefaultFormat(QSettings::IniFormat);
+   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+   QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settingsDir.path());
+   QCoreApplication::setOrganizationName("BlueprintV2Tests");
+   QCoreApplication::setApplicationName("BlueprintV2Tests");
+   QVERIFY(QSettings().fileName().startsWith(settingsDir.path() + '/'));
  }
  void init() {QSettings().clear();}
  void opensRealReaderWithoutPlugins() {
@@ -850,6 +858,15 @@ private slots:
    QSignalSpy done(&w,&MainWindow::v2LoadFinished);{Answers answer({QMessageBox::RejectRole});w.openV2Project(QStringLiteral(V2_FIXTURE_DIR));QTRY_COMPARE_WITH_TIMEOUT(done.size(),1,20000);QVERIFY(!done[0][0].toBool());}
    QVERIFY(!w.isV2Mode());QVERIFY(workspace->hasUnsavedChanges());QCOMPARE(read(temp.filePath("generated-project/note.txt")),QByteArray("saved"));
    {Answers answer({QMessageBox::DestructiveRole});w.openV2Project(QStringLiteral(V2_FIXTURE_DIR));QTRY_COMPARE_WITH_TIMEOUT(done.size(),2,20000);QVERIFY(done[1][0].toBool());}
+   QVERIFY(workspace->workspacePath().isEmpty());
+   QVERIFY(preview->toPlainText().isEmpty());
+   QVERIFY(preview->isReadOnly());
+   QVERIFY(!workspace->hasUnsavedChanges());
+   QVERIFY(!workspace->saveCurrentFile());
+   // Explicitly reopen the source to exercise the V2 save guard after the project switch.
+   QVERIFY(workspace->setWorkspacePath(temp.path()));
+   workspace->openFile("note.txt");
+   QCOMPARE(preview->toPlainText(), QStringLiteral("saved"));
    QVERIFY(preview->isReadOnly());QVERIFY(!workspace->saveCurrentFile());QVERIFY(workspace->findChild<QLabel *>("workspaceBrowserStatus")->text().contains("Read-only"));
    preview->insertPlainText("programmatic stale edit");QVERIFY(workspace->hasUnsavedChanges());QVERIFY(!workspace->saveCurrentFile());QCOMPARE(read(temp.filePath("generated-project/note.txt")),QByteArray("saved"));preview->setPlainText("saved");preview->document()->setModified(false);
  }
@@ -2094,6 +2111,8 @@ private slots:
    QVERIFY(retry && retry->isVisible() && retry->isEnabled());
    QPointer<QComboBox> versions = w.findChild<QComboBox *>("reviewVersionCombo");
    QVERIFY(versions && versions->count() == 1);
+   if (resumed)
+       QCOMPARE(QSettings().value("ai/endpoint").toString(), QStringLiteral("https://other.example.invalid/chat"));
    retry->click();
    QCOMPARE(requests, (QStringList{"compute", "compute"}));
    if (resumed) QCOMPARE(lastProvider.endpoint.host(), QStringLiteral("other.example.invalid"));
