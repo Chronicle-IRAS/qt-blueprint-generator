@@ -64,6 +64,8 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/validation_diagnostics_dialog.h
     src/app/main_window.cpp
     src/app/main_window.h
+    src/app/project_paths.cpp
+    src/app/project_paths.h
     src/app/blueprint_v2_history.h
     src/app/blueprint_v2_reader.cpp
     src/app/blueprint_v2_reader.h

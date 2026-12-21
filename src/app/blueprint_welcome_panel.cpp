@@ -1,3 +1,4 @@
+#include "app/project_paths.h"
 #include "app/blueprint_welcome_panel.h"
 
 #include "ui/theme.h"
@@ -36,7 +37,7 @@ QString BlueprintWelcomePanel::projectDirectoryForPath(const QString &path)
     if (path.trimmed().isEmpty() || !WorkspaceFilePolicy::validatePathSpelling(path)) return {};
     const QFileInfo item(path);
     if (item.isDir())
-        return QFileInfo(QDir(path).filePath("blueprint.json")).isFile() ? item.absoluteFilePath() : QString();
+        return ProjectPaths::locate(path);
     const QFileInfo blueprint(item.dir(), "blueprint.json");
     // Respect the filesystem's case rules. Never silently open a different
     // file just because there is a blueprint.json in the same folder.

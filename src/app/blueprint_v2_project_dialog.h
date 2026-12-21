@@ -23,6 +23,8 @@ public:
     QString targetId() const;
     QJsonObject registry() const;
     void setConfiguration(const QString &node, const QString &entry);
+    QString folderName() const;
+    void showCreationError(const QString &error);
     void accept() override;
 
 private:
@@ -37,6 +39,7 @@ private:
     QLabel *m_directoryHint = nullptr;
     QLineEdit *m_projectId = nullptr;
     QLineEdit *m_projectName = nullptr;
+    QLineEdit *m_folder = nullptr;
     QString m_suggestedId;
     QComboBox *m_librarySource = nullptr;
     QLineEdit *m_bundle = nullptr;
