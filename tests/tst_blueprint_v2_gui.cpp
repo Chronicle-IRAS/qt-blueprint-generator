@@ -1055,10 +1055,13 @@ private slots:
    v2SendHeldMouseMove(graphics, start + QPoint(90, 60), Qt::LeftButton);
    // Mid-drag, before release: the node has moved and connected edge geometry follows.
    QVERIFY2(source->pos() != before, "a real drag must move the node");
-   bool edgeFollowed = false;
-   for (auto it = linesBefore.cbegin(); it != linesBefore.cend(); ++it)
-     if (it.key()->line() != it.value()) edgeFollowed = true;
-   QVERIFY2(edgeFollowed, "edge geometry must update during the drag, before release");
+   // Wait for the scene's 16 ms routing timer with the mouse still held.
+   const auto edgeFollowed = [&] {
+     for (auto it = linesBefore.cbegin(); it != linesBefore.cend(); ++it)
+       if (it.key()->line() != it.value()) return true;
+     return false;
+   };
+   QTRY_VERIFY_WITH_TIMEOUT(edgeFollowed(), 500);
    QVERIFY(w.isV2LayoutModified());
    QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, start + QPoint(90, 60));
    const QPointF after = source->pos();
