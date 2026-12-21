@@ -292,7 +292,13 @@ private slots:
         source->setCurrentIndex(source->findData(QStringLiteral("external")));
         trust->setText(trustPath);
         dialog.show();
-        QVERIFY(trust->isVisible());
+        QVERIFY(!trust->isVisible());
+        dialog.findChild<QPushButton *>("v2ProjectAdvanced")->click();
+        auto *folder = dialog.findChild<QLineEdit *>("v2ProjectFolderEdit");
+        QVERIFY(folder && trust->isVisible());
+        QVERIFY(!create->isEnabled());
+        folder->setText("Project One");
+        folder->setModified(true);
         QVERIFY(waitUntil([&] { return create->isEnabled(); }));
         QSignalSpy accepted(&dialog, &QDialog::accepted);
         const auto checkBlocked = [&] {
@@ -329,7 +335,7 @@ private slots:
         targets->setCurrentIndex(0);
         QVERIFY(create->isEnabled());
         // The directory may have changed after the button was enabled.
-        write(project.filePath(QStringLiteral(".hidden")), QByteArrayLiteral("keep"));
+        QVERIFY(QDir(project.path()).mkdir("Project One"));
         create->click();
         checkBlocked();
         QTemporaryDir replacement;

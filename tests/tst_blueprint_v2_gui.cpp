@@ -203,9 +203,9 @@ void createBlank(MainWindow &w, const QString &directory)
 bool prepareGeneration(MainWindow &w, QTemporaryDir &project, const QString &workspace)
 {
     configure(w);
-    w.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace);
     if (!v2Open(w, v2GenerationProject(project), v2GenerationFixture("trust.json"))
         || !v2WaitFor([&] { return w.isV2GenerationAvailable(); })) return false;
+    w.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace);
     v2SelectSourceIndex(w, 1);
     return w.findChild<QAction *>("generateSelectedNodeAction")->isEnabled();
 }
@@ -1796,8 +1796,8 @@ private slots:
    flow["target"] = edges.at(2).toObject().value("target");
    source["edges"] = QJsonArray{flow};
    write(project.filePath("blueprint.json"), QJsonDocument(source).toJson());
-   w.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QVERIFY(v2Open(w, project.path(), v2GenerationFixture("trust.json")));
+   w.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QTRY_VERIFY_WITH_TIMEOUT(w.isV2GenerationAvailable(), 30000);
    auto *plan = w.findChild<QAction *>("generationPlanAction");
    QVERIFY(plan && plan->isEnabled());
@@ -2206,8 +2206,8 @@ private slots:
    MainWindow first(factory(requests)), other(factory(otherRequests));
    QVERIFY(prepareGeneration(first, project, workspace.path()));
    configure(other);
-   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QVERIFY(v2Open(other, project.path(), v2GenerationFixture("trust.json")));
+   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QTRY_VERIFY_WITH_TIMEOUT(other.isV2GenerationAvailable(), 20000);
    v2SelectSourceIndex(other, 2);
    const auto resolveResult = [&](bool rejectOnly = false) {
@@ -2275,8 +2275,8 @@ private slots:
    MainWindow other([](const AiProviderSettings &, QObject *parent) { return new V2CandidateClient(parent); });
    QVERIFY(prepareGeneration(first, project, workspace.path()));
    configure(other);
-   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QVERIFY(v2Open(other, project.path(), v2GenerationFixture("trust.json")));
+   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QTRY_VERIFY_WITH_TIMEOUT(other.isV2GenerationAvailable(), 20000);
    v2SelectSourceIndex(other, 1);
    QVERIFY(v2UseGenerationPlan(first, [](const PlanControls &ui) { ui.start->click(); }));
@@ -2371,11 +2371,11 @@ private slots:
    const QByteArray original = read(project.filePath(QStringLiteral("blueprint.json")));
    MainWindow w([&](const AiProviderSettings &, QObject *parent) { return new V2CandidateClient(parent); });
    configure(w);
-   w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
    QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
    QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
    w.openV2Project(projectDir, v2GenerationFixture(QStringLiteral("trust.json")));
    QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+   w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
    QVERIFY(loaded.constFirst().at(0).toBool());
    QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
    QVERIFY2(compiled.constFirst().at(0).toBool(), qPrintable(w.v2CompileError()));
@@ -2564,11 +2564,11 @@ private slots:
        return client;
      });
      configure(w);
-     w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
      QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
      QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
      w.openV2Project(projectDir, v2GenerationFixture(QStringLiteral("trust.json")));
      QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+     w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
      QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
      QVERIFY(compiled.constFirst().at(0).toBool());
      v2SelectSourceIndex(w, 1);
@@ -2596,11 +2596,11 @@ private slots:
      return client;
    });
    configure(w);
-   w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
    QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
    QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
    w.openV2Project(firstDir, v2GenerationFixture(QStringLiteral("trust.json")));
    QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+   w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
    QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
    QVERIFY(compiled.constFirst().at(0).toBool());
    v2SelectSourceIndex(w, 1);
