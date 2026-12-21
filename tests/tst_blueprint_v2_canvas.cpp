@@ -21,6 +21,7 @@
 #include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
+#include <QGraphicsTextItem>
 #include <QGraphicsView>
 #include <QHelpEvent>
 #include <QImage>
@@ -708,6 +709,68 @@ private slots:
         QVERIFY(key == Qt::Key_Plus ? view.viewportZoom() < before.zoom : view.viewportZoom() > before.zoom);
         QVERIFY(view.isLayoutModified());
         QCOMPARE(changed.size(), 1);
+    }
+
+    void longCardTextStaysInsideCardAndKeepsPortLabels()
+    {
+        BlueprintV2View view;
+        auto data = makeSampleReadResult()["document"].toObject()["nodes"].toArray()[1].toObject();
+        data["properties"] = QJsonObject{{"name", QStringLiteral("很长的中文模块名称").repeated(15)},
+                                         {"description", QStringLiteral("第一行\n显示问候语和次数").repeated(20)}};
+        view.openDocument(makeReadResult({data}, {}));
+        const auto *node = nodeItemForIndex(view.graphicsView()->scene(), 0);
+        QVERIFY(node);
+        QVector<QRectF> labels;
+        for (auto *item : node->childItems()) {
+            auto *text = dynamic_cast<QGraphicsTextItem *>(item);
+            if (!text || text->toPlainText().isEmpty()) continue;
+            const auto area = text->mapRectToParent(text->boundingRect());
+            QVERIFY(node->rect().contains(area));
+            for (const auto &other : labels)
+                QVERIFY(!area.intersects(other));
+            labels.append(area);
+        }
+        // One title, two lines of description, one label per static port.
+        QCOMPARE(labels.size(), 3 + data["ports"].toArray().size());
+    }
+
+    void automaticPlacementAvoidsCardBodies()
+    {
+        BlueprintV2View view;
+        view.resize(1200, 760);
+        view.show();
+        QCoreApplication::processEvents();
+        const auto sample = makeSampleReadResult()["document"].toObject()["nodes"].toArray();
+        QJsonArray nodes{sample[0], sample[1]};
+        BlueprintV2Layout partial;
+        partial.positions.insert("compute", QPointF(30, 48));
+        view.openDocument(makeReadResult(nodes, {}), &partial);
+        QCOMPARE(view.nodePosition(1), QPointF(30, 48));
+        const auto rect = [&](int index) {
+            auto *item = nodeItemForIndex(view.graphicsView()->scene(), index);
+            return item->mapRectToScene(item->rect());
+        };
+        QVERIFY(!rect(0).intersects(rect(1)));
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false, {});
+        view.setViewportState(rect(1).center(), 1.0);
+        auto *tree = view.findChild<QTreeWidget *>("v2NodeLibraryTree");
+        tree->setCurrentItem(findLeafByTypeId(tree, "org.blueprint.qt/logic-module"));
+        auto *add = view.findChild<QPushButton *>("v2AddNodeButton");
+        QSignalSpy requests(&view, &BlueprintV2View::topologyRequested);
+        add->click();
+        add->click();
+        QCOMPARE(requests.size(), 2);
+        for (const auto &request : requests) {
+            auto data = sample[1].toObject();
+            data["id"] = request.at(0).toJsonArray().first().toObject()["nodeId"];
+            nodes.append(data);
+        }
+        view.setReply(makeReadResult(nodes, {}));
+        QCOMPARE(view.nodePosition(1), QPointF(30, 48));
+        for (int i = 0; i < nodes.size(); ++i)
+            for (int j = 0; j < i; ++j)
+                QVERIFY(!rect(i).intersects(rect(j)));
     }
 
     void nodeLibraryCategorySearchAndCreateAtPosition()

@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
@@ -37,8 +38,12 @@ QString BlueprintV2EditDialog::Field::value() const
 
     switch (type->currentIndex()) {
     case TextType: {
+        // QPlainTextEdit normalizes line separators. Preserve the original literal
+        // when this field is untouched, including after an undo.
+        if (description && description->toPlainText() == initialText && current.startsWith('"'))
+            return current;
         // Use Qt's encoder for quotes, control characters and backslashes.
-        const QByteArray encoded = QJsonDocument(QJsonArray{input->text()}).toJson(QJsonDocument::Compact);
+        const QByteArray encoded = QJsonDocument(QJsonArray{description ? description->toPlainText() : input->text()}).toJson(QJsonDocument::Compact);
         return QString::fromUtf8(encoded.mid(1, encoded.size() - 2));
     }
     case NumberType:
@@ -58,7 +63,7 @@ BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets, int sou
     setObjectName("v2EditValuesDialog");
     setWindowTitle(tr("Edit properties"));
     auto *layout = new QVBoxLayout(this);
-    auto *note = new QLabel(tr("Enter text without JSON quotes. Apply previews your changes. Save the project to write them to disk."), this);
+    auto *note = new QLabel(tr("Apply updates the blueprint. Save the project to write changes to disk."), this);
     note->setWordWrap(true);
     layout->addWidget(note);
 
@@ -66,17 +71,31 @@ BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets, int sou
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     m_formContents = new QWidget(scroll);
-    auto *form = new QFormLayout(m_formContents);
+    auto *fields = new QVBoxLayout(m_formContents);
+    auto *form = new QFormLayout;
+    fields->addLayout(form);
+    auto *advanced = new QCheckBox(tr("Advanced settings"), m_formContents);
+    advanced->setObjectName("v2AdvancedFields");
+    fields->addWidget(advanced);
+    auto *extra = new QWidget(m_formContents);
+    auto *extraForm = new QFormLayout(extra);
+    extraForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    extraForm->setContentsMargins(0, 0, 0, 0);
+    fields->addWidget(extra);
+    fields->addStretch();
+    extra->hide();
+    connect(advanced, &QCheckBox::toggled, extra, &QWidget::setVisible);
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     scroll->setWidget(m_formContents);
     layout->addWidget(scroll, 1);
 
     auto addName = [&](const QString &label, const QString &name, const QString &value, const QJsonObject &target) {
-        auto *input = makeInput(m_formContents, name, value);
-        auto *caption = new QLabel(label, m_formContents);
+        auto *parent = sourceIndex < 0 ? m_formContents : extra;
+        auto *input = makeInput(parent, name, value);
+        auto *caption = new QLabel(label, parent);
         caption->setTextFormat(Qt::PlainText);
         caption->setBuddy(input);
-        form->addRow(caption, input);
+        (sourceIndex < 0 ? form : extraForm)->addRow(caption, input);
         m_fields.append(Field{input, nullptr, nullptr, target, value});
     };
     addName(tr("Project name"), "v2ProjectNameEdit", targets["projectName"].toString(), {{"kind", "project-name"}});
@@ -125,14 +144,31 @@ BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets, int sou
             boolean->setChecked(scalar.toBool());
             showBoolean(boolean->isChecked());
 
-            editors->addWidget(type);
+            const bool primary = key == "name" || key == "description";
+            QPlainTextEdit *description = nullptr;
+            if (key == "description") {
+                description = new QPlainTextEdit(m_formContents);
+                description->setObjectName("v2DescriptionEdit");
+                description->setAccessibleName(label);
+                description->setTabChangesFocus(true);
+                description->setPlainText(scalar.toString());
+                description->setFixedHeight(description->fontMetrics().lineSpacing() * 5 + 16);
+                editors->addWidget(description, 1);
+            }
+            if (primary && scalar.isString()) {
+                type->hide();
+                connect(advanced, &QCheckBox::toggled, type, &QWidget::setVisible);
+            }
+            editors->insertWidget(0, type);
             editors->addWidget(input, 1);
             editors->addWidget(boolean, 1);
             auto *caption = new QLabel(label, m_formContents);
             caption->setTextFormat(Qt::PlainText);
-            form->addRow(caption, editors);
-            auto changeType = [input, boolean, number](int kind) {
-                input->setVisible(kind == TextType || kind == NumberType);
+            (primary ? form : extraForm)->addRow(caption, editors);
+            auto changeType = [input, boolean, number, description](int kind) {
+                if (description)
+                    description->setVisible(kind == TextType);
+                input->setVisible((!description && kind == TextType) || kind == NumberType);
                 input->setValidator(kind == NumberType ? number : nullptr);
                 boolean->setVisible(kind == BooleanType);
             };
@@ -140,7 +176,8 @@ BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets, int sou
             changeType(type->currentIndex());
 
             const QJsonObject target{{"kind", "node-property"}, {"sourceIndex", index}, {"property", key}};
-            m_fields.append(Field{input, type, boolean, target, literal});
+            m_fields.append(Field{input, type, boolean, target, literal, description,
+                                  description ? description->toPlainText() : QString()});
             ++row;
         }
 
@@ -156,6 +193,11 @@ BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets, int sou
         }
     }
 
+    // A custom node may declare only scalar fields outside name/description.
+    if (form->rowCount() == 0)
+        advanced->setChecked(true);
+    advanced->setVisible(extraForm->rowCount() > 0 && m_fields.size() > 1);
+
     m_error = new QLabel(this);
     m_error->setObjectName("v2EditError");
     m_error->setTextFormat(Qt::PlainText);
@@ -167,9 +209,10 @@ BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets, int sou
     m_apply->setObjectName("v2ApplyPreviewButton");
     buttons->addButton(tr("Cancel"), QDialogButtonBox::RejectRole);
     layout->addWidget(buttons);
-    connect(m_apply, &QPushButton::clicked, this, [this] {
+    connect(m_apply, &QPushButton::clicked, this, [this, advanced] {
         for (const auto &field : m_fields) {
             if (!field.input->hasAcceptableInput()) {
+                advanced->setChecked(true);
                 m_error->setText(tr("Enter a number for %1.").arg(field.input->accessibleName()));
                 field.input->setFocus();
                 return;
@@ -178,7 +221,7 @@ BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets, int sou
         emit previewRequested();
     });
     connect(buttons, &QDialogButtonBox::rejected, this, &BlueprintV2EditDialog::reject);
-    resize(640, 380);
+    resize(640, 440);
 }
 
 QJsonArray BlueprintV2EditDialog::deltaEdits() const

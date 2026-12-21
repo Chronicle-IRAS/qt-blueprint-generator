@@ -5,6 +5,7 @@
 class QCheckBox;
 class QComboBox;
 class QLineEdit;
+class QPlainTextEdit;
 class QLabel;
 class QPushButton;
 class BlueprintV2EditDialog final : public QDialog {
@@ -24,6 +25,8 @@ private:
         QCheckBox *boolean = nullptr;
         QJsonObject target;
         QString current;
+        QPlainTextEdit *description = nullptr;
+        QString initialText;
         QString value() const;
     };
     QList<Field> m_fields;
