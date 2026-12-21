@@ -1090,7 +1090,7 @@ bool MainWindow::isV2WriteInFlight() const {
 void MainWindow::cancelV2Load() {
     if (isV2WriteInFlight()) return;
     ++m_v2LoadSerial;
-    m_creatingExample = false;
+    m_pendingExample = {};
     m_pendingV2Directory.clear();
     m_pendingV2SaveSourceText.clear();
     m_pendingV2SaveExpectedSha256.clear();
@@ -1277,7 +1277,7 @@ void MainWindow::showCheckStatus(const QString &message)
     m_v2View->setOperationStatus(message);
 }
 
-void MainWindow::startV2Compile(bool reportSuccess) {
+void MainWindow::startV2Compile(bool reportSuccess, std::function<void()> prepareExample) {
     if (!m_v2Mode || isV2SemanticModified() || m_v2Uncertain || !m_v2Operation.isEmpty() || m_v2Dialog) {
         return;
     }
@@ -1304,6 +1304,7 @@ void MainWindow::startV2Compile(bool reportSuccess) {
     }
 
     PendingV2Compile pending;
+    pending.prepareExample = std::move(prepareExample);
     pending.reportSuccess = reportSuccess;
     if (reportSuccess) showCheckStatus(tr("Checking generation capability…"));
     pending.compileSerial = ++m_v2CompileSerial;
@@ -1409,6 +1410,7 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
     m_v2LastGenerationError.clear();
     updateModePermissions();
     if (pending->reportSuccess) showCheckStatus(tr("Check passed. The blueprint is ready for generation."));
+    if (pending->prepareExample) pending->prepareExample();
     emit v2CompileFinished(true);
 }
 void MainWindow::setV2ReaderConfiguration(const QString &node, const QString &entry, int timeout) {
@@ -1429,6 +1431,9 @@ void MainWindow::setV2ReaderConfiguration(const QString &node, const QString &en
 void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome) {
     const auto operation = m_v2Operation;
     m_v2Operation.clear();
+    // Only this load's initial compile can prepare reviews. A failed load drops the callback.
+    std::function<void()> prepareExample;
+    if (operation == QLatin1String("load")) prepareExample.swap(m_pendingExample);
     // Verify before any transition prompt can discard the current draft.
     if ((operation == "load" || operation == "create") && error.isEmpty()
         && reply["result"].toObject()["status"] == "loaded"
@@ -1455,7 +1460,9 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             return;
         }
         if (m_buildService->isRunning()) { emit v2LoadFinished(false); return; }
-        const auto reloadTarget = [this,directory,registry] {
+        const auto reloadTarget = [this,directory,registry,prepareExample] {
+            // A save continuation reloads the same target, including its one-time seed.
+            m_pendingExample = prepareExample;
             m_pendingV2Directory = directory;
             m_pendingV2Registry = registry;
             m_v2Operation = QStringLiteral("load");
@@ -1463,9 +1470,9 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             statusBar()->showMessage(tr("Opening project…"));
             m_v2Reader->load(directory,registry);
         };
-        const bool confirmedExample = m_creatingExample && m_exampleConfirmedInteraction == m_v2InteractionEpoch;
+        const bool confirmedExample = prepareExample && m_exampleConfirmedInteraction == m_v2InteractionEpoch;
         if (m_v2Mode && !confirmedExample && !confirmV2Transition(reloadTarget)) { emit v2LoadFinished(false); return; }
-        acceptV2Load(reply,directory,registry);
+        acceptV2Load(reply, directory, registry, false, std::move(prepareExample));
         return;
     }
     if (operation == QLatin1String("create")) {
@@ -1733,7 +1740,8 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         }
     }
 }
-void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,const QJsonObject &registry,bool alreadyConfirmed) {
+void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,const QJsonObject &registry,
+                              bool alreadyConfirmed, std::function<void()> prepareExample) {
     const auto serial=m_v2LoadSerial;
     if(!alreadyConfirmed){
         if(!m_workspaceBrowser->requestCanDiscardChanges()||serial!=m_v2LoadSerial){emit v2LoadFinished(false);return;}
@@ -1760,7 +1768,7 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     m_v2CompileErrorCode.clear();
     m_v2LastGenerationError.clear();
     m_v2CompileState = V2CompileState::None;
-    const auto workspaceWarning = restoreProjectWorkspace();
+    const auto workspaceWarning = restoreProjectWorkspace(bool(prepareExample));
     BlueprintV2Layout loadedLayout;
     bool layoutFound = false;
     QString layoutError;
@@ -1812,7 +1820,7 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
         && m_v2Operation.isEmpty() && !m_v2Dialog) {
         startV2Catalog();
         if (m_v2CompileState == V2CompileState::None) {
-            startV2Compile();
+            startV2Compile(false, std::move(prepareExample));
         }
     }
 }
@@ -2062,7 +2070,7 @@ void MainWindow::chooseNewV2Project() {
         break;
     }
 }
-QString MainWindow::restoreProjectWorkspace()
+QString MainWindow::restoreProjectWorkspace(bool creatingExample)
 {
     // Re-check the actual directories after asynchronous loading or setup.
     // Only openOfflineExample may populate a newly created workspace.
@@ -2087,7 +2095,7 @@ QString MainWindow::restoreProjectWorkspace()
     m_workspacePathEdit->setText(hasReview ? example->workspace : QString());
     applyWorkspacePathEdit();
     if (!m_offlineProject) return {};
-    if (!hasReview && m_creatingExample)
+    if (!hasReview && creatingExample)
         return tr("Preparing the offline review…");
     if (!hasReview || m_workspacePathEdit->text() != example->workspace)
         return tr("The offline review workspace is unavailable. Create a fresh example from the welcome screen.");
@@ -2188,7 +2196,16 @@ void MainWindow::openOfflineExample(const QString &parentDirectory)
     // A cancelled transition must not create an unused example on disk.
     if (m_v2Mode && !confirmV2Transition([this, parentDirectory] { openOfflineExample(parentDirectory); }))
         return;
-    m_exampleConfirmedInteraction = m_v2InteractionEpoch;
+    const auto epoch = m_projectEpoch;
+    const auto serial = m_v2LoadSerial;
+    const auto interaction = m_v2InteractionEpoch;
+    // Discard/save resolves the current draft. acceptV2Load still checks for edits made during the read.
+    if (!m_workspaceBrowser->requestCanDiscardChanges() || epoch != m_projectEpoch
+        || serial != m_v2LoadSerial || interaction != m_v2InteractionEpoch
+        || !m_v2Operation.isEmpty() || m_buildService->isRunning() || m_runtime->isRunning()
+        || m_plan || m_reviewDialog || m_v2Dialog || m_workspaceBrowser->hasUnsavedChanges())
+        return;
+    m_exampleConfirmedInteraction = interaction;
     QString error;
     const auto paths = EditorExample::create(parentDirectory, &error);
     if (!paths) {
@@ -2201,12 +2218,8 @@ void MainWindow::openOfflineExample(const QString &parentDirectory)
     openV2Project(paths->project, paths->bundle);
     if (m_v2Operation != QLatin1String("load") || m_pendingV2Directory != paths->project)
         return;
-    m_creatingExample = true;
-    connect(this, &MainWindow::v2CompileFinished, this,
-            [this, paths = *paths, serial = m_v2LoadSerial, epoch = m_projectEpoch + 1](bool ok) {
-        if (serial != m_v2LoadSerial) return;
-        m_creatingExample = false;
-        if (!ok || epoch != m_projectEpoch || !canUseV2BuildExport()
+    m_pendingExample = [this, paths = *paths, loadSerial = m_v2LoadSerial, targetEpoch = m_projectEpoch + 1] {
+        if (loadSerial != m_v2LoadSerial || targetEpoch != m_projectEpoch || !canUseV2BuildExport()
             || m_v2Directory != paths.project || m_v2CompileContext->sourceSha256 != EditorExample::sourceDigest())
             return;
         const auto &context = *m_v2CompileContext;
@@ -2222,7 +2235,7 @@ void MainWindow::openOfflineExample(const QString &parentDirectory)
         if (warning.isEmpty())
             m_exampleProgress = tr("Offline example ready. Review Compute and Result on the toolbar, accept each file, then build.");
         m_v2View->setOperationStatus(warning.isEmpty() ? m_exampleProgress : warning);
-    }, Qt::SingleShotConnection);
+    };
 }
 
 void MainWindow::openV2Project(const QString &input, const QString &bundlePath) {

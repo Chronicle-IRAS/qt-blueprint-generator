@@ -6,6 +6,7 @@
 #include "generation/generation_service.h"
 #include "generation/project_scaffolder.h"
 #include "generation/workspace_io.h"
+#include "app/workspace_browser_widget.h"
 #include <QAction>
 #include <QCheckBox>
 #include <QDialog>
@@ -16,6 +17,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMimeData>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -382,6 +384,65 @@ private slots:
         QVERIFY(QDir(parent.path()).isEmpty());
     }
 
+    void cancelStandaloneSourceDraftBeforeCreatingExample()
+    {
+        QTemporaryDir workspace, parent;
+        QVERIFY(workspace.isValid() && parent.isValid());
+        const auto plan = EditorFixture::runtimePlan();
+        QVERIFY(plan.has_value());
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, workspace.path()));
+        QFile source(workspace.filePath("generated-project/src/user.cpp"));
+        QVERIFY(source.open(QIODevice::NewOnly | QIODevice::WriteOnly));
+        QCOMPARE(source.write("// original\n"), 12);
+        source.close();
+
+        MainWindow window;
+        window.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY), 25000);
+        QVERIFY(!window.isV2Mode());
+        auto *browser = window.findChild<WorkspaceBrowserWidget *>();
+        window.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
+        QVERIFY(browser && browser->setWorkspacePath(workspace.path()));
+        browser->openFile("src/user.cpp");
+        auto *editor = window.findChild<QPlainTextEdit *>("workspacePreview");
+        QVERIFY(editor && !editor->isReadOnly());
+        editor->insertPlainText("// draft\n");
+        const auto draft = editor->toPlainText();
+        QVERIFY(browser->hasUnsavedChanges());
+        bool prompted = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *box = browser->findChild<QMessageBox *>();
+            QVERIFY(box);
+            prompted = true;
+            box->reject();
+        });
+        window.openOfflineExample(parent.path());
+        QVERIFY(prompted);
+        QVERIFY(QDir(parent.path()).isEmpty());
+        QVERIFY(browser->hasUnsavedChanges());
+        QCOMPARE(editor->toPlainText(), draft);
+        QCOMPARE(EditorFixture::read(source.fileName()), QByteArray("// original\n"));
+    }
+
+    void offlineExampleWhilePreviousProjectCompiles()
+    {
+        QTemporaryDir project, parent;
+        MainWindow window;
+        QVERIFY(EditorFixture::install(window, project.path()));
+        window.recompileV2Project();
+        QSignalSpy loaded(&window, &MainWindow::v2LoadFinished);
+        window.openOfflineExample(parent.path());
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+        QVERIFY(loaded.first().first().toBool());
+        const auto root = QFileInfo(window.projectDirectory()).absoluteDir();
+        QCOMPARE(QFileInfo(root.path()).absolutePath(), parent.path());
+        auto *review = window.findChild<QAction *>("reviewExampleComputeAction");
+        QVERIFY(review);
+        QTRY_VERIFY_WITH_TIMEOUT(review->isVisible() && review->isEnabled(), 30000);
+        for (const auto &id : {QStringLiteral("compute"), QStringLiteral("result")})
+            QVERIFY(ReviewStore::loadLatest(root.filePath("workspace"), id).has_value());
+        QVERIFY(!window.isV2GenerationAvailable());
+    }
+
     void ordinaryToOfflineAndBack()
     {
         QTemporaryDir project, parent;
@@ -695,6 +756,25 @@ private slots:
 #endif
         QVERIFY(!EditorExample::checkOutputParentDirectory(root.filePath("archive-copy"), &error, {alias}));
         QVERIFY(EditorExample::checkOutputParentDirectory(root.path(), &error));
+    }
+
+    void projectRootAndDescendantsRejectExamplesAndOutputs()
+    {
+        QTemporaryDir parent;
+        QVERIFY(parent.isValid());
+        QDir root(parent.path());
+        QVERIFY(root.mkpath("existing/blueprint"));
+        QVERIFY(root.mkpath("existing/notes/subdir"));
+        QVERIFY(QFile::copy(EditorFixture::path("blueprint.json"), root.filePath("existing/blueprint/blueprint.json")));
+        for (const auto &relative : {"existing", "existing/notes/subdir"}) {
+            const auto directory = root.filePath(relative);
+            const auto before = QDir(directory).entryList();
+            QString error;
+            QVERIFY(!EditorExample::checkOutputParentDirectory(directory, &error));
+            QVERIFY(!EditorExample::create(directory, &error));
+            QCOMPARE(QDir(directory).entryList(), before);
+        }
+        QVERIFY(EditorExample::checkOutputParentDirectory(parent.path(), nullptr));
     }
 
     void offlineExampleDoesNotConsumePreparedOutputs()
