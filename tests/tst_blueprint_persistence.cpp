@@ -1,6 +1,7 @@
 #include "editor_fixture.h"
 #include "app/candidate_review_dialog.h"
 #include "app/editor_example.h"
+#include "app/blueprint_v2_project_dialog.h"
 #include "generation/generation_service.h"
 #include "generation/project_scaffolder.h"
 #include "generation/workspace_io.h"
@@ -23,6 +24,16 @@
 #include <QToolBar>
 
 namespace {
+bool reopenExample(MainWindow &window, const QString &directory)
+{
+    window.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY), 25000);
+    QSignalSpy loaded(&window, &MainWindow::v2LoadFinished);
+    QSignalSpy compiled(&window, &MainWindow::v2CompileFinished);
+    window.openV2Project(directory, QFileInfo(directory).absoluteDir().filePath("trust.json"));
+    return (!loaded.isEmpty() || loaded.wait(30000)) && loaded.first().first().toBool()
+        && (!compiled.isEmpty() || compiled.wait(30000)) && compiled.first().first().toBool();
+}
+
 void checkInitialCanvas(MainWindow &window)
 {
     QCoreApplication::processEvents();
@@ -567,6 +578,46 @@ private slots:
         QVERIFY(QDir(root.filePath("export")).isEmpty());
     }
 
+    void offlineExampleSupportsNodeProperties()
+    {
+        QTemporaryDir parent;
+        QVERIFY(parent.isValid());
+        int requests = 0;
+        MainWindow window([&](const AiProviderSettings &, QObject *owner) {
+            return new CountingClient(requests, owner);
+        });
+        window.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY), 25000);
+        QSignalSpy compiled(&window, &MainWindow::v2CompileFinished);
+        window.openOfflineExample(parent.path());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+        QVERIFY(compiled.first().first().toBool());
+        checkOfflineGeneration(window, requests);
+        auto *edit = window.findChild<QPushButton *>("v2EditValuesButton");
+        QVERIFY(edit && edit->isEnabled());
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("v2EditValuesDialog");
+            QVERIFY(dialog);
+            QLineEdit *name = nullptr;
+            for (auto *input : dialog->findChildren<QLineEdit *>())
+                if (input->property("propertyName").toString() == "name") name = input;
+            auto *description = dialog->findChild<QPlainTextEdit *>("v2DescriptionEdit");
+            auto *apply = dialog->findChild<QPushButton *>("v2ApplyPreviewButton");
+            if (!name || !description || !apply) {
+                dialog->reject();
+                QFAIL("Missing editable node properties");
+            }
+            name->setText("Edited computation");
+            description->setPlainText("Calculate offline");
+            apply->click();
+        });
+        edit->click();
+        QVERIFY(window.canUndoV2());
+        auto *panel = window.findChild<QPlainTextEdit *>("v2Properties");
+        QVERIFY(panel && panel->toPlainText().contains("Edited computation"));
+        QVERIFY(panel->toPlainText().contains("Calculate offline"));
+        checkOfflineGeneration(window, requests);
+    }
+
     void offlineExampleRequiresExplicitReview_data()
     {
         QTest::addColumn<bool>("resultFirst");
@@ -601,8 +652,13 @@ private slots:
         QVERIFY(!w.findChild<QAction *>("prepareOutputAction")->isEnabled());
         const QDir root(QFileInfo(w.projectDirectory()).absolutePath());
         QCOMPARE(QFileInfo(root.path()).absolutePath(), parent.path());
-        QCOMPARE(EditorFixture::read(root.filePath("project/blueprint.json")),
-                 EditorFixture::read(EditorFixture::path("blueprint.json")));
+        const auto bundle = EditorFixture::read(BlueprintV2ProjectDialog::builtInBundlePath());
+        QCOMPARE(EditorFixture::read(root.filePath("trust.json")), bundle);
+        auto expected = QJsonDocument::fromJson(EditorFixture::read(EditorFixture::path("blueprint.json"))).object();
+        expected.insert("pluginLocks", QJsonDocument::fromJson(bundle).object().value("trustedLocks"));
+        const auto source = EditorFixture::read(root.filePath("project/blueprint.json"));
+        QCOMPARE(QJsonDocument::fromJson(source).object(), expected);
+        QCOMPARE(WorkspaceIo::sha256(source), EditorExample::sourceDigest());
         QCOMPARE(w.findChild<QLineEdit *>("workspacePathEdit")->text(), root.filePath("workspace"));
         QCOMPARE(w.findChild<QLineEdit *>("buildDirectoryEdit")->text(), root.filePath("build"));
         QCOMPARE(w.findChild<QLineEdit *>("exportTargetEdit")->text(), root.filePath("export"));
@@ -647,7 +703,7 @@ private slots:
                     const auto pending = root.filePath("workspace/candidates/example_compute/compute/src/modules/compute/implementation/compute.cpp");
                     const auto moved = root.filePath("held-compute.cpp");
                     QVERIFY(QFile::rename(pending, moved));
-                    QVERIFY(EditorFixture::open(w, root.filePath("project")));
+                    QVERIFY(reopenExample(w, root.filePath("project")));
                     QVERIFY(!status->text().contains("1/2"));
                     QVERIFY(QFile::rename(moved, pending));
                 } else {
@@ -658,7 +714,7 @@ private slots:
             } else {
                 QCOMPARE(progress, MainWindow::tr("Offline example — 2/2 accepted. Check Output settings, then build."));
             }
-            QVERIFY(EditorFixture::open(w, root.filePath("project")));
+            QVERIFY(reopenExample(w, root.filePath("project")));
             QCOMPARE(status->text(), progress);
         }
         if (resultFirst) {
@@ -666,7 +722,7 @@ private slots:
             QDir outputRoot(root);
             QVERIFY(outputRoot.rename("export", "previous-export"));
             QVERIFY(outputRoot.mkdir("export"));
-            QVERIFY(EditorFixture::open(w, root.filePath("project")));
+            QVERIFY(reopenExample(w, root.filePath("project")));
             QCOMPARE(w.findChild<QLineEdit *>("buildDirectoryEdit")->text(), root.filePath("build"));
             QVERIFY(w.findChild<QLineEdit *>("exportTargetEdit")->text().isEmpty());
             QCOMPARE(status->text(), MainWindow::tr("Choose a new empty export folder in Output settings before exporting again."));
@@ -677,7 +733,7 @@ private slots:
             const QByteArray edit = "\n// local changes\n";
             QCOMPARE(changed.write(edit), edit.size());
             changed.close();
-            QVERIFY(EditorFixture::open(w, root.filePath("project")));
+            QVERIFY(reopenExample(w, root.filePath("project")));
             QVERIFY(!status->text().contains("2/2"));
             QVERIFY(EditorFixture::read(changed.fileName()).endsWith(edit));
         }
@@ -722,7 +778,7 @@ private slots:
         dialog->reject();
         QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
         QCOMPARE(status->text(), warning);
-        QVERIFY(EditorFixture::open(window, root.filePath("project")));
+        QVERIFY(reopenExample(window, root.filePath("project")));
         QCOMPARE(status->text(), warning);
         window.findChild<QLineEdit *>("workspacePathEdit")->setText(parent.path());
         QCOMPARE(status->text(), warning);
@@ -788,7 +844,7 @@ private slots:
         MainWindow window([&](const AiProviderSettings &, QObject *owner) {
             return new CountingClient(requests, owner);
         });
-        QVERIFY(EditorFixture::open(window, paths->project));
+        QVERIFY(reopenExample(window, paths->project));
         for (auto name : {"workspacePathEdit", "buildDirectoryEdit", "exportTargetEdit"})
             QVERIFY(window.findChild<QLineEdit *>(name)->text().isEmpty());
         const auto status = window.findChild<QLabel *>("v2OperationStatus")->text();
@@ -918,13 +974,31 @@ private slots:
             localFile.close();
             checkOfflineGeneration(first, requests);
 
+            if (legacy) {
+                const auto root = QFileInfo(project).absoluteDir();
+                for (const auto &name : {QStringLiteral("blueprint.json"), QStringLiteral("trust.json")}) {
+                    QFile file(name == "trust.json" ? root.filePath(name) : QDir(project).filePath(name));
+                    const auto bytes = EditorFixture::read(EditorFixture::path(name));
+                    QVERIFY(!bytes.isEmpty());
+                    QVERIFY(file.open(QIODevice::WriteOnly));
+                    QCOMPARE(file.write(bytes), bytes.size());
+                }
+                QVERIFY(EditorExample::matchesSourceDigest(WorkspaceIo::sha256(
+                    EditorFixture::read(QDir(project).filePath("blueprint.json")))));
+            }
             MainWindow second(factory);
             // Switching projects must not carry existing build/export targets
             // into an offline example, even if its old marker lacks their IDs.
             QVERIFY(EditorFixture::install(second, ordinaryProject.path()));
             QVERIFY(second.createOutputFolders(parent.path()));
             QVERIFY(!second.findChild<QLineEdit *>("exportTargetEdit")->text().isEmpty());
-            QVERIFY(EditorFixture::open(second, project));
+            QVERIFY(reopenExample(second, project));
+            if (legacy) {
+                QCOMPARE(EditorFixture::read(QDir(project).filePath("blueprint.json")),
+                         EditorFixture::read(EditorFixture::path("blueprint.json")));
+                QCOMPARE(EditorFixture::read(QFileInfo(project).absoluteDir().filePath("trust.json")),
+                         EditorFixture::read(EditorFixture::path("trust.json")));
+            }
             auto *path = second.findChild<QLineEdit *>("workspacePathEdit");
             QCOMPARE(path->text(), workspace);
             const auto root = QFileInfo(project).absoluteDir();
@@ -959,7 +1033,7 @@ private slots:
         QCOMPARE(source.write(edited), edited.size());
         source.close();
         MainWindow restarted(factory);
-        QVERIFY(EditorFixture::open(restarted, project));
+        QVERIFY(reopenExample(restarted, project));
         const auto root = QFileInfo(project).absoluteDir();
         QCOMPARE(restarted.findChild<QLineEdit *>("buildDirectoryEdit")->text(),
                  legacy ? QString() : root.filePath("build"));

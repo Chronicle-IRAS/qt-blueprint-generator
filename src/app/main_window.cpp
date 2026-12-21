@@ -2040,7 +2040,7 @@ void MainWindow::showExampleReviewProgress()
         || QDir(m_workspacePathEdit->text()) != QDir(m_exampleWorkspace))
         return;
     const auto &compiled = *m_v2CompileContext;
-    if (compiled.sourceSha256 != EditorExample::sourceDigest()
+    if (!EditorExample::matchesSourceDigest(compiled.sourceSha256)
         || !verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText, compiled.sourceSha256, nullptr))
         return;
     const auto example = EditorExample::pairedPaths(compiled.directory);
@@ -3184,7 +3184,7 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
     const QString nodeId = requestedNode.isEmpty() ? selectedV2NodeId() : requestedNode;
     if (nodeId.isEmpty() || (example &&
         (m_exampleWorkspace.isEmpty() || QDir(m_workspacePathEdit->text()) != QDir(m_exampleWorkspace)
-         || compiled.sourceSha256 != EditorExample::sourceDigest()))) {
+         || !EditorExample::matchesSourceDigest(compiled.sourceSha256)))) {
         return;
     }
     const QString workspace = m_workspacePathEdit->text();
@@ -3295,7 +3295,7 @@ void MainWindow::updateGenerationUi()
         && m_v2CompileState != V2CompileState::Compiling);
     const bool example = !m_exampleWorkspace.isEmpty() && QDir(workspace) == QDir(m_exampleWorkspace)
         && canUseV2BuildExport()
-        && m_v2CompileContext->sourceSha256 == EditorExample::sourceDigest();
+        && EditorExample::matchesSourceDigest(m_v2CompileContext->sourceSha256);
     if (!example) clearExampleReviewProgress();
     for (auto *action : {m_reviewCompute, m_reviewResult}) {
         action->setVisible(example);

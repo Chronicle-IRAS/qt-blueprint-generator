@@ -18,6 +18,7 @@ struct Paths {
 };
 
 QString sourceDigest();
+bool matchesSourceDigest(const QString &digest);
 bool checkParentDirectory(const QString &parent, QString *error);
 bool checkOutputParentDirectory(const QString &parentDirectory, QString *error,
                                 const QStringList &configuredOutputs = {});
