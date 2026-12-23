@@ -563,6 +563,12 @@ add_test(NAME blueprint_v2_canvas COMMAND tst_blueprint_v2_canvas -o "${CMAKE_CU
 set_tests_properties(blueprint_v2_canvas PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
+qt_add_executable(tst_blueprint_v2_router tst_blueprint_v2_router.cpp)
+target_link_libraries(tst_blueprint_v2_router PRIVATE BlueprintEditorCore Qt6::Test)
+add_test(NAME blueprint_v2_router COMMAND tst_blueprint_v2_router)
+set_tests_properties(blueprint_v2_router PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 qt_add_executable(tst_blueprint_v2_layout tst_blueprint_v2_layout.cpp)
 target_link_libraries(tst_blueprint_v2_layout PRIVATE BlueprintEditorCore Qt6::Test)
 add_test(NAME blueprint_v2_layout COMMAND tst_blueprint_v2_layout)

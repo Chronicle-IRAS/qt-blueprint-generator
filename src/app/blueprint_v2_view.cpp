@@ -1,5 +1,8 @@
 #include "app/blueprint_v2_view.h"
+#include "app/blueprint_v2_router.h"
 #include "ui/theme.h"
+
+#include <QTimer>
 
 #include <QAction>
 #include <QApplication>
@@ -155,9 +158,6 @@ QPointF snapToGrid(const QPointF &point)
 
 QPolygonF arrowPolygonForLine(const QLineF &line)
 {
-    if (line.length() < 1.0) {
-        return {};
-    }
     const QPointF tip = line.p2();
     const QPointF delta = line.p2() - line.p1();
     const qreal len = std::hypot(delta.x(), delta.y());
@@ -166,13 +166,42 @@ QPolygonF arrowPolygonForLine(const QLineF &line)
     }
     const QPointF dir = delta / len;
     const QPointF normal(-dir.y(), dir.x());
-    return QPolygonF{tip, tip - dir * 10.0 + normal * 4.5, tip - dir * 10.0 - normal * 4.5};
+    const qreal length = std::min(len, 10.0);
+    return QPolygonF{tip, tip - dir * length + normal * 4.5, tip - dir * length - normal * 4.5};
 }
 
 class V2GraphicsScene final : public QGraphicsScene
 {
 public:
-    using QGraphicsScene::QGraphicsScene;
+    V2GraphicsScene(QObject *parent, QLabel *warning)
+        : QGraphicsScene(parent), m_warning(warning)
+    {
+        m_timer.setSingleShot(true);
+        connect(&m_timer, &QTimer::timeout, this, &V2GraphicsScene::reroute);
+    }
+
+    void scheduleRoutes()
+    {
+        if (!mouseGrabberItem()) reroute();
+        else if (!m_timer.isActive()) m_timer.start(16);
+    }
+
+    void reroute();
+    void retranslateWarning()
+    {
+        m_warning->setText(BlueprintV2View::tr("A connection is blocked. Move overlapping cards apart."));
+    }
+
+    void resetRoutes()
+    {
+        m_timer.stop();
+        m_warning->hide();
+    }
+
+private:
+    QTimer m_timer;
+    QLabel *m_warning;
+
 
 protected:
     void helpEvent(QGraphicsSceneHelpEvent *event) override;
@@ -860,6 +889,7 @@ protected:
             event->accept();
             return;
         }
+        if (scene()) static_cast<V2GraphicsScene *>(scene())->reroute();
         const bool wasGroupDrag = m_groupDrag && m_groupDrag->active
                                   && m_groupDrag->anchorNode == this && m_groupDrag->moved;
         if (m_groupDrag && m_groupDrag->anchorNode == this) {
@@ -984,6 +1014,40 @@ BlueprintV2IncidentEdgeInfo missingConnection(QGraphicsScene *scene, const QJson
     return link;
 }
 
+using RouterCards = QVector<QPair<const V2NodeItem *, QRectF>>;
+
+BlueprintV2Router::Request routeRequest(const RouterCards &cards, const V2NodeItem *source,
+                                       int output, const V2NodeItem *target, int input,
+                                       QPointF pointer = {})
+{
+    BlueprintV2Router::Request r;
+    const auto port = [](const V2NodeItem *node, int index, bool output) {
+        BlueprintV2Router::Port result{node->portScenePos(index), node->mapRectToScene(node->rect())};
+        result.count = 0;
+        const auto &ports = node->ports();
+        for (int i = 0; i < ports.size(); ++i) {
+            if (!(output ? ports[i].isOutput : ports[i].isInput)) continue;
+            if (i == index) result.index = result.count;
+            ++result.count;
+        }
+        return result;
+    };
+    r.output = port(source, output, true);
+    if (target) r.input = port(target, input, false);
+    else r.input.anchor = pointer;
+    for (const auto &[node, card] : cards)
+        if (node != source && node != target) r.obstacles << card;
+    return r;
+}
+
+QPainterPath wirePath(const QVector<QPointF> &points)
+{
+    if (points.isEmpty()) return {};
+    QPainterPath path(points.first());
+    for (int i = 1; i < points.size(); ++i) path.lineTo(points[i]);
+    return path;
+}
+
 class V2EdgeItem final : public QGraphicsLineItem
 {
 public:
@@ -999,8 +1063,6 @@ public:
         , m_sourcePortIndex(sourcePortIndex)
         , m_targetNode(targetNode)
         , m_targetPortIndex(targetPortIndex)
-        , m_outputLane(portLane(sourceNode, sourcePortIndex, true))
-        , m_inputLane(portLane(targetNode, targetPortIndex, false))
         , m_isChannel(isChannel)
         , m_labelText(labelText)
     {
@@ -1028,8 +1090,6 @@ public:
         const qreal width = std::ceil(metrics.horizontalAdvance(labelText)) + 12.0;
         if (width <= 250.0)
             m_labelSize = QSizeF(width, std::ceil(metrics.height()) + 6.0);
-
-        updateEndpoints();
     }
 
     const QString &edgeId() const { return m_edgeId; }
@@ -1037,12 +1097,6 @@ public:
     bool channelAt(const QPointF &scenePos) const
     {
         return m_isChannel && m_hitPath.contains(mapFromScene(scenePos));
-    }
-
-    void updateLabelUnder(const QRectF &area)
-    {
-        if (m_labelRect.intersects(area))
-            scene()->update(m_labelRect.adjusted(-1, -1, 1, 1));
     }
 
     void applyThemeColors()
@@ -1056,49 +1110,53 @@ public:
         update();
     }
 
-    void updateEndpoints()
+    bool updateEndpoints(const RouterCards &cards, QVector<QLineF> &occupied)
     {
-        if (!m_sourceNode || !m_targetNode) {
-            return;
-        }
-        const QPointF p1 = m_sourceNode->portScenePos(m_sourcePortIndex);
-        const QPointF p2 = m_targetNode->portScenePos(m_targetPortIndex);
+        auto request = routeRequest(cards, m_sourceNode, m_sourcePortIndex, m_targetNode, m_targetPortIndex);
+        if (!m_isChannel) request.occupied = occupied;
+        const auto points = BlueprintV2Router::route(request);
         prepareGeometryChange();
-        setLine(QLineF(p1, p2));
-
-        // Keep line() as the actual port pair. All visible and interactive
-        // geometry follows the same route, including the final arrow segment.
-        m_bridge = rowBridge();
-        m_route = QPainterPath(p1);
-        if (!m_bridge.isNull()) {
-            m_route.lineTo(m_bridge.x1(), p1.y());
-            m_route.lineTo(m_bridge.p1());
-            m_route.lineTo(m_bridge.p2());
-            m_route.lineTo(m_bridge.x2(), p2.y());
+        setLine(QLineF(request.output.anchor, request.input.anchor));
+        m_route = wirePath(points);
+        m_labelRect = {};
+        m_arrowPolygon.clear();
+        m_hitPath = {};
+        if (points.size() < 2) {
+            update();
+            return false;
         }
-        m_arrowPolygon = arrowPolygonForLine(QLineF(m_route.currentPosition(), p2));
-        m_route.lineTo(p2);
+
+        const QLineF last(points[points.size() - 2], points.last());
+        m_arrowPolygon = arrowPolygonForLine(last);
         QPainterPathStroker stroker;
         stroker.setWidth(EdgeHitWidth);
         stroker.setCapStyle(Qt::RoundCap);
         stroker.setJoinStyle(Qt::RoundJoin);
         m_hitPath = stroker.createStroke(m_route);
 
-        m_labelRect = {};
-        if (!m_labelSize.isEmpty()) {
+        qreal longest = 0;
+        for (int i = 1; i < points.size(); ++i) {
+            const QLineF segment(points[i - 1], points[i]);
+            if (segment.dy() != 0) continue;
+            if (!m_isChannel && i > 1 && i < points.size() - 1) occupied << segment;
+            if (m_labelSize.isEmpty() || segment.length() <= longest) continue;
             QRectF box(QPointF(), m_labelSize);
-            box.moveCenter(m_bridge.isNull() ? line().center() : m_bridge.center());
+            box.moveCenter(segment.center());
             const auto padded = box.adjusted(-4, -4, 4, 4);
-            if (!m_sourceNode->sceneBoundingRect().intersects(padded)
-                && !m_targetNode->sceneBoundingRect().intersects(padded))
+            if (std::none_of(cards.cbegin(), cards.cend(), [&](const auto &item) {
+                    return item.second.intersects(padded);
+                })) {
                 m_labelRect = box;
+                longest = segment.length();
+            }
         }
         update();
+        return true;
     }
 
     QRectF boundingRect() const override
     {
-        QRectF result = QGraphicsLineItem::boundingRect().adjusted(-3.0, -3.0, 3.0, 3.0);
+        QRectF result = m_route.boundingRect();
         if (!m_hitPath.isEmpty()) {
             result = result.united(m_hitPath.boundingRect());
         }
@@ -1180,104 +1238,6 @@ protected:
     }
 
 private:
-    struct PortLane {
-        int index = -1;
-        int count = 0;
-    };
-
-    // Port rows can alternate between inputs and outputs. Rank each side
-    // separately once, since dragging a card never changes its port order.
-    static PortLane portLane(const V2NodeItem *node, int index, bool output)
-    {
-        PortLane lane;
-        const auto &ports = node->ports();
-        for (int i = 0; i < ports.size(); ++i) {
-            if (!(output ? ports.at(i).isOutput : ports.at(i).isInput)) continue;
-            if (i == index) lane.index = lane.count;
-            ++lane.count;
-        }
-        return lane;
-    }
-
-    QLineF rowBridge() const
-    {
-        if (m_outputLane.index < 0 || m_inputLane.index < 0) return {};
-        const auto source = m_sourceNode->mapRectToScene(m_sourceNode->rect());
-        const auto target = m_targetNode->mapRectToScene(m_targetNode->rect());
-        if (source.left() < target.right()) return {};
-
-        // Only wrap right-to-left wires between fully separated rows. Keep
-        // the outermost lane inside the existing fit-to-nodes padding.
-        constexpr qreal firstOffset = 16.0;
-        constexpr qreal minRowPitch = 20.0;
-        const int count = std::max(m_outputLane.count, m_inputLane.count);
-        const bool down = target.top() >= source.bottom();
-        const qreal top = down ? source.bottom() : target.bottom();
-        const qreal gap = (down ? target.top() : source.top()) - top;
-        if (firstOffset + (count - 1) * EdgeHitWidth > FitMargin || gap < (count + 1) * minRowPitch)
-            return {};
-
-        // Nest the turns so adjacent ports in the same order do not cross.
-        const int right = down ? m_outputLane.count - 1 - m_outputLane.index : m_outputLane.index;
-        const int left = down ? m_inputLane.index : m_inputLane.count - 1 - m_inputLane.index;
-        const qreal y = top + gap * (m_outputLane.count - m_outputLane.index) / (m_outputLane.count + 1);
-        const qreal x1 = source.right() + firstOffset + right * EdgeHitWidth;
-        const qreal x2 = target.left() - firstOffset - left * EdgeHitWidth;
-        const QRectF corridor(x2, top, x1 - x2, gap);
-        return freeBridge(corridor, y, minRowPitch);
-    }
-
-    QLineF freeBridge(const QRectF &corridor, qreal preferred, qreal clearance) const
-    {
-        // Only inspect the corridor when endpoints change. During construction
-        // the nodes are already in the scene, but this wire is not yet added.
-        QVector<QPair<qreal, qreal>> blocked;
-        const auto nearby = m_sourceNode->scene()->items(corridor, Qt::IntersectsItemBoundingRect);
-        for (const auto *item : nearby) {
-            if (item == this || item == m_sourceNode || item == m_targetNode) continue;
-            if (const auto *node = dynamic_cast<const V2NodeItem *>(item)) {
-                const auto card = node->mapRectToScene(node->rect());
-                blocked.append({card.top() - clearance, card.bottom() + clearance});
-                continue;
-            }
-            const auto *edge = dynamic_cast<const V2EdgeItem *>(item);
-            if (!edge) continue;
-            if (edge->m_sourceNode == m_sourceNode && edge->m_targetNode == m_targetNode
-                && edge->m_sourcePortIndex == m_sourcePortIndex && edge->m_targetPortIndex == m_targetPortIndex
-                && edge->m_isChannel != m_isChannel) {
-                // A metadata channel follows the actual edge and never competes for a lane.
-                if (m_isChannel) return edge->m_bridge;
-                continue;
-            }
-            const auto &other = edge->m_bridge;
-            if (other.isNull() || other.x2() >= corridor.right() || other.x1() <= corridor.left()) continue;
-            // An attached sibling may still be at its pre-drag position.
-            if (edge->line().p1() != edge->m_sourceNode->portScenePos(edge->m_sourcePortIndex)
-                || edge->line().p2() != edge->m_targetNode->portScenePos(edge->m_targetPortIndex)) continue;
-            blocked.append({other.y1() - clearance, other.y1() + clearance});
-        }
-
-        // Project obstacles onto the vertical axis and pick the closest gap.
-        // A fully occupied corridor falls back to the original straight line.
-        std::sort(blocked.begin(), blocked.end());
-        qreal low = corridor.top() + clearance;
-        const qreal high = corridor.bottom() - clearance;
-        QLineF best;
-        const auto consider = [&](qreal end) {
-            if (end < low) return;
-            const qreal y = std::clamp(preferred, low, end);
-            if (best.isNull() || std::abs(y - preferred) <= std::abs(best.y1() - preferred))
-                best = QLineF(corridor.right(), y, corridor.left(), y);
-        };
-        for (const auto &band : blocked) {
-            if (band.first > high) break;
-            consider(band.first);
-            low = std::max(low, band.second);
-        }
-        consider(high);
-        return best;
-    }
-
     bool labelAreaClear() const
     {
         // Unrelated nodes can cross this line without moving either endpoint.
@@ -1300,11 +1260,8 @@ private:
     int m_sourcePortIndex = 0;
     V2NodeItem *m_targetNode = nullptr;
     int m_targetPortIndex = 0;
-    PortLane m_outputLane;
-    PortLane m_inputLane;
     bool m_isChannel = false;
     bool m_hovered = false;
-    QLineF m_bridge;
     QPainterPath m_route;
     QPainterPath m_hitPath;
     QPolygonF m_arrowPolygon;
@@ -1313,6 +1270,25 @@ private:
     QSizeF m_labelSize;
     QRectF m_labelRect;
 };
+
+void V2GraphicsScene::reroute()
+{
+    m_timer.stop();
+    RouterCards cards;
+    QVector<V2EdgeItem *> edges;
+    // Process edges in document order, independent of old paths or selection.
+    for (auto *item : items(Qt::AscendingOrder)) {
+        if (auto *node = dynamic_cast<V2NodeItem *>(item))
+            cards.append({node, node->mapRectToScene(node->rect())});
+        else if (auto *edge = dynamic_cast<V2EdgeItem *>(item))
+            edges << edge;
+    }
+    QVector<QLineF> occupied;
+    bool blocked = false;
+    for (auto *edge : edges)
+        if (!edge->updateEndpoints(cards, occupied)) blocked = true;
+    m_warning->setVisible(blocked);
+}
 
 void V2GraphicsScene::helpEvent(QGraphicsSceneHelpEvent *event)
 {
@@ -1335,26 +1311,14 @@ void V2GraphicsScene::helpEvent(QGraphicsSceneHelpEvent *event)
 
 QVariant V2NodeItem::itemChange(GraphicsItemChange change, const QVariant &value)
 {
-    // A node touching just one end of an unrelated label hides the whole
-    // label. Invalidate its full extent both before and after a move.
-    if ((change == ItemPositionChange || change == ItemPositionHasChanged)
-        && scene() && !scene()->signalsBlocked()) {
-        const auto area = sceneBoundingRect();
-        const auto nearby = scene()->items(area, Qt::IntersectsItemBoundingRect);
-        for (auto *item : nearby)
-            if (auto *edge = dynamic_cast<V2EdgeItem *>(item)) edge->updateLabelUnder(area);
-    }
     if (change == ItemPositionChange && !m_suppressSnap
         && (!m_groupDrag || !m_groupDrag->active)
         && m_gridSnapQuery && m_gridSnapQuery()) {
         return snapToGrid(value.toPointF());
     }
     if (change == ItemPositionHasChanged) {
-        for (V2EdgeItem *edge : m_edges) {
-            if (edge) {
-                edge->updateEndpoints();
-            }
-        }
+        if (scene() && !scene()->signalsBlocked())
+            static_cast<V2GraphicsScene *>(scene())->scheduleRoutes();
         if (m_positionCallback) {
             m_positionCallback(m_sourceIndex, pos());
         }
@@ -1943,7 +1907,12 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_nodeLibraryPanel->hide();
 
     // Center pane: Interactive Blueprint v2 Canvas.
-    m_scene = new V2GraphicsScene(this);
+    auto *warning = new QLabel(this);
+    warning->setObjectName(QStringLiteral("v2RoutingWarning"));
+    warning->setWordWrap(true);
+    warning->hide();
+    layout->addWidget(warning);
+    m_scene = new V2GraphicsScene(this, warning);
     m_view = new V2GraphicsView(
         m_scene,
         [this](const QPointF &anchor, double targetZoom) {
@@ -2487,12 +2456,14 @@ void BlueprintV2View::clearSceneItems()
             node->clearEdges();
         }
     }
+    static_cast<V2GraphicsScene *>(m_scene)->resetRoutes();
     m_scene->clear();
     m_suppressLayoutNotifications = false;
 }
 
 void BlueprintV2View::retranslateUi()
 {
+    static_cast<V2GraphicsScene *>(m_scene)->retranslateWarning();
     m_findButton->setText(tr("Find node"));
     m_findButton->setToolTip(tr("Find a node on the canvas (%1)")
                                  .arg(QKeySequence(QKeySequence::Find).toString(QKeySequence::NativeText)));
@@ -3109,13 +3080,17 @@ void BlueprintV2View::updatePortDrag(const QPointF &scenePos)
                          std::clamp(y, 0, std::max(0, bottom)));
     m_portDragHint->show();
 
-    const QPointF start = m_portDrag->sourceNode->portScenePos(m_portDrag->sourcePortIndex);
-    const QPointF end = targetNode ? targetNode->portScenePos(targetPortIndex) : scenePos;
-    const qreal controlDistance = std::max<qreal>(48.0, std::abs(end.x() - start.x()) * 0.5);
-    QPainterPath path(start);
-    path.cubicTo(start + QPointF(controlDistance, 0.0),
-                 end - QPointF(controlDistance, 0.0),
-                 end);
+    RouterCards cards;
+    for (auto *item : m_scene->items())
+        if (auto *node = dynamic_cast<V2NodeItem *>(item))
+            cards.append({node, node->mapRectToScene(node->rect())});
+    const auto request = routeRequest(cards, m_portDrag->sourceNode, m_portDrag->sourcePortIndex,
+                                      targetNode, targetPortIndex, scenePos);
+    const auto path = wirePath(BlueprintV2Router::route(request));
+    if (targetNode && path.isEmpty()) {
+        m_portDragHint->setText(tr("A connection is blocked. Move overlapping cards apart."));
+        m_portDragHint->adjustSize();
+    }
 
     const auto &colors = EditorTheme::colors();
     // Neutral structural target-snap feedback only (solid accent vs dashed accent);
@@ -3762,6 +3737,7 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
                    + relationships.join(QLatin1Char('\n'));
     m_diagnostics->setPlainText(diagnostics);
 
+    static_cast<V2GraphicsScene *>(m_scene)->reroute();
     // The view must receive sceneRectChanged before centering on the saved viewport.
     blocked.unblock();
     expandSceneRect(preserveViewport ? &preservedCenter : nullptr,

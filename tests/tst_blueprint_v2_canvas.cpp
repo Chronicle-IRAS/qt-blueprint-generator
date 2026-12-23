@@ -18,6 +18,7 @@
 #include <QFile>
 #include <QGraphicsItem>
 #include <QGraphicsLineItem>
+#include <QElapsedTimer>
 #include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
@@ -1337,14 +1338,15 @@ private slots:
             QCOMPARE(view.selectedEdgeIds(), QStringList{ids.at(i)});
         }
 
-        // The same endpoints revert to a straight wire when the gap is too narrow.
+        // A narrow gap still requires a safe path with horizontal port exits.
         auto *edge = edgeItemForId(scene, ids.first());
         const auto initial = edge->line();
         const QPointF outer(initial.x1() + 40, gapTop);
         result->setPos(originalPos.x(), gapTop + 24);
         QVERIFY(edge->line() != initial);
-        QVERIFY(edge->shape().contains(edge->line().center()));
-        QVERIFY(!edge->shape().contains(outer));
+        QVERIFY(!edge->shape().contains(edge->line().pointAt(0.25)));
+        QVERIFY(edge->shape().contains(edge->line().p1() + QPointF(14, 0)));
+        QVERIFY(edge->shape().contains(edge->line().p2() - QPointF(14, 0)));
         result->setPos(originalPos);
         QCOMPARE(edge->line(), initial);
         QVERIFY(edge->shape().contains(outer));
@@ -1411,6 +1413,46 @@ private slots:
                 || edge->shape().contains(QPointF(x, card.top() - 20)));
     }
 
+    void obstacleReroutesWithoutChangingTopology()
+    {
+        BlueprintV2View view;
+        view.resize(1280, 760);
+        view.show();
+        const auto sample = makeSampleReadResult().value("document").toObject();
+        const auto edges = sample.value("edges").toArray();
+        BlueprintV2Layout layout;
+        layout.positions.insert("start", {0, 0});
+        layout.positions.insert("compute", {1104, 0});
+        layout.positions.insert("result", {1536, 0});
+        layout.positions.insert("isolated", {480, 480});
+        view.openDocument(makeReadResult(sample.value("nodes").toArray(), {edges.first()}), &layout);
+        auto *scene = view.graphicsView()->scene();
+        auto *edge = edgeItemForId(scene, "e-start-compute");
+        auto *other = nodeItemForIndex(scene, 3);
+        auto *warning = view.findChild<QLabel *>("v2RoutingWarning");
+        QVERIFY(edge && other && warning);
+        QSignalSpy topology(&view, &BlueprintV2View::topologyRequested);
+        const auto line = edge->line();
+        QVERIFY(edge->shape().contains(line.center()));
+        QElapsedTimer elapsed;
+        elapsed.start();
+        for (int i = 0; i < 100; ++i)
+            other->setPos(480 + i % 4 * 24, 0);
+        qInfo() << "100 synchronous obstacle moves (ms)" << elapsed.elapsed();
+        QVERIFY(!edge->shape().contains(line.center()));
+        QVERIFY(!edge->shape().isEmpty());
+        QVERIFY(!edge->shape().intersects(other->mapRectToScene(other->rect()).adjusted(6, 6, -6, -6)));
+        QVERIFY(warning->isHidden());
+        other->setPos(960, 0);
+        QVERIFY(!warning->isHidden());
+        QVERIFY(edge->shape().isEmpty());
+        other->setPos(480, 480);
+        QVERIFY(warning->isHidden());
+        QCOMPARE(edge->line(), line);
+        QVERIFY(edge->shape().contains(line.center()));
+        QVERIFY(topology.isEmpty());
+    }
+
     void edgeLabelsRespectAvailableSpace()
     {
         BlueprintV2View view;
@@ -1455,11 +1497,11 @@ private slots:
         QVERIFY(hasLabel(1.0));
         QVERIFY(!hasLabel(0.5));
         QVERIFY(edge->shape().contains(edge->line().center()));
-        // Both positions lie to the right of the midpoint. Only the right
-        // end of the label is touched, but both halves must be repainted.
+        // Move across the label's right end and then completely off the
+        // wire. Both halves must be repainted even if the input is blocked.
         const auto midpoint = edge->line().center();
-        const auto away = midpoint.x() + 180;
-        other->setPos(away, 0);
+        const QPointF away(midpoint.x() + 180, 480);
+        other->setPos(away);
         view.setViewportState(midpoint, 1.0);
         QCoreApplication::processEvents();
         // Observe actual viewport updates: Qt can repaint an item directly
@@ -1482,7 +1524,7 @@ private slots:
         QTRY_VERIFY(probe.painted);
         QVERIFY(!hasLabel(1.0));
         probe.painted = false;
-        other->setPos(away, 0);
+        other->setPos(away);
         QTRY_VERIFY(probe.painted);
         viewport->removeEventFilter(&probe);
         QVERIFY(hasLabel(1.0));
@@ -1491,7 +1533,7 @@ private slots:
         QVERIFY(!hasLabel(1.0));
         QVERIFY(edge->toolTip().contains(" · flow"));
 
-        const QString longId = QStringLiteral("<b>edge</b>") + QString(300, 'x');
+        const QString longId = QStringLiteral("<b>edge</b>") + QStringLiteral("超长中文连线名称").repeated(45);
         relation["id"] = longId;
         layout.positions.insert("compute", QPointF(880, 0));
         view.openDocument(makeReadResult(nodes, {relation}), &layout);
