@@ -220,6 +220,7 @@ Read-only snapshot
         <message><source>Close and discard these code drafts?</source><translation>关闭窗口会放弃以下代码草稿。要继续吗？</translation></message>
         <message><source>Version %1 · %2</source><translation>第 %1 版 · %2</translation></message>
         <message><source>Next pending (%1)</source><translation>下一份待审文件（剩 %1 份）</translation></message>
+        <message><source>Next pending</source><translation>下一份待审文件</translation></message>
         <message><source>Finish review</source><translation>结束审阅</translation></message>
         <message><source>Close and continue generation</source><translation>关闭并继续生成</translation></message>
         <message><source>Return to draft</source><translation>返回草稿</translation></message>
@@ -264,6 +265,10 @@ Read-only snapshot
         <message><source>Submitted review feedback is pending regeneration. Apply is disabled until regeneration completes; use Retry regeneration to continue.</source><translation>已提交的审阅反馈正在等待重新生成。重新生成完成前已禁用应用操作；请点击“重试重新生成”继续。</translation></message>
         <message><source>Save or discard the current comment before submitting the review.</source><translation>提交审阅前，请先保存或放弃当前批注。</translation></message>
         <message><source>Apply is disabled: %1</source><translation>已禁用应用：%1</translation></message>
+        <message><source>Unsubmitted comments block accepting or rejecting files. Choose Submit review to regenerate, or delete all unsubmitted comments.</source><translation>有未提交的批注，暂时无法接受或拒绝文件。请点击“提交审阅”重新生成，或删除全部未提交的批注。</translation></message>
+        <message><source>Delete all unsubmitted comments before accepting or rejecting files.</source><translation>有未提交的批注，暂时无法接受或拒绝文件。请先删除全部未提交的批注。</translation></message>
+        <message><source>Local code edits stay in v%1 in this window and will not carry over to the new version.</source><translation>代码草稿仅保留在本窗口的 v%1 中，不会带到新版本。</translation></message>
+        <message><source>Unapplied code drafts in %1. Switch to the version, select a file marked Unapplied draft and open the Draft Editor to copy your edits.</source><translation>%1 中还有未应用的代码草稿。请切换到相应版本，选择标有“草稿未应用”的文件，在“草稿编辑器”中复制。</translation></message>
         <message><source>Candidate v%1</source><translation>候选 v%1</translation></message>
         <message><source>Candidate</source><translation>候选文件</translation></message>
         <message><source>Previous candidate</source><translation>上一候选版本</translation></message>
