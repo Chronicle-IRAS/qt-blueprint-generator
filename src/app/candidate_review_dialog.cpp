@@ -11,7 +11,6 @@
 #include <QEvent>
 #include <QGridLayout>
 #include <QHBoxLayout>
-#include <QHash>
 #include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
@@ -20,6 +19,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
@@ -128,6 +128,16 @@ struct CandidateReviewDialog::Impl {
     QPushButton *cancel = nullptr;
     QPushButton *stopFollowing = nullptr;
     QPushButton *refresh = nullptr;
+    QPushButton *nextPending = nullptr;
+    QPushButton *finishReview = nullptr;
+
+    // Only edits that have not been applied or explicitly abandoned. Versions
+    // can share paths, and an intentionally empty draft is still an edit.
+    using DraftKey = QPair<QString, QString>; // generation, relative path
+    QMap<DraftKey, QString> codeDrafts;
+    QMap<DraftKey, QString> acceptedEdits;
+    QString trackedGeneration;
+    QSet<QString> needsLocalAcceptance;
 
     // Review-enabled state & widgets (null/unused in legacy mode)
     bool reviewEnabled = false;
@@ -144,7 +154,6 @@ struct CandidateReviewDialog::Impl {
     QString reviewLoadError;
     QString editingCommentId;
     std::optional<ReviewAnchor> composerAnchor;
-    QHash<QString, QString> draftCache;
     ReviewStatusKind reviewStatusKind = ReviewStatusKind::None;
     QString reviewStatusDetail;
 
@@ -175,11 +184,6 @@ struct CandidateReviewDialog::Impl {
     QPushButton *submitReviewButton = nullptr;
     QPushButton *retryRegenerationButton = nullptr;
     QPushButton *cancelRegenerationButton = nullptr;
-
-    static QString draftKey(const QString &genId, const QString &relativePath)
-    {
-        return genId + QChar('\0') + relativePath;
-    }
 
     QString latestGenerationId() const
     {
@@ -491,9 +495,7 @@ struct CandidateReviewDialog::Impl {
             return;
         }
         QString text;
-        if (!valid && std::any_of(files.cbegin(), files.cend(), [](const File &file) {
-                return !file.finished && file.candidateLoaded && file.draft != file.originalCandidateText;
-            })) {
+        if (!valid && !codeDrafts.isEmpty()) {
             // The status below already explains why the review was disabled.
             text = CandidateReviewDialog::tr("Copy your unsaved changes from the Draft Editor before closing this window.");
         } else if (!valid) {
@@ -845,6 +847,51 @@ struct CandidateReviewDialog::Impl {
         renderStatus();
     }
 
+    void updateFileLabel(int index)
+    {
+        auto *item = list->item(index);
+        if (!item) return;
+        const auto &file = files[index];
+        QString label = file.path + (file.finished
+            ? (file.accepted ? CandidateReviewDialog::tr(" — Accepted") : CandidateReviewDialog::tr(" — Rejected"))
+            : CandidateReviewDialog::tr(" — Pending"));
+        if (codeDrafts.contains({generation, file.path}))
+            label += CandidateReviewDialog::tr(" — Unapplied draft");
+        item->setText(label);
+        item->setToolTip(label);
+    }
+
+    void candidateEdited()
+    {
+        if (row >= 0 && row < files.size()) {
+            auto &file = files[row];
+            file.draft = sourceText(candidate);
+            const DraftKey key{generation, file.path};
+            // QTextDocument represents CRLF and paragraph separators as LF.
+            auto original = file.originalCandidateText;
+            original.replace("\r\n", "\n").replace('\r', '\n').replace(QChar::ParagraphSeparator, '\n');
+            if (file.draft == original) codeDrafts.remove(key);
+            else codeDrafts.insert(key, file.draft);
+            updateFileLabel(row);
+        }
+        diff();
+    }
+
+    void updateNavigation()
+    {
+        if (!nextPending) return;
+        const bool latest = isLatestVersion() && !files.isEmpty() && !regenerating;
+        const auto count = std::count_if(files.cbegin(), files.cend(), [](const File &file) { return !file.finished; });
+        const bool currentPending = row >= 0 && row < files.size() && !files[row].finished;
+        nextPending->setText(CandidateReviewDialog::tr("Next pending (%1)").arg(isLatestVersion() ? count : 0));
+        nextPending->setEnabled(latest && count > (currentPending ? 1 : 0));
+        const bool done = latest && count == 0;
+        const bool continues = done && stopFollowing->isEnabled() && q->canContinueGeneration();
+        finishReview->setEnabled(done);
+        finishReview->setText(continues ? CandidateReviewDialog::tr("Close and continue generation")
+                                        : CandidateReviewDialog::tr("Finish review"));
+    }
+
     void update()
     {
         if (!reviewEnabled) {
@@ -873,17 +920,11 @@ struct CandidateReviewDialog::Impl {
             updateDiffModeComboAvailability();
             updateCommentButtons();
             updateBanner();
+            updateNavigation();
         }
 
         renderStatus();
-        for (int i = 0; i < files.size(); ++i) {
-            if (auto *item = list->item(i)) {
-                item->setText(files[i].path + (files[i].finished
-                    ? (files[i].accepted ? CandidateReviewDialog::tr(" — Accepted")
-                                         : CandidateReviewDialog::tr(" — Rejected"))
-                    : CandidateReviewDialog::tr(" — Pending")));
-            }
-        }
+        for (int i = 0; i < files.size(); ++i) updateFileLabel(i);
     }
 
     void diff()
@@ -922,7 +963,17 @@ struct CandidateReviewDialog::Impl {
         candidate->setExtraSelections(rightSelections);
     }
 
-    QString loadLeftTextForFile(const ReviewVersion &ver, const ReviewFile &rf, const File &f)
+    QString currentFileText(const File &file) const
+    {
+        if (file.preview)
+            return QString::fromUtf8(file.preview->currentContent.value_or(QByteArray()));
+        std::optional<QByteArray> bytes;
+        if (WorkspaceIo::read(workspace, QStringLiteral("generated-project/") + file.path, bytes, nullptr) && bytes)
+            return QString::fromUtf8(*bytes);
+        return {};
+    }
+
+    QString loadLeftTextForFile(const ReviewFile &rf, const QString &currentText)
     {
         if (diffMode == 1) {
             const int prevIdx = previousVersionIndex(selectedVersionIndex);
@@ -944,16 +995,7 @@ struct CandidateReviewDialog::Impl {
             return {};
         }
 
-        if (f.preview.has_value()) {
-            return QString::fromUtf8(f.preview->currentContent.value_or(QByteArray()));
-        }
-        std::optional<QByteArray> currentBytes;
-        QString readErr;
-        if (WorkspaceIo::read(workspace, QStringLiteral("generated-project/") + rf.relativePath, currentBytes, &readErr)) {
-            return currentBytes ? QString::fromUtf8(*currentBytes) : QString();
-        }
-        Q_UNUSED(ver);
-        return {};
+        return currentText;
     }
 
     void applyReviewDiffForSelectedFile(bool preserveLineSelection)
@@ -991,7 +1033,8 @@ struct CandidateReviewDialog::Impl {
         auto &f = files[row];
         const auto &ver = session.versions[selectedVersionIndex];
         const auto &rf = ver.files[row];
-        f.leftText = loadLeftTextForFile(ver, rf, f);
+        const auto currentText = currentFileText(f);
+        f.leftText = loadLeftTextForFile(rf, currentText);
 
         updateDiffHeaders();
         // Right pane ALWAYS shows the immutable original candidate so line anchors never rebind.
@@ -1017,7 +1060,7 @@ struct CandidateReviewDialog::Impl {
             reviewDiffView->selectCandidateLines(nextStart, nextEnd);
         }
 
-        current->setPlainText(f.leftText);
+        current->setPlainText(currentText);
         diff();
         updateAnchorLabel();
     }
@@ -1045,12 +1088,13 @@ struct CandidateReviewDialog::Impl {
                 QString error;
                 f.preview = GenerationService::previewCandidate(workspace, generation, node, f.path, &error);
                 if (f.preview) {
-                    f.draft = QString::fromUtf8(f.preview->candidateContent);
+                    f.originalCandidateText = QString::fromUtf8(f.preview->candidateContent);
+                    f.draft = f.originalCandidateText;
                 } else {
                     setStatus(Status::PreviewError, error);
                 }
             }
-            current->setPlainText(f.preview ? QString::fromUtf8(f.preview->currentContent.value_or(QByteArray())) : QString());
+            current->setPlainText(currentFileText(f));
             candidate->setPlainText(f.draft);
             diff();
             update();
@@ -1095,13 +1139,9 @@ struct CandidateReviewDialog::Impl {
             }
         }
 
-        const QString key = draftKey(ver.generationId, rf.relativePath);
-        if (draftCache.contains(key)) {
-            f.draft = draftCache.value(key);
-        } else if (f.candidateLoaded) {
-            f.draft = f.originalCandidateText;
-            draftCache.insert(key, f.draft);
-        }
+        const DraftKey key{ver.generationId, rf.relativePath};
+        // A decision made in another window must not hide our local edit.
+        f.draft = codeDrafts.value(key, acceptedEdits.value(key, f.originalCandidateText));
 
         candidate->setPlainText(f.draft);
         applyReviewDiffForSelectedFile(false);
@@ -1179,11 +1219,6 @@ struct CandidateReviewDialog::Impl {
                     entry.accepted = false;
                 }
 
-                const QString key = draftKey(ver.generationId, rf.relativePath);
-                if (draftCache.contains(key)) {
-                    entry.draft = draftCache.value(key);
-                }
-
                 files.append(std::move(entry));
                 list->addItem(rf.relativePath);
                 if (!preferPath.isEmpty() && rf.relativePath == preferPath) {
@@ -1192,12 +1227,25 @@ struct CandidateReviewDialog::Impl {
             }
             if (targetRow < 0 && !files.isEmpty()) {
                 targetRow = 0;
+                if (isLatestVersion()) {
+                    const auto first = std::find_if(files.cbegin(), files.cend(),
+                                                    [](const File &file) { return !file.finished; });
+                    if (first != files.cend()) targetRow = static_cast<int>(first - files.cbegin());
+                }
             }
             if (targetRow >= 0) {
                 list->setCurrentRow(targetRow);
             }
         }
 
+        // Keep decisions that predate this review. Reloading a version later
+        // cannot turn another window's decisions into permission to continue.
+        if (isLatestVersion() && trackedGeneration != generation) {
+            trackedGeneration = generation;
+            needsLocalAcceptance.clear();
+            for (const auto &file : std::as_const(files))
+                if (!file.accepted) needsLocalAcceptance.insert(file.path);
+        }
         refreshCanApply();
         select(targetRow);
         rebuildCommentsList();
@@ -1522,6 +1570,123 @@ struct CandidateReviewDialog::Impl {
         return false;
     }
 
+    void returnToDraft(const DraftKey &key)
+    {
+        if (reviewEnabled && key.first != generation) {
+            const int version = versionIndexForGeneration(key.first);
+            if (version < 0) return;
+            const QSignalBlocker blocker(versionCombo);
+            versionCombo->setCurrentIndex(version);
+            loadVersion(version, key.second);
+        }
+        for (int i = 0; i < files.size(); ++i) {
+            if (files[i].path != key.second) continue;
+            list->setCurrentRow(i);
+            if (viewTabs) viewTabs->setCurrentIndex(1);
+            candidate->setFocus();
+            return;
+        }
+    }
+
+    enum class DraftAction { AcceptOriginal, RejectFile, CancelRemaining, Close };
+
+    bool confirmUnusedDrafts(DraftAction action)
+    {
+        if (codeDrafts.isEmpty()) return true;
+        const bool oneFile = action == DraftAction::AcceptOriginal || action == DraftAction::RejectFile;
+        const int targetRow = row;
+        const DraftKey currentKey{generation, row >= 0 && row < files.size() ? files[row].path : QString()};
+        if (oneFile && !codeDrafts.contains(currentKey)) return true;
+        if (action != DraftAction::Close && !verifyDecisionReview()) return false;
+
+        const auto drafts = codeDrafts;
+        const auto focus = drafts.contains(currentKey) ? currentKey : drafts.firstKey();
+        const bool wasValid = valid;
+        const bool wasRegenerating = regenerating;
+        QString question, discard;
+        switch (action) {
+        case DraftAction::AcceptOriginal:
+            question = CandidateReviewDialog::tr("Accept the original candidate and discard your edits to this file?");
+            discard = CandidateReviewDialog::tr("Discard edits and accept original");
+            break;
+        case DraftAction::RejectFile:
+            question = CandidateReviewDialog::tr("Reject this file and discard your edits?");
+            discard = CandidateReviewDialog::tr("Discard edits and reject file");
+            break;
+        case DraftAction::CancelRemaining:
+            question = CandidateReviewDialog::tr("Reject all remaining files and discard these code drafts?");
+            discard = CandidateReviewDialog::tr("Discard edits and reject remaining files");
+            break;
+        case DraftAction::Close:
+            question = CandidateReviewDialog::tr("Close and discard these code drafts?");
+            discard = CandidateReviewDialog::tr("Discard edits and close");
+            break;
+        }
+        const auto describe = [this](const DraftKey &key) {
+            return reviewEnabled ? CandidateReviewDialog::tr("Version %1 · %2")
+                .arg(versionIndexForGeneration(key.first) + 1).arg(key.second) : key.second;
+        };
+        QStringList affected{describe(focus)};
+        if (!oneFile) {
+            for (auto it = drafts.cbegin(); it != drafts.cend() && affected.size() < 4; ++it)
+                if (it.key() != focus) affected.append(describe(it.key()));
+            if (drafts.size() > affected.size())
+                affected.append(QStringLiteral("… +%1").arg(drafts.size() - affected.size()));
+        }
+        const QPointer<CandidateReviewDialog> guard(q);
+        QPointer<QMessageBox> box = new QMessageBox(QMessageBox::Warning,
+            CandidateReviewDialog::tr("Unapplied code drafts"), question, QMessageBox::Yes | QMessageBox::No, q);
+        box->setTextFormat(Qt::PlainText);
+        box->setInformativeText(affected.join('\n'));
+        box->button(QMessageBox::Yes)->setText(discard);
+        box->button(QMessageBox::No)->setText(CandidateReviewDialog::tr("Return to draft"));
+        box->setDefaultButton(QMessageBox::No);
+        box->setEscapeButton(QMessageBox::No);
+        const auto result = box->exec();
+        if (box) box->deleteLater();
+        if (!guard) return false;
+        if (result != QMessageBox::Yes) {
+            if (codeDrafts.contains(focus)) returnToDraft(focus);
+            return false;
+        }
+        // A modal question runs a nested event loop. Never extend confirmation
+        // to a replacement draft or a different review.
+        if (action != DraftAction::Close && !verifyContext()) return false;
+        if (drafts != codeDrafts || generation != currentKey.first || row != targetRow
+            || valid != wasValid || regenerating != wasRegenerating) return false;
+        return action == DraftAction::Close || !reviewEnabled
+            || (isLatestVersion() && !regenerating && !feedbackInProgress());
+    }
+
+    void showFileDecision(bool accepted, bool edited)
+    {
+        auto &file = files[row];
+        file.finished = true;
+        file.accepted = accepted;
+        if (accepted) needsLocalAcceptance.remove(file.path);
+        file.preview.reset(); // Its current content predates the decision.
+        const DraftKey key{generation, file.path};
+        codeDrafts.remove(key);
+        if (edited) {
+            // Preserve the approved edit in the read-only editor. Line anchors
+            // in the review diff always refer to the original candidate.
+            acceptedEdits.insert(key, file.draft);
+        } else {
+            file.draft = file.originalCandidateText;
+            const QSignalBlocker blocker(candidate);
+            candidate->setPlainText(file.draft);
+        }
+        if (reviewEnabled) {
+            refreshCanApply();
+            applyReviewDiffForSelectedFile(true);
+        } else {
+            current->setPlainText(currentFileText(file));
+            diff();
+        }
+        setStatus(accepted ? Status::Accepted : Status::Rejected);
+        update();
+    }
+
     void acceptFile(bool edited)
     {
         if (!verifyContext() || row < 0 || row >= files.size() || files[row].finished || !files[row].preview) {
@@ -1542,6 +1707,8 @@ struct CandidateReviewDialog::Impl {
         const auto preview = *files[row].preview;
         const int targetRow = row;
         const QString targetGen = generation;
+        const QString inspectedDraft = files[row].draft;
+        if (!edited && !confirmUnusedDrafts(DraftAction::AcceptOriginal)) return;
         bool confirmed = false;
         if (preview.conflict) {
             const QPointer<CandidateReviewDialog> guard(q);
@@ -1558,7 +1725,8 @@ struct CandidateReviewDialog::Impl {
         if (reviewEnabled && (!isLatestVersion() || regenerating || feedbackInProgress())) {
             return;
         }
-        if (row != targetRow || generation != targetGen || row < 0 || row >= files.size() || files[row].finished) {
+        if (row != targetRow || generation != targetGen || row < 0 || row >= files.size() || files[row].finished
+            || files[row].draft != inspectedDraft) {
             return;
         }
         if (!verifyDecisionReview()) return;
@@ -1572,12 +1740,7 @@ struct CandidateReviewDialog::Impl {
             if (verifyDecisionReview()) setStatus(Status::AcceptError, error);
             return;
         }
-        files[row].finished = files[row].accepted = true;
-        if (reviewEnabled) {
-            refreshCanApply();
-        }
-        setStatus(Status::Accepted);
-        update();
+        showFileDecision(true, edited);
     }
 
     void rejectFile()
@@ -1592,18 +1755,13 @@ struct CandidateReviewDialog::Impl {
             return;
         }
         QString error;
+        if (!confirmUnusedDrafts(DraftAction::RejectFile)) return;
         if (!GenerationService::rejectCandidate(workspace, generation, node, files[row].path, &error,
                                                 reviewEnabled ? &session : nullptr)) {
             if (verifyDecisionReview()) setStatus(Status::RejectError, error);
             return;
         }
-        files[row].finished = true;
-        files[row].accepted = false;
-        if (reviewEnabled) {
-            refreshCanApply();
-        }
-        setStatus(Status::Rejected);
-        update();
+        showFileDecision(false, false);
     }
 
     bool pending() const
@@ -1628,6 +1786,7 @@ struct CandidateReviewDialog::Impl {
             return false;
         }
         QString error;
+        if (!confirmUnusedDrafts(DraftAction::CancelRemaining)) return false;
         if (!GenerationService::cancelCandidate(workspace, generation, node, &error,
                                                 reviewEnabled ? &session : nullptr)) {
             if (reviewEnabled && batchAlreadyResolved()) markReviewChanged();
@@ -1674,6 +1833,7 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
 
     d->list = new QListWidget(this);
     d->list->setObjectName("candidateFiles");
+    d->list->setTextElideMode(Qt::ElideMiddle);
     d->list->setMaximumHeight(112);
     layout->addWidget(d->list, 1);
 
@@ -1732,19 +1892,14 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     }
 
     connect(d->list, &QListWidget::currentRowChanged, this, [this](int row) { d->select(row); });
-    connect(d->candidate, &QPlainTextEdit::textChanged, this, [this] {
-        if (d->row >= 0 && d->row < d->files.size()) {
-            d->files[d->row].draft = sourceText(d->candidate);
-        }
-        d->diff();
-    });
+    connect(d->candidate, &QPlainTextEdit::textChanged, this, [this] { d->candidateEdited(); });
     connect(d->accept, &QPushButton::clicked, this, [this] { d->acceptFile(false); });
     connect(d->editAccept, &QPushButton::clicked, this, [this] { d->acceptFile(true); });
     connect(d->reject, &QPushButton::clicked, this, [this] { d->rejectFile(); });
     connect(d->refresh, &QPushButton::clicked, this, [this] { d->refreshFile(); });
     connect(d->cancel, &QPushButton::clicked, this, [this] {
         if (d->contextGuard && !d->valid) {
-            QDialog::reject();
+            reject();
             return;
         }
         if (d->cancelAll()) {
@@ -1813,8 +1968,38 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
 
     d->list = new QListWidget(this);
     d->list->setObjectName("candidateFiles");
+    d->list->setTextElideMode(Qt::ElideMiddle);
     d->list->setMaximumHeight(112);
-    layout->addWidget(d->list, 1);
+    auto *fileRow = new QHBoxLayout;
+    fileRow->addWidget(d->list, 1);
+    auto *navigation = new QVBoxLayout;
+    fileRow->addLayout(navigation);
+    layout->addLayout(fileRow, 1);
+    // Stable, separate positions keep a double click on Accept from advancing
+    // to the next file or continuing a paid generation plan.
+    d->nextPending = new QPushButton(this);
+    d->nextPending->setObjectName("nextPendingCandidateButton");
+    d->finishReview = new QPushButton(this);
+    d->finishReview->setObjectName("finishReviewButton");
+    for (auto *button : {d->nextPending, d->finishReview}) {
+        button->setAutoDefault(false);
+        navigation->addWidget(button);
+    }
+    connect(d->nextPending, &QPushButton::clicked, this, [this] {
+        if (!d->isLatestVersion() || d->regenerating) return;
+        const int count = static_cast<int>(d->files.size());
+        for (int offset = 1; offset <= count; ++offset) {
+            const int target = (d->row + offset) % count;
+            if (!d->files[target].finished) {
+                d->list->setCurrentRow(target);
+                return;
+            }
+        }
+    });
+    connect(d->finishReview, &QPushButton::clicked, this, [this] {
+        if (d->isLatestVersion() && !d->files.isEmpty() && !d->regenerating && !d->pending())
+            reject(); // Normal close handling rechecks the queue in MainWindow.
+    });
 
     // Center horizontal splitter: Diff/Editor tabs on left, Comments panel on right
     auto *centerSplitter = new QSplitter(Qt::Horizontal, this);
@@ -1971,6 +2156,7 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     d->refresh = addButton("refreshPreviewButton");
     d->cancel = addButton("cancelRemainingButton");
     d->stopFollowing = addButton("stopFollowingGenerationButton");
+    d->stopFollowing->setEnabled(false);
     d->stopFollowing->hide();
     connect(d->stopFollowing, &QPushButton::clicked, this,
             &CandidateReviewDialog::stopFollowingGenerationRequested);
@@ -1995,14 +2181,7 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
         d->applyReviewDiffForSelectedFile(true);
     });
     connect(d->list, &QListWidget::currentRowChanged, this, [this](int row) { d->select(row); });
-    connect(d->candidate, &QPlainTextEdit::textChanged, this, [this] {
-        if (d->row >= 0 && d->row < d->files.size()) {
-            const QString text = sourceText(d->candidate);
-            d->files[d->row].draft = text;
-            d->draftCache.insert(d->draftKey(d->generation, d->files[d->row].path), text);
-        }
-        d->diff();
-    });
+    connect(d->candidate, &QPlainTextEdit::textChanged, this, [this] { d->candidateEdited(); });
     connect(d->reviewDiffView, &ReviewDiffWidget::selectedCandidateLinesChanged, this,
             [this](int firstLine, int lastLine) {
         if (firstLine > 0 && lastLine > 0) {
@@ -2069,7 +2248,7 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
             return;
         }
         if (d->contextGuard && !d->valid) {
-            QDialog::reject();
+            reject();
             return;
         }
         if (d->cancelAll()) {
@@ -2184,11 +2363,22 @@ void CandidateReviewDialog::setFollowingGenerationPending(bool pending)
     if (pending) d->stopFollowing->show();
     d->stopFollowing->setEnabled(pending);
     d->translateQueueAction();
+    d->updateNavigation();
 }
 
 bool CandidateReviewDialog::isRegenerating() const
 {
     return d->regenerating;
+}
+
+bool CandidateReviewDialog::canContinueGeneration() const
+{
+    return d->reviewEnabled && d->valid && !d->regenerating
+        && d->isLatestVersion() && d->generation == d->latestGenerationId()
+        && d->trackedGeneration == d->generation && d->needsLocalAcceptance.isEmpty()
+        && d->canApplyLatest && !d->feedbackInProgress() && !d->files.isEmpty()
+        && std::all_of(d->files.cbegin(), d->files.cend(),
+                       [](const Impl::File &file) { return file.finished && file.accepted; });
 }
 
 QString CandidateReviewDialog::reviewNodeId() const
@@ -2204,6 +2394,7 @@ QString CandidateReviewDialog::reviewWorkspace() const
 void CandidateReviewDialog::reject()
 {
     if (d->reviewEnabled) {
+        if (!d->confirmUnusedDrafts(Impl::DraftAction::Close)) return;
         const QPointer<CandidateReviewDialog> guard(this);
         if (d->regenerating) {
             if (d->valid && d->cancelRegenerateHandler) {
@@ -2226,10 +2417,10 @@ void CandidateReviewDialog::reject()
     }
 
     if (d->contextGuard && (!d->valid || !d->verifyContext())) {
-        QDialog::reject();
+        if (d->confirmUnusedDrafts(Impl::DraftAction::Close)) QDialog::reject();
         return;
     }
-    if (d->pending()) {
+    if (d->pending() && d->codeDrafts.isEmpty()) {
         const QPointer<CandidateReviewDialog> guard(this);
         if (QMessageBox::question(this, tr("Close candidate review"),
             tr("Reject all remaining candidates and close? Accepted files will be retained."),
