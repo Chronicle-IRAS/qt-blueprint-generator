@@ -24,6 +24,7 @@
 #include <QGraphicsView>
 #include <QHelpEvent>
 #include <QImage>
+#include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -708,6 +709,208 @@ private slots:
         QVERIFY(key == Qt::Key_Plus ? view.viewportZoom() < before.zoom : view.viewportZoom() > before.zoom);
         QVERIFY(view.isLayoutModified());
         QCOMPARE(changed.size(), 1);
+    }
+
+    void libraryAddsKeepCardsClearAndNewNodeVisible_data()
+    {
+        QTest::addColumn<QSize>("windowSize");
+        QTest::addColumn<double>("zoom");
+        QTest::addColumn<bool>("snap");
+        QTest::newRow("roomy") << QSize(1350, 780) << 0.65 << false;
+        QTest::newRow("narrow-zoomed") << QSize(800, 500) << 1.8 << true;
+    }
+
+    void libraryAddsKeepCardsClearAndNewNodeVisible()
+    {
+        QFETCH(QSize, windowSize);
+        QFETCH(double, zoom);
+        QFETCH(bool, snap);
+        BlueprintV2View view;
+        view.resize(windowSize);
+        view.show();
+        view.openDocument(makeReadResult({}, {}));
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false, {});
+        view.setGridSnapEnabled(snap);
+        QCoreApplication::processEvents();
+        view.setViewportState(QPointF(410, -150), zoom);
+        auto *tree = view.findChild<QTreeWidget *>("v2NodeLibraryTree");
+        auto *add = view.findChild<QPushButton *>("v2AddNodeButton");
+        auto *gv = view.graphicsView();
+        QVERIFY(tree && add);
+        QSignalSpy edits(&view, &BlueprintV2View::topologyRequested);
+        QSignalSpy changes(&view, &BlueprintV2View::layoutChanged);
+        const auto samples = makeSampleReadResult()["document"].toObject()["nodes"].toArray();
+        QJsonArray nodes;
+        QVector<QPointF> positions;
+        for (int i = 0; i < samples.size(); ++i) {
+            auto data = samples.at(i).toObject();
+            const auto type = data["typeId"].toString();
+            auto *leaf = findLeafByTypeId(tree, type);
+            QVERIFY(leaf);
+            tree->scrollToItem(leaf);
+            const auto point = tree->visualItemRect(leaf).center();
+            QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+            if (i == 0)
+                QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+            else if (i == 1)
+                QTest::mouseClick(add, Qt::LeftButton);
+            else
+                QTest::keyClick(tree, Qt::Key_Return);
+            QCOMPARE(edits.size(), 1);
+            const auto edit = edits.takeFirst().first().toJsonArray().first().toObject();
+            QCOMPARE(edit["typeId"].toString(), type);
+            data["id"] = edit["nodeId"];
+            if (i == 1) {
+                // The rendered label can be taller than the nominal port rows.
+                auto ports = data["ports"].toArray();
+                ports.append(makePort("long-out", QString("long port name ").repeated(12),
+                                      "out", "data", "org.blueprint.qt/QString@1"));
+                data["ports"] = ports;
+            }
+            nodes.append(data);
+            view.setReply(makeReadResult(nodes, {}));
+            QCoreApplication::processEvents();
+            QCOMPARE(view.selectedSourceIndex(), i);
+            QCOMPARE(view.viewportZoom(), zoom);
+            QCOMPARE(changes.size(), i + 1);
+            QVERIFY(changes.last().first().toBool());
+            auto *added = nodeItemForIndex(gv->scene(), i);
+            QVERIFY(added);
+            const auto bounds = added->sceneBoundingRect();
+            const auto visible = gv->mapToScene(gv->viewport()->rect()).boundingRect().adjusted(-2, -2, 2, 2);
+            if (visible.width() > bounds.width() + 8 && visible.height() > bounds.height() + 8)
+                QVERIFY(visible.contains(bounds));
+            else
+                QVERIFY(visible.contains(added->mapToScene(32, 14))); // Keep the title in reach.
+            for (int j = 0; j < i; ++j) {
+                QCOMPARE(view.nodePosition(j), positions[j]);
+                auto *existing = nodeItemForIndex(gv->scene(), j);
+                QVERIFY(existing);
+                QVERIFY2(!existing->sceneBoundingRect().intersects(bounds.adjusted(-8, -8, 8, 8)),
+                         "Auto-placed cards must leave ports and titles accessible");
+            }
+            const auto pos = view.nodePosition(i);
+            if (snap) {
+                QCOMPARE(pos.x(), std::round(pos.x() / view.gridStep()) * view.gridStep());
+                QCOMPARE(pos.y(), std::round(pos.y() / view.gridStep()) * view.gridStep());
+            }
+            positions.append(pos);
+        }
+    }
+
+    void libraryAddsStayPersistableAtLayoutLimits_data()
+    {
+        QTest::addColumn<QPointF>("center");
+        QTest::addColumn<double>("zoom");
+        QTest::addColumn<bool>("snap");
+        QTest::newRow("top") << QPointF(0, -9999920) << 1.0 << false;
+        QTest::newRow("left-snapped") << QPointF(-9999830, 0) << 1.0 << true;
+        QTest::newRow("top-left-zoomed") << QPointF(-9999920, -9999920) << 1.8 << true;
+        QTest::newRow("bottom-right-zoomed") << QPointF(9999920, 9999920) << 1.8 << true;
+    }
+
+    void libraryAddsStayPersistableAtLayoutLimits()
+    {
+        QFETCH(QPointF, center);
+        QFETCH(double, zoom);
+        QFETCH(bool, snap);
+        BlueprintV2View view;
+        view.resize(980, 600);
+        view.show();
+        view.openDocument(makeReadResult({}, {}));
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false, {});
+        view.setGridSnapEnabled(snap);
+        QCoreApplication::processEvents();
+        view.setViewportState(center, zoom);
+        auto *search = view.findChild<QLineEdit *>("v2NodeLibrarySearchEdit");
+        QVERIFY(search);
+        search->setText("logic");
+        QSignalSpy edits(&view, &BlueprintV2View::topologyRequested);
+        const auto sample = makeSampleReadResult()["document"].toObject()["nodes"].toArray().at(1).toObject();
+        QJsonArray nodes;
+        for (int i = 0; i < 3; ++i) {
+            QTest::keyClick(search, Qt::Key_Return);
+            QCOMPARE(edits.size(), 1);
+            const auto id = edits.takeFirst().first().toJsonArray().first().toObject()["nodeId"].toString();
+            auto node = sample;
+            node["id"] = id;
+            nodes.append(node);
+            const auto reply = makeReadResult(nodes, {});
+            view.setReply(reply);
+            const auto saved = view.exportLayout();
+            QVERIFY(saved.positions.contains(id));
+            QCOMPARE(saved.positions.size(), i + 1);
+            const auto position = view.nodePosition(i);
+            QCOMPARE(saved.positions.value(id), position);
+            if (snap) {
+                QCOMPARE(position.x(), std::round(position.x() / view.gridStep()) * view.gridStep());
+                QCOMPARE(position.y(), std::round(position.y() / view.gridStep()) * view.gridStep());
+            }
+            QCOMPARE(saved.center, view.viewportCenter());
+            auto *gv = view.graphicsView();
+            auto *card = nodeItemForIndex(gv->scene(), i);
+            QVERIFY(card && gv->viewport()->rect().contains(gv->mapFromScene(card->mapToScene(32, 14))));
+            for (int j = 0; j < i; ++j) {
+                auto *old = nodeItemForIndex(gv->scene(), j);
+                QVERIFY(old && !old->sceneBoundingRect().intersects(card->sceneBoundingRect()));
+            }
+            view.setReply(reply);
+            QCOMPARE(view.exportLayout().positions, saved.positions);
+            QVERIFY(pointsNear(view.viewportCenter(), saved.center));
+        }
+    }
+
+    void librarySearchEnterAddsOnlyOneUnambiguousMatch()
+    {
+        BlueprintV2View view;
+        view.resize(1000, 680);
+        view.show();
+        view.activateWindow();
+        view.openDocument(makeReadResult({}, {}));
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false, {});
+        auto *search = view.findChild<QLineEdit *>("v2NodeLibrarySearchEdit");
+        auto *tree = view.findChild<QTreeWidget *>("v2NodeLibraryTree");
+        auto *add = view.findChild<QPushButton *>("v2AddNodeButton");
+        QVERIFY(search && tree && add);
+        search->setFocus();
+        QTRY_VERIFY(search->hasFocus());
+        QSignalSpy edits(&view, &BlueprintV2View::topologyRequested);
+        QTest::keyClicks(search, "logic");
+        QCOMPARE(countLeafItems(tree), 1);
+        QVERIFY(add->isEnabled());
+        QCOMPARE(tree->currentItem(), findLeafByTypeId(tree, "org.blueprint.qt/logic-module"));
+        QTest::keyClick(search, Qt::Key_Return);
+        QCOMPARE(edits.size(), 1);
+        const auto edit = edits.takeFirst().first().toJsonArray().first().toObject();
+        QCOMPARE(edit["typeId"].toString(), QStringLiteral("org.blueprint.qt/logic-module"));
+        QVERIFY(search->hasFocus());
+        QKeyEvent repeat(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r", true, 2);
+        QApplication::sendEvent(search, &repeat);
+        QTest::keyClick(search, Qt::Key_Return, Qt::ControlModifier);
+        QTest::keyClick(search, Qt::Key_Return, Qt::ShiftModifier);
+        QInputMethodEvent composing("a", {});
+        QApplication::sendEvent(search, &composing);
+        QTest::keyClick(search, Qt::Key_Return);
+        QInputMethodEvent ended;
+        QApplication::sendEvent(search, &ended);
+        QVERIFY(edits.isEmpty());
+        view.setEditorState(false, false, false, {});
+        QTest::keyClick(search, Qt::Key_Return);
+        QVERIFY(edits.isEmpty());
+        view.setEditorState(true, false, false, {});
+        for (const auto *text : {"org.blueprint.qt", "", "  ", "missing"}) {
+            search->setText(text);
+            QTest::keyClick(search, Qt::Key_Return);
+            QVERIFY(edits.isEmpty());
+        }
+        search->setText("ui-page");
+        QTest::keyClick(search, Qt::Key_Enter, Qt::KeypadModifier);
+        QCOMPARE(edits.size(), 1);
+        QCOMPARE(edits.first().first().toJsonArray().first().toObject()["typeId"].toString(),
+                 QStringLiteral("org.blueprint.qt/ui-page"));
     }
 
     void nodeLibraryCategorySearchAndCreateAtPosition()

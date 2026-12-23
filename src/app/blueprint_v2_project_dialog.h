@@ -25,6 +25,9 @@ public:
     void setConfiguration(const QString &node, const QString &entry);
     void accept() override;
 
+protected:
+    bool event(QEvent *event) override;
+
 private:
     void scheduleCatalog();
     void refreshCatalog();

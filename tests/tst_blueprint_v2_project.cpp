@@ -6,6 +6,7 @@
 #include <QCryptographicHash>
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QEventLoop>
 #include <QDir>
 #include <QFile>
@@ -341,6 +342,60 @@ private slots:
         QCOMPARE(dialog.targetId(), QStringLiteral("org.blueprint.qt/widgets"));
         create->click();
         QCOMPARE(accepted.count(), 1);
+    }
+
+    void projectDialogRechecksSameDirectoryOnReturn() {
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        BlueprintV2ProjectDialog dialog;
+        configure(dialog);
+        auto *directory = dialog.findChild<QLineEdit *>("v2ProjectDirectoryEdit");
+        auto *name = dialog.findChild<QLineEdit *>("v2ProjectNameEdit");
+        auto *id = dialog.findChild<QLineEdit *>("v2ProjectIdEdit");
+        auto *create = dialog.findChild<QPushButton *>("v2ProjectDialogAcceptButton");
+        QVERIFY(directory && name && id && create);
+        dialog.show();
+        name->setText("My Project");
+        id->setText("chosen-id");
+        directory->setText(project.path());
+        QVERIFY(waitUntil([&] { return create->isEnabled(); }));
+
+        // The user clears the selected directory in the file manager.
+        const auto hidden = project.filePath(".hidden");
+        write(hidden, "keep");
+        create->click();
+        QVERIFY(dialog.isVisible() && !create->isEnabled());
+        QCOMPARE(read(hidden), QByteArray("keep"));
+        const auto returnToDialog = [&] {
+            QEvent activate(QEvent::WindowActivate);
+            QCoreApplication::sendEvent(&dialog, &activate);
+        };
+        QVERIFY(QFile::remove(hidden));
+        returnToDialog();
+        QVERIFY(create->isEnabled());
+        QCOMPARE(dialog.directory(), project.path());
+
+        const auto missing = project.filePath("child");
+        directory->setText(missing);
+        QVERIFY(!create->isEnabled());
+        auto *hint = dialog.findChild<QLabel *>("v2ProjectDirectoryHint");
+        QVERIFY(hint && hint->isVisible());
+        const auto missingHint = hint->text();
+        QVERIFY(QDir().mkdir(missing));
+        write(QDir(missing).filePath(".hidden"), "keep");
+        returnToDialog();
+        QVERIFY(!create->isEnabled() && hint->isVisible());
+        QVERIFY(!hint->text().isEmpty() && hint->text() != missingHint);
+        QVERIFY(QFile::remove(QDir(missing).filePath(".hidden")));
+        returnToDialog();
+        QVERIFY(create->isEnabled() && !hint->isVisible());
+        QCOMPARE(dialog.directory(), missing);
+        QCOMPARE(dialog.projectName(), QStringLiteral("My Project"));
+        QCOMPARE(dialog.projectId(), QStringLiteral("chosen-id"));
+        QCOMPARE(dialog.targetId(), QStringLiteral("org.blueprint.qt/widgets"));
+        create->click();
+        QCOMPARE(dialog.result(), int(QDialog::Accepted));
+        QVERIFY(QDir(missing).isEmpty());
     }
 
     void projectDialogKeepsExactExternalBundlePath() {
