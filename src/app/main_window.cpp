@@ -513,10 +513,11 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     connect(m_openV2Action, &QAction::triggered, this, [this] { chooseOpenV2Project(); });
     // Keep the real canvas in place. An empty viewport offers the same actions as File.
     auto *viewport = m_v2View->graphicsView()->viewport();
-    auto *welcomeLayout = new QVBoxLayout(viewport);
-    welcomeLayout->setSizeConstraint(QLayout::SetNoConstraint);
+    // The routing warning and the welcome panel share one viewport layout.
+    auto *overlays = viewport->layout();
     m_welcome = new BlueprintWelcomePanel(m_newV2Action, m_openV2Action, viewport);
-    welcomeLayout->addWidget(m_welcome, 0, Qt::AlignCenter);
+    overlays->addWidget(m_welcome);
+    overlays->setAlignment(m_welcome, Qt::AlignCenter);
     connect(m_welcome, &BlueprintWelcomePanel::projectDropped, this, [this](const QString &directory) {
         // Leave the native drag loop before asking the user to choose a trusted library.
         if (isVisible() && !m_v2Mode && m_openV2Action->isEnabled() && !QApplication::activeModalWidget())

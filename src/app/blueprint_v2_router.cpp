@@ -11,13 +11,17 @@ namespace {
 
 using Path = QVector<QPointF>;
 using Cards = QVector<QRectF>;
+constexpr qreal VerticalPitch = 12; // Width of the edge hit area.
 
 bool clear(QPointF a, QPointF b, const Cards &cards)
 {
-    const auto box = QRectF(a, b).normalized();
+    // Compare endpoints directly. Reconstructing a boundary as origin + size
+    // can round a segment on the card perimeter into the card.
+    const qreal left = std::min(a.x(), b.x()), right = std::max(a.x(), b.x());
+    const qreal top = std::min(a.y(), b.y()), bottom = std::max(a.y(), b.y());
     for (const auto &card : cards) {
-        if (box.left() < card.right() && box.right() > card.left()
-            && box.top() < card.bottom() && box.bottom() > card.top())
+        if (left < card.right() && right > card.left()
+            && top < card.bottom() && bottom > card.top())
             return false;
     }
     return true;
@@ -52,13 +56,13 @@ Path betweenRows(const Request &r, QPointF start, QPointF end, const Cards &card
     constexpr qreal pitch = 20;
     if (bottom - top < 2 * pitch) return {};
     const qreal preferred = top + (bottom - top) * (out.count - out.index) / (out.count + 1);
-    const qreal x = start.x() + 12 * (down ? out.count - 1 - out.index : out.index);
-    const qreal z = end.x() - 12 * (down ? in.index : in.count - 1 - in.index);
+    const qreal x = start.x() + VerticalPitch * (down ? out.count - 1 - out.index : out.index);
+    const qreal z = end.x() - VerticalPitch * (down ? in.index : in.count - 1 - in.index);
     QVector<qreal> candidates{std::clamp(preferred, top + pitch, bottom - pitch)};
     for (const auto &card : r.obstacles)
         candidates << card.bottom() + pitch << card.top() - pitch;
     for (const auto &line : r.occupied)
-        candidates << line.y1() + pitch << line.y1() - pitch;
+        if (line.dy() == 0) candidates << line.y1() + pitch << line.y1() - pitch;
     std::sort(candidates.begin(), candidates.end(), [preferred](qreal a, qreal b) {
         const auto d = std::abs(a - preferred) - std::abs(b - preferred);
         return d == 0 ? a > b : d < 0;
@@ -66,7 +70,8 @@ Path betweenRows(const Request &r, QPointF start, QPointF end, const Cards &card
     for (qreal y : candidates) {
         if (y < top + pitch || y > bottom - pitch) continue;
         if (std::any_of(r.occupied.begin(), r.occupied.end(), [&](QLineF line) {
-                return std::abs(line.y1() - y) < pitch && std::min(x, z) < std::max(line.x1(), line.x2())
+                return line.dy() == 0 && std::abs(line.y1() - y) < pitch
+                       && std::min(x, z) < std::max(line.x1(), line.x2())
                        && std::max(x, z) > std::min(line.x1(), line.x2());
             })) continue;
         const Path path{start, {x, start.y()}, {x, y}, {z, y}, {z, end.y()}, end};
@@ -78,11 +83,38 @@ Path betweenRows(const Request &r, QPointF start, QPointF end, const Cards &card
     return {};
 }
 
+// Expand the search box until no inflated card straddles its boundary.
+// A path outside this box can be projected onto its unobstructed perimeter.
+// Include touching cards even when the initial box is just a line or point.
+Cards detourCards(QPointF start, QPointF end, Cards cards)
+{
+    qreal left = std::min(start.x(), end.x()), right = std::max(start.x(), end.x());
+    qreal top = std::min(start.y(), end.y()), bottom = std::max(start.y(), end.y());
+    qsizetype used = 0;
+    while (used < cards.size()) {
+        const auto previous = used;
+        for (auto i = used; i < cards.size(); ++i) {
+            const auto card = cards.at(i);
+            if (card.left() > right || card.right() < left
+                || card.top() > bottom || card.bottom() < top) continue;
+            left = std::min(left, card.left());
+            right = std::max(right, card.right());
+            top = std::min(top, card.top());
+            bottom = std::max(bottom, card.bottom());
+            cards.swapItemsAt(i, used++);
+        }
+        if (used == previous) break;
+    }
+    cards.resize(used);
+    return cards;
+}
+
 // Sparse A* on the rectilinear grid formed by the inflated card sides.
 // Only visited intersections need storage. The incoming axis is part of
 // each state so the bend penalty also favours simpler paths at equal length.
-Path detour(QPointF start, QPointF end, const Cards &cards)
+Path detour(QPointF start, QPointF end, const Cards &allCards)
 {
+    const auto cards = detourCards(start, end, allCards);
     QVector<qreal> xs{start.x(), end.x()}, ys{start.y(), end.y()};
     for (const auto &card : cards) {
         xs << card.left() << card.right();
@@ -113,6 +145,9 @@ Path detour(QPointF start, QPointF end, const Cards &cards)
             Path result;
             for (Id i = id; i >= 0; i = visited.value(i).previous)
                 result.prepend(point(i));
+            result = simplified(result);
+            for (int i = 1; i < result.size(); ++i)
+                if (!clear(result[i - 1], result[i], allCards)) return {};
             return result;
         }
         const qreal cost = visited.value(id).cost;
@@ -133,18 +168,69 @@ Path detour(QPointF start, QPointF end, const Cards &cards)
     return {};
 }
 
+// Move a pair of bends together after routing. This covers straight-through
+// lanes and A* detours without adding wire coordinates to the search grid.
+void separateVerticals(Path &path, QPointF start, QPointF end, const Cards &cards,
+                       const QVector<QLineF> &occupied)
+{
+    if (occupied.isEmpty()) return;
+    QVector<qreal> lanes;
+    for (int i = 1; i + 2 < path.size(); ++i) {
+        auto &a = path[i];
+        auto &b = path[i + 1];
+        if (a.x() != b.x()) continue;
+        const qreal top = std::min(a.y(), b.y()), bottom = std::max(a.y(), b.y());
+        lanes.clear();
+        for (const auto &line : occupied) {
+            if (line.dx() == 0 && top < std::max(line.y1(), line.y2())
+                && bottom > std::min(line.y1(), line.y2()))
+                lanes << line.x1();
+        }
+        const qreal x = a.x();
+        if (std::none_of(lanes.cbegin(), lanes.cend(), [x](qreal lane) {
+                return std::abs(x - lane) < VerticalPitch;
+            })) continue;
+
+        const auto tryLane = [&](qreal next) {
+            // Preserve the direction of both adjacent horizontal segments.
+            const auto prev = path[i - 1], after = path[i + 2];
+            if ((prev.x() - x) * (prev.x() - next) <= 0
+                || (after.x() - x) * (after.x() - next) <= 0) return false;
+            const QPointF p(next, a.y()), q(next, b.y());
+            if (!clear(i == 1 ? start : prev, p, cards) || !clear(p, q, cards)
+                || !clear(q, i + 3 == path.size() ? end : after, cards)) return false;
+            a = p;
+            b = q;
+            return true;
+        };
+        // Try both sides at full pitch first. In a narrow passage keep the
+        // strokes distinct without reducing the clearance around the cards.
+        std::sort(lanes.begin(), lanes.end());
+        for (qreal pitch : {VerticalPitch, qreal(8), qreal(6)}) {
+            qreal left = x, right = x;
+            for (qreal lane : lanes)
+                if (std::abs(right - lane) < pitch) right = lane + pitch;
+            for (auto it = lanes.crbegin(); it != lanes.crend(); ++it)
+                if (std::abs(left - *it) < pitch) left = *it - pitch;
+            if (right - x < x - left) std::swap(left, right);
+            if (tryLane(left) || tryLane(right)) break;
+        }
+    }
+}
+
 Path tryRoute(const Request &r, qreal margin)
 {
     const auto a = r.output.anchor;
     const auto b = r.input.anchor;
-    const QPointF start(a.x() + margin, a.y());
-    const QPointF end = r.input.card.isNull() ? b : QPointF(b.x() - margin, b.y());
+    const auto source = r.output.card.adjusted(-margin, -margin, margin, margin);
+    const auto target = r.input.card.adjusted(-margin, -margin, margin, margin);
+    const QPointF start(source.right(), a.y());
+    const QPointF end = r.input.card.isNull() ? b : QPointF(target.left(), b.y());
     Cards cards;
+    cards.reserve(r.obstacles.size() + 2);
     for (const auto &card : r.obstacles)
         cards << card.adjusted(-margin, -margin, margin, margin);
     if (!clear(a, start, cards) || !clear(end, b, cards)) return {};
-    const auto source = r.output.card.adjusted(-margin, -margin, margin, margin);
-    const auto target = r.input.card.adjusted(-margin, -margin, margin, margin);
     if (!clear(end, b, {source})) return {};
     cards << source;
     if (!r.input.card.isNull() && r.input.card != r.output.card) {
@@ -152,20 +238,30 @@ Path tryRoute(const Request &r, qreal margin)
         cards << target;
     }
 
+    Path path;
     if (start.x() <= end.x()) {
         const qreal mid = (start.x() + end.x()) / 2;
-        const QPointF p(mid, a.y()), q(mid, b.y());
-        if (clear(start, p, cards) && clear(p, q, cards) && clear(q, end, cards))
-            return simplified({a, p, q, b});
+        // Nest bends in port order, reversing the order for upward wires.
+        const qreal rank = r.output.index - (r.output.count - 1) / 2.0;
+        const qreal offset = (a.y() < b.y() ? -rank : rank) * VerticalPitch;
+        for (qreal x : {std::clamp(mid + offset, start.x(), end.x()), mid}) {
+            const QPointF p(x, a.y()), q(x, b.y());
+            if (clear(start, p, cards) && clear(p, q, cards) && clear(q, end, cards)) {
+                path = {p, q};
+                break;
+            }
+            if (x == mid) break;
+        }
     }
-    Path path;
-    if (!r.input.card.isNull())
+    if (path.isEmpty() && !r.input.card.isNull())
         path = betweenRows(r, start, end, cards);
     if (path.isEmpty()) path = detour(start, end, cards);
     if (path.isEmpty()) return {};
     path.prepend(a);
     path.append(b);
-    return simplified(path);
+    path = simplified(path);
+    separateVerticals(path, start, end, cards, r.occupied);
+    return path;
 }
 
 } // namespace

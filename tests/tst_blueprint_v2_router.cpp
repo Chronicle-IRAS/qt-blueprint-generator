@@ -22,9 +22,11 @@ void checkRoute(const Request &r)
     QCOMPARE(path.first(), r.output.anchor);
     QCOMPARE(path.last(), r.input.anchor);
     QVERIFY(path[1].x() > path.first().x());
-    QVERIFY(path.last().x() > path[path.size() - 2].x());
     QCOMPARE(path.first().y(), path[1].y());
-    QCOMPARE(path.last().y(), path[path.size() - 2].y());
+    if (!r.input.card.isNull()) {
+        QVERIFY(path.last().x() > path[path.size() - 2].x());
+        QCOMPARE(path.last().y(), path[path.size() - 2].y());
+    }
 
     auto cards = r.obstacles;
     cards << r.output.card << r.input.card;
@@ -85,6 +87,109 @@ private slots:
         QCOMPARE(route(r), direct);
         r.obstacles[0].moveTo(150, 0);
         QVERIFY(route(r).isEmpty());
+    }
+
+    void detourExpandsThroughTouchingCards()
+    {
+        auto r = makeRequest({1008, 0, 336, 198}, {0, 0, 336, 198});
+        r.obstacles = {{-336, -198, 336, 198}, {-336, 198, 336, 198}};
+        checkRoute(r);
+        const auto open = route(r);
+        for (int i = 0; i < 100; ++i)
+            r.obstacles << QRectF(1600 + i * 480, 1200 + i * 240, 336, 198);
+        QCOMPARE(route(r), open);
+
+        // The left wall is outside the original bounds. Only the top and
+        // bottom walls bring it into range, after it has already been visited.
+        r.obstacles.prepend(QRectF(-672, 0, 336, 198));
+        QVERIFY(route(r).isEmpty());
+        r.obstacles.removeFirst();
+        QCOMPARE(route(r), open);
+    }
+
+    void freePreviewDetoursWithAlignedEndpoints()
+    {
+        Request r;
+        r.output = {{200, 50}, {0, 0, 200, 100}};
+        r.input.anchor = {500, 50}; // Initial search area is a horizontal line.
+        r.obstacles << QRectF(300, 0, 100, 100);
+        checkRoute(r);
+
+        r.input.anchor = {200 + r.clearance, 300}; // Vertical line on the source boundary.
+        r.obstacles[0] = QRectF(180, 130, 80, 70);
+        checkRoute(r);
+    }
+
+    void fractionalTranslationPreservesNarrowGap()
+    {
+        for (qreal dx : {0.0, 0.1}) {
+            const auto r = makeRequest({688 + dx, 0, 336, 158}, {1026 + dx, 0, 336, 158});
+            checkRoute(r);
+            QCOMPARE(route(r).size(), 2);
+        }
+    }
+
+    void parallelForwardLanes()
+    {
+        auto r = makeRequest({0, 0, 336, 198}, {720, 240, 336, 198});
+        r.input.count = r.output.count = 2;
+        r.output.anchor.setY(118);
+        r.input.anchor.setY(358);
+        checkRoute(r);
+        const auto first = route(r);
+        r.input.index = r.output.index = 1;
+        r.output.anchor.setY(158);
+        r.input.anchor.setY(398);
+        checkRoute(r);
+        const auto second = route(r);
+        QCOMPARE(first.size(), 4);
+        QCOMPARE(second.size(), 4);
+        QVERIFY(first[1].x() - second[1].x() >= 12);
+    }
+
+    void narrowForwardLanesKeepCardClearance()
+    {
+        const auto check = [](QRectF a, QRectF b, QRectF c, QRectF d, int outputs, qreal minPitch) {
+            auto first = makeRequest(a, c);
+            first.output.count = outputs;
+            first.output.anchor.setY(a.top() + 118);
+            first.input.anchor.setY(c.top() + 118);
+            first.obstacles = {b, d};
+            checkRoute(first);
+            const auto ac = route(first);
+            QCOMPARE(ac.size(), 4);
+
+            auto second = makeRequest(b, d);
+            second.output.anchor.setY(b.top() + 118);
+            second.input.anchor.setY(d.top() + 118);
+            second.obstacles = {a, c};
+            second.occupied << QLineF(ac[1], ac[2]);
+            checkRoute(second);
+            const auto bd = route(second);
+            QCOMPARE(bd.size(), 4);
+            QVERIFY(qAbs(ac[1].x() - bd[1].x()) >= minPitch);
+            QVERIFY(bd[1].x() >= b.right() + second.clearance);
+            QVERIFY(bd[1].x() <= d.left() - second.clearance);
+        };
+        const QRectF a(0, 0, 336, 158), b(0, 240, 336, 158);
+        check(a, b, {408, 480, 336, 158}, {408, 720, 336, 158}, 1, 12);
+        check(a, b, {384, 480, 336, 158}, {384, 720, 336, 158}, 1, 8);
+        check(a, b, {380, 480, 336, 158}, {380, 720, 336, 158}, 1, 6);
+        // The first of three outputs can occupy the next wire's midpoint, too.
+        check({0, 360, 336, 238}, {24, 0, 336, 158}, {408, 720, 336, 158}, {408, 1080, 336, 158}, 3, 8);
+    }
+
+    void occupiedVerticalLaneOnDetour()
+    {
+        auto r = makeRequest({0, 0, 200, 100}, {600, 0, 200, 100});
+        r.obstacles << QRectF(300, 0, 200, 100);
+        const auto path = route(r);
+        QVERIFY(path.size() >= 6);
+        r.occupied << QLineF(path[1], path[2]);
+        checkRoute(r);
+        const auto shifted = route(r);
+        QVERIFY(shifted.size() >= 6);
+        QVERIFY(qAbs(shifted[1].x() - path[1].x()) >= 12);
     }
 
     void parallelLanes()

@@ -14,11 +14,20 @@
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QScrollArea>
+#include <QTextDocument>
 #include <QVBoxLayout>
 #include <limits>
 
 namespace {
 enum ScalarType { TextType, NumberType, BooleanType, NullType };
+
+QString descriptionText(const QPlainTextEdit *editor)
+{
+    // toPlainText() also replaces non-breaking spaces and Unicode line separators.
+    QString text = editor->document()->toRawText();
+    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    return text;
+}
 
 QLineEdit *makeInput(QWidget *parent, const QString &name, const QString &text)
 {
@@ -38,12 +47,12 @@ QString BlueprintV2EditDialog::Field::value() const
 
     switch (type->currentIndex()) {
     case TextType: {
-        // QPlainTextEdit normalizes line separators. Preserve the original literal
-        // when this field is untouched, including after an undo.
-        if (description && description->toPlainText() == initialText && current.startsWith('"'))
+        const auto text = description ? descriptionText(description) : input->text();
+        // Keep the original line endings if the user made no change or undid it.
+        if (description && text == initialText && current.startsWith('"'))
             return current;
         // Use Qt's encoder for quotes, control characters and backslashes.
-        const QByteArray encoded = QJsonDocument(QJsonArray{description ? description->toPlainText() : input->text()}).toJson(QJsonDocument::Compact);
+        const QByteArray encoded = QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact);
         return QString::fromUtf8(encoded.mid(1, encoded.size() - 2));
     }
     case NumberType:
@@ -177,7 +186,7 @@ BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets, int sou
 
             const QJsonObject target{{"kind", "node-property"}, {"sourceIndex", index}, {"property", key}};
             m_fields.append(Field{input, type, boolean, target, literal, description,
-                                  description ? description->toPlainText() : QString()});
+                                  description ? descriptionText(description) : QString()});
             ++row;
         }
 
