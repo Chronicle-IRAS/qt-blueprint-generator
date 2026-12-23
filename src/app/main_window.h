@@ -41,6 +41,7 @@ class QLineEdit;
 class QMenu;
 class QPlainTextEdit;
 class QPushButton;
+class QScrollArea;
 class QToolBar;
 
 class MainWindow final : public QMainWindow
@@ -105,6 +106,7 @@ protected:
 private:
     void chooseNewV2Project();
     void chooseOpenV2Project(const QString &suggestedDirectory = {});
+    void startV2ProjectLoad(const QString &directory, const QJsonObject &registry);
     void updateModePermissions();
     bool isV2WriteInFlight() const;
     void cancelV2Load();
@@ -238,6 +240,7 @@ private:
     V2CompileState m_v2CompileState = V2CompileState::None;
     QString m_v2CompileError;
     QString m_v2CompileErrorCode;
+    QString m_v2CheckMessage;
     QJsonObject m_v2CompileDiagnostic;
     QString m_v2LastGenerationError;
     std::optional<PendingV2Catalog> m_v2PendingCatalog;
@@ -254,6 +257,10 @@ private:
     void browseWorkspace();
     void finishAbortedWorkspaceOperationClick();
     bool prepareWorkspaceOperation();
+    void focusOutputField(QLineEdit *field);
+    void reportOutputIssue(QLineEdit *field, const QString &message);
+    bool validateOutputDirectories(QLineEdit *destination);
+    void clearCompletedExport();
     void startBuild();
     void invalidateBuild();
     void runApplication();
@@ -268,6 +275,7 @@ private:
         AiProviderSettings provider;
         quint64 projectEpoch, documentEpoch, semanticEpoch;
         int total = 0;
+        bool currentReviewAccepted = false;
     };
     std::optional<GenerationPlan> m_plan;
     QAction *m_planAction = nullptr;
@@ -346,6 +354,7 @@ private:
     QDockWidget *m_workspaceDock = nullptr;
     WorkspaceBrowserWidget *m_workspaceBrowser = nullptr;
     QFormLayout *m_buildForm = nullptr;
+    QScrollArea *m_buildFormScroll = nullptr;
     QLineEdit *m_workspacePathEdit = nullptr;
     QWidget *m_workspacePathRow = nullptr;
     QPushButton *m_browseWorkspaceButton = nullptr;
@@ -359,6 +368,8 @@ private:
     QPushButton *m_advancedBuild = nullptr;
     QPushButton *m_openBuildFolder = nullptr;
     QString m_lastBuildDirectory;
+    QPushButton *m_openExportFolder = nullptr;
+    QString m_lastExportIdentity;
     QLineEdit *m_cmakeExecutableEdit = nullptr;
     QLineEdit *m_configureArgumentsEdit = nullptr;
     QPushButton *m_buildProjectButton = nullptr;

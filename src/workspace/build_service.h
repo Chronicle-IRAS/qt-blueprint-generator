@@ -32,6 +32,7 @@ struct BuildResult
     QString standardOutput;
     QString standardError;
     QString error;
+    bool cmakeFailedToStart = false;
 };
 
 Q_DECLARE_METATYPE(BuildStage)
@@ -42,11 +43,14 @@ class BuildService final : public QObject
     Q_OBJECT
 
 public:
+    enum class InvalidField { None, SourceDirectory, BuildDirectory, CMakeExecutable, ConfigureArguments };
+
     explicit BuildService(QObject *parent = nullptr);
     ~BuildService() override;
 
-    bool start(const BuildRequest &request, QString *error = nullptr);
+    bool start(const BuildRequest &request, QString *error = nullptr, InvalidField *invalidField = nullptr);
     bool isRunning() const;
+    QString activeBuildDirectory() const { return m_running ? m_request.buildDirectory : QString(); }
 
 signals:
     void standardOutput(BuildStage stage, const QString &text);

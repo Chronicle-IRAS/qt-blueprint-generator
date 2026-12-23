@@ -621,6 +621,42 @@ private slots:
    QCoreApplication::setOrganizationName("BlueprintV2Tests"); QCoreApplication::setApplicationName("BlueprintV2Tests"); QSettings().clear();
  }
  void init() {QSettings().clear();}
+ void successfulPreviewRetiresOnlyThePreviousCheckMessage() {
+   QTemporaryDir project;
+   MainWindow w;
+   configure(w);
+   QVERIFY(w.setLanguage("zh_CN"));
+   w.show();
+   QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+   QSignalSpy catalog(&w, &MainWindow::v2CatalogFinished);
+   createBlank(w, project.path());
+   QVERIFY(v2WaitFor([&] { return !checked.isEmpty() && !catalog.isEmpty(); }));
+   QVERIFY(!checked.takeFirst().first().toBool() && catalog.first().first().toBool());
+   const auto failure = w.statusBar()->currentMessage();
+   QVERIFY2(failure.contains("QT_END_NODE_COUNT"), qPrintable(failure));
+   auto *search = w.findChild<QLineEdit *>("v2NodeLibrarySearchEdit");
+   auto *status = w.findChild<QLabel *>("generationStatus");
+   QVERIFY(search && status);
+   QSignalSpy preview(&w, &MainWindow::v2PreviewFinished);
+   search->setText("end");
+   QTest::keyClick(search, Qt::Key_Return);
+   QVERIFY(v2WaitFor([&] { return !preview.isEmpty(); }));
+   QVERIFY(preview.first().first().toBool() && w.isV2SemanticModified());
+   QCOMPARE(status->text(), MainWindow::tr("Save changes before generating"));
+   QVERIFY(!w.statusBar()->currentMessage().contains("QT_END_NODE_COUNT"));
+   QVERIFY(!w.v2View()->operationStatus().contains("QT_END_NODE_COUNT"));
+
+   // Undo returns to the empty blueprint, so the same failure is current again.
+   w.undoV2();
+   QVERIFY(v2WaitFor([&] { return !checked.isEmpty(); }));
+   QCOMPARE(w.statusBar()->currentMessage(), failure);
+   const QString newer = QStringLiteral("Newer layout warning");
+   w.statusBar()->showMessage(newer);
+   w.redoV2();
+   QVERIFY(w.isV2SemanticModified());
+   QCOMPARE(w.statusBar()->currentMessage(), newer);
+ }
+
  void opensRealReaderWithoutPlugins() {
    MainWindow window; configure(window);
    QSignalSpy done(&window, &MainWindow::v2LoadFinished);
@@ -691,7 +727,28 @@ private slots:
        open->click();
        QVERIFY(dialog->isVisible() && issue->isVisible() && loaded.isEmpty());
        QCOMPARE(directory->text(), input);
+       // An existing JSON file may be the blueprint itself, not a declaration.
+       library->setText(file);
+       open->click();
+       QVERIFY(dialog->isVisible() && issue->isVisible() && loaded.isEmpty());
+       QCOMPARE(dialog->focusWidget(), library);
+       QCOMPARE(directory->text(), input);
+       QCOMPARE(library->text(), file);
+       const auto broken = project.filePath("broken.json");
+       for (const auto &bytes : {QByteArray("{"), QByteArray(1, char(0xff)),
+                                 QByteArray(R"({"descriptors":{},"trustedLocks":[]})"),
+                                 QByteArray(R"({"descriptors":[],"trustedLocks":null})")}) {
+           write(broken, bytes);
+           library->setText(broken);
+           open->click();
+           QVERIFY(dialog->isVisible() && issue->isVisible() && loaded.isEmpty());
+           QCOMPARE(directory->text(), input);
+           QCOMPARE(library->text(), broken);
+       }
        library->setText(trust);
+       QVERIFY(!issue->isVisible());
+       // A change after confirmation must not replace the declaration just checked.
+       connect(dialog, &QDialog::accepted, dialog, [&] { write(trust, "{}"); });
        open->click();
        QCOMPARE(dialog->result(), int(QDialog::Accepted));
    });
@@ -2179,6 +2236,75 @@ private slots:
    QCOMPARE(requests, (QStringList{"compute", "compute"}));
    QVERIFY(v2AcceptAllCandidates(w));
    QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+ }
+
+ void generationPlanStopsWhenAnotherWindowAcceptsCurrentReview_data() {
+   QTest::addColumn<QString>("closeAction");
+   QTest::newRow("escape-with-local-files-pending") << QStringLiteral("escape");
+   QTest::newRow("cancel-remaining-then-close") << QStringLiteral("cancel");
+   QTest::newRow("destroy-without-finished") << QStringLiteral("destroy");
+ }
+ void generationPlanStopsWhenAnotherWindowAcceptsCurrentReview() {
+   QFETCH(QString, closeAction);
+   QTemporaryDir project, workspace;
+   QStringList requests;
+   const auto factory = [&](const AiProviderSettings &, QObject *parent) {
+       auto *client = new V2CandidateClient(parent);
+       client->requestedNodes = &requests;
+       return client;
+   };
+   MainWindow first(factory), other(factory);
+   QVERIFY(prepareGeneration(first, project, workspace.path()));
+   configure(other);
+   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
+   QVERIFY(v2Open(other, project.path(), v2GenerationFixture("trust.json")));
+   QTRY_VERIFY_WITH_TIMEOUT(other.isV2GenerationAvailable(), 20000);
+   v2SelectSourceIndex(other, 1);
+   QVERIFY(v2UseGenerationPlan(first, [](const PlanControls &ui) { ui.start->click(); }));
+   QTRY_VERIFY(first.findChild<CandidateReviewDialog *>());
+   QPointer<CandidateReviewDialog> review = first.findChild<CandidateReviewDialog *>();
+   auto *accept = review->findChild<QPushButton *>("acceptCandidateButton");
+   auto *plan = first.findChild<QAction *>("generationPlanAction");
+   QVERIFY(accept && accept->isEnabled() && plan && !plan->isEnabled());
+
+   auto *resume = other.findChild<QAction *>("resumeReviewAction");
+   QVERIFY(resume && resume->isEnabled());
+   resume->trigger();
+   QTRY_VERIFY(other.findChild<CandidateReviewDialog *>());
+   QVERIFY(v2AcceptAllCandidates(other));
+   QTRY_VERIFY(!other.findChild<CandidateReviewDialog *>());
+   QCOMPARE(requests, QStringList{"compute"});
+   const auto compute = workspace.filePath("generated-project/src/modules/compute/implementation/compute.cpp");
+   QCOMPARE(read(compute), read(v2GenerationFixture("candidates/compute.cpp")));
+   const auto accepted = files(workspace.path());
+   QVERIFY(review && review->isVisible());
+   if (closeAction == "cancel") {
+       auto *cancel = review->findChild<QPushButton *>("cancelRemainingButton");
+       QVERIFY(cancel && cancel->isEnabled());
+       cancel->click();
+       QVERIFY(review && review->isVisible() && !accept->isEnabled());
+       review->close();
+   } else if (closeAction == "escape") {
+       QVERIFY(accept->isEnabled());
+       QTest::keyClick(review.data(), Qt::Key_Escape);
+   } else {
+       review->deleteLater();
+   }
+   QTRY_VERIFY(review.isNull() && (plan->isEnabled() || requests.size() > 1));
+   QCOMPARE(requests, QStringList{"compute"});
+   QVERIFY(plan->isEnabled());
+   QCOMPARE(files(workspace.path()), accepted);
+
+   // The accepted file is preserved. Only a fresh plan may start the next module.
+   QVERIFY(v2UseGenerationPlan(first, [](const PlanControls &ui) {
+       QVERIFY(!ui.nodes->item(0)->flags().testFlag(Qt::ItemIsUserCheckable));
+       QCOMPARE(ui.nodes->item(1)->checkState(), Qt::Checked);
+       ui.start->click();
+   }));
+   QTRY_VERIFY(first.findChild<CandidateReviewDialog *>());
+   QCOMPARE(requests, (QStringList{"compute", "result"}));
+   QVERIFY(v2AcceptAllCandidates(first));
+   QTRY_VERIFY(!first.findChild<CandidateReviewDialog *>());
  }
 
  void generationPlanRequiresFreshConsentAfterAnotherWindowCancels_data() {

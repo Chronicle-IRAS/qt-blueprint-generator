@@ -259,21 +259,31 @@ ProjectExporterRecovery::Decision ProjectExporterRecovery::decideBackupRemovalFa
 }
 
 bool ProjectExporter::exportProject(const QString &workspacePath, const QString &targetPath,
-                                    QString *error)
+                                    QString *error, InvalidPath *invalidPath)
 {
     if (error)
         error->clear();
-    if (!WorkspaceFilePolicy::validatePathSpelling(workspacePath, error)
-        || !WorkspaceFilePolicy::validatePathSpelling(targetPath, error))
+    if (invalidPath) *invalidPath = InvalidPath::None;
+    const auto pathIssue = [invalidPath, error](InvalidPath path, const QString &message = {}) {
+        if (invalidPath) *invalidPath = path;
+        if (error && !message.isEmpty()) *error = message;
         return false;
+    };
+    if (!WorkspaceFilePolicy::validatePathSpelling(workspacePath, error))
+        return pathIssue(InvalidPath::Workspace);
+    if (!WorkspaceFilePolicy::validatePathSpelling(targetPath, error))
+        return pathIssue(InvalidPath::Target);
     const QString workspace = QDir::cleanPath(workspacePath);
     const QString target = QDir::cleanPath(targetPath);
-    if (!inspectAbsolutePath(workspace, true, error) || !inspectAbsolutePath(target, true, error))
-        return false;
+    if (!inspectAbsolutePath(workspace, true, error))
+        return pathIssue(InvalidPath::Workspace);
+    if (!inspectAbsolutePath(target, true, error))
+        return pathIssue(InvalidPath::Target);
     if (overlap(workspace, target))
-        return fail(error, QStringLiteral("Workspace and export target must not overlap"));
+        return pathIssue(InvalidPath::Target, QCoreApplication::translate("ProjectExporter",
+            "Workspace and export target must not overlap"));
     if (!emptyDirectory(target))
-        return fail(error, QCoreApplication::translate("ProjectExporter",
+        return pathIssue(InvalidPath::Target, QCoreApplication::translate("ProjectExporter",
             "Export target must be empty. No files were changed. Choose another existing empty folder."));
 
     QJsonObject manifest;

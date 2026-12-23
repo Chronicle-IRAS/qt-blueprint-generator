@@ -65,6 +65,10 @@
     </context>
     <context>
         <name>BlueprintV2ProjectDialog</name>
+        <message><source>Enter the full path of a local folder or use Browse.</source><translation>请输入本地文件夹的完整路径，或点击“浏览”选择。</translation></message>
+        <message><source>This folder does not exist. Use Browse to create or select an empty folder.</source><translation>文件夹不存在。请点击“浏览”新建或选择一个空文件夹。</translation></message>
+        <message><source>Choose a readable local folder that is not a link.</source><translation>请选择可读取的本地文件夹，不要选择链接。</translation></message>
+        <message><source>This folder is not empty. Check for hidden files or choose another empty folder.</source><translation>文件夹不为空。请检查是否有隐藏文件，或另选一个空文件夹。</translation></message>
         <message><source>New Blueprint project</source><translation>新建蓝图工程</translation></message>
         <message><source>Use Browse to select or create an empty folder, or enter its full path.</source><translation>点击“浏览”选择或新建空文件夹，也可直接输入完整路径。</translation></message>
         <message><source>Browse...</source><translation>浏览…</translation></message>
@@ -109,6 +113,7 @@
     </context>
     <context>
         <name>BlueprintV2View</name>
+        <message><source>Press Enter to add a node when only one match remains.</source><translation>只有一个搜索结果时，按回车即可添加节点。</translation></message>
         <message><source>Find node</source><translation>查找节点</translation></message>
         <message><source>Find a node on the canvas (%1)</source><translation>在画布中查找节点（%1）</translation></message>
         <message><source>Fit all nodes in view (Home)</source><translation>让所有节点适应视图（Home）</translation></message>
@@ -207,6 +212,21 @@ Read-only snapshot
     </context>
     <context>
         <name>CandidateReviewDialog</name>
+        <message><source> — Unapplied draft</source><translation> — 草稿未应用</translation></message>
+        <message><source>Unapplied code drafts</source><translation>还有未应用的代码草稿</translation></message>
+        <message><source>Accept the original candidate and discard your edits to this file?</source><translation>接受原候选会放弃你对这个文件的编辑。要继续吗？</translation></message>
+        <message><source>Reject this file and discard your edits?</source><translation>拒绝这个文件会放弃你的编辑。要继续吗？</translation></message>
+        <message><source>Reject all remaining files and discard these code drafts?</source><translation>拒绝剩余文件会放弃以下代码草稿。要继续吗？</translation></message>
+        <message><source>Close and discard these code drafts?</source><translation>关闭窗口会放弃以下代码草稿。要继续吗？</translation></message>
+        <message><source>Version %1 · %2</source><translation>第 %1 版 · %2</translation></message>
+        <message><source>Next pending (%1)</source><translation>下一份待审文件（剩 %1 份）</translation></message>
+        <message><source>Finish review</source><translation>结束审阅</translation></message>
+        <message><source>Close and continue generation</source><translation>关闭并继续生成</translation></message>
+        <message><source>Return to draft</source><translation>返回草稿</translation></message>
+        <message><source>Discard edits and accept original</source><translation>放弃编辑并接受原候选</translation></message>
+        <message><source>Discard edits and reject file</source><translation>放弃编辑并拒绝文件</translation></message>
+        <message><source>Discard edits and reject remaining files</source><translation>放弃编辑并拒绝剩余文件</translation></message>
+        <message><source>Discard edits and close</source><translation>放弃编辑并关闭</translation></message>
         <message><source>Review version limit reached. You can still accept or reject pending files.</source><translation>此轮审阅已达到版本上限。仍可接受或拒绝待处理的文件。</translation></message>
         <message><source>Review version limit reached. Keep this workspace and use a new workspace to generate again.</source><translation>此轮审阅已达到版本上限。请保留原工作区，在新工作区重新生成。</translation></message>
         <message><source>Review changed. Close this window and resume the latest review.</source><translation>审阅记录已更新。请关闭此窗口，重新打开最新的审阅。</translation></message>
@@ -369,6 +389,15 @@ Read-only snapshot
     </context>
     <context>
         <name>MainWindow</name>
+        <message><source>Choose separate build and export folders. Neither folder can contain the other.</source><translation>构建目录和导出目录必须分开，不能相同或互相包含。</translation></message>
+        <message><source>Cannot start CMake. Check the executable name or enter its full path.</source><translation>无法启动 CMake。请检查程序名或填写可执行文件的完整路径。</translation></message>
+        <message><source>Enter cmake or the full path to the CMake executable.</source><translation>请填写 cmake 或 CMake 可执行文件的完整路径。</translation></message>
+        <message><source>Remove the reserved CMake option. Use the directory fields for source and build paths.</source><translation>请移除 CMake 保留参数。源码和构建路径由上方的目录设置指定。</translation></message>
+        <message><source>Open export folder</source><translation>打开导出目录</translation></message>
+        <message><source>The exported folder has moved or changed. Check the export directory.</source><translation>原导出文件夹已移动或被替换，请检查导出目录。</translation></message>
+        <message><source>Could not open the export folder. Copy the selected path to your file manager.</source><translation>无法打开导出目录。请复制选中的路径，在文件管理器中打开。</translation></message>
+        <message><source>Choose an existing empty folder as the export directory.</source><translation>请选择一个已存在的空文件夹作为导出目录。</translation></message>
+        <message><source>In the trusted declaration file, descriptors and trustedLocks must both be arrays.</source><translation>可信声明文件中的 descriptors 和 trustedLocks 都必须是数组。</translation></message>
         <message><source>Close the running application or click Stop first.</source><translation>请先关闭正在运行的应用，或点击“停止”。</translation></message>
         <message><source>Create local project</source><translation>创建本地工程</translation></message>
         <message><source>This blueprint needs no AI requests. Create the project files in %1?</source><translation>此蓝图无需请求 AI。要在 %1 中创建工程文件吗？</translation></message>
@@ -393,7 +422,8 @@ Read-only snapshot
         <message><source>Use the built-in Qt Widgets node library</source><translation>使用内置 Qt Widgets 节点库</translation></message>
         <message><source>%1 Choose an empty workspace or use Prepare output folders.</source><translation>%1 请选择空工作区，或点击“准备输出目录…”。</translation></message>
         <message><source>Generation stopped. Check the project, workspace and model before continuing.</source><translation>生成已停止。请检查工程、工作区和模型后再继续。</translation></message>
-        <message><source>Queue stopped. Open the generation plan to review outstanding files.</source><translation>队列已停止。请打开生成计划，继续审阅剩余文件。</translation></message>
+        <message><source>Queue stopped. Open the generation plan to check remaining modules and reviews.</source><translation>队列已停止。请打开生成计划，查看剩余模块和审阅进度。</translation></message>
+        <message><source>Choose an export folder outside the active build directory.</source><translation>请另选一个与正在使用的构建目录分开的空文件夹。</translation></message>
         <message><source>Selected modules accepted. Check any remaining modules before building.</source><translation>已接受所选模块的全部文件。构建前请确认其余模块也已完成。</translation></message>
         <message><source>Check failed: %1</source><translation>检查失败：%1</translation></message>
         <message><source>Check passed. The blueprint is ready for generation.</source><translation>检查通过。蓝图已具备生成条件。</translation></message>
@@ -598,6 +628,7 @@ Read-only snapshot
     </context>
     <context>
         <name>ProjectExporter</name>
+        <message><source>Workspace and export target must not overlap</source><translation>工作区和导出目录不能相同或互相包含。请选择另一个空文件夹。</translation></message>
         <message><source>The workspace changed during export. Try again.</source><translation>导出期间工作区发生变化。请核对文件后重试。</translation></message>
         <message><source>Export target must be empty. No files were changed. Choose another existing empty folder.</source><translation>所选文件夹不为空，原有文件未改动。请另选一个已存在的空文件夹。</translation></message>
     </context>

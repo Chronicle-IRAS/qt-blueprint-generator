@@ -122,12 +122,17 @@ private slots:
         auto *scroll = window.findChild<QScrollArea *>("buildFormScrollArea");
         QVERIFY(scroll);
         QVERIFY(scroll->widgetResizable());
-        QVERIFY(scroll->maximumHeight() <= 112);
         QCOMPARE(window.findChild<QPlainTextEdit *>("buildLog")->font().family(), EditorTheme::codeFont().family());
         window.resize(1280, 800);
         window.show();
-        QTest::qWait(20);
-        QVERIFY(window.findChild<QDockWidget *>("buildExportDock")->height() <= 280);
+        auto *dock = window.findChild<QDockWidget *>("buildExportDock");
+        QVERIFY(dock);
+        dock->show();
+        // The form measures its directory rows after the style's layout request.
+        QTRY_COMPARE(scroll->maximumHeight(), scroll->widget()->sizeHint().height());
+        QVERIFY(scroll->maximumHeight() <= 112);
+        QTRY_VERIFY(scroll->viewport()->height() >= scroll->widget()->sizeHint().height());
+        QVERIFY(dock->height() <= 280);
         // Native Windows may constrain the requested size to the available screen.
         QVERIFY(window.centralWidget()->height() >= window.height() - 380);
         auto *action = window.findChild<QAction *>("generateSelectedNodeAction");
