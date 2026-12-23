@@ -67,6 +67,10 @@
     </context>
     <context>
         <name>BlueprintV2ProjectDialog</name>
+        <message><source>Enter the full path of a local folder or use Browse.</source><translation>请输入本地文件夹的完整路径，或点击“浏览”选择。</translation></message>
+        <message><source>This folder does not exist. Use Browse to create or select an empty folder.</source><translation>文件夹不存在。请点击“浏览”新建或选择一个空文件夹。</translation></message>
+        <message><source>Choose a readable local folder that is not a link.</source><translation>请选择可读取的本地文件夹，不要选择链接。</translation></message>
+        <message><source>This folder is not empty. Check for hidden files or choose another empty folder.</source><translation>文件夹不为空。请检查是否有隐藏文件，或另选一个空文件夹。</translation></message>
         <message><source>New Blueprint project</source><translation>新建蓝图工程</translation></message>
         <message><source>Use Browse to select or create an empty folder, or enter its full path.</source><translation>点击“浏览”选择或新建空文件夹，也可直接输入完整路径。</translation></message>
         <message><source>Browse...</source><translation>浏览…</translation></message>
@@ -118,6 +122,7 @@
     </context>
     <context>
         <name>BlueprintV2View</name>
+        <message><source>Press Enter to add a node when only one match remains.</source><translation>只有一个搜索结果时，按回车即可添加节点。</translation></message>
         <message><source>A connection is blocked. Move overlapping cards apart.</source><translation>连线受阻，请移开重叠的节点卡片。</translation></message>
         <message><source>Find node</source><translation>查找节点</translation></message>
         <message><source>Find a node on the canvas (%1)</source><translation>在画布中查找节点（%1）</translation></message>
@@ -227,6 +232,22 @@ Read-only snapshot
     </context>
     <context>
         <name>CandidateReviewDialog</name>
+        <message><source> — Unapplied draft</source><translation> — 草稿未应用</translation></message>
+        <message><source>Unapplied code drafts</source><translation>还有未应用的代码草稿</translation></message>
+        <message><source>Accept the original candidate and discard your edits to this file?</source><translation>接受原候选会放弃你对这个文件的编辑。要继续吗？</translation></message>
+        <message><source>Reject this file and discard your edits?</source><translation>拒绝这个文件会放弃你的编辑。要继续吗？</translation></message>
+        <message><source>Reject all remaining files and discard these code drafts?</source><translation>拒绝剩余文件会放弃以下代码草稿。要继续吗？</translation></message>
+        <message><source>Close and discard these code drafts?</source><translation>关闭窗口会放弃以下代码草稿。要继续吗？</translation></message>
+        <message><source>Version %1 · %2</source><translation>第 %1 版 · %2</translation></message>
+        <message><source>Next pending (%1)</source><translation>下一份待审文件（剩 %1 份）</translation></message>
+        <message><source>Next pending</source><translation>下一份待审文件</translation></message>
+        <message><source>Finish review</source><translation>结束审阅</translation></message>
+        <message><source>Close and continue generation</source><translation>关闭并继续生成</translation></message>
+        <message><source>Return to draft</source><translation>返回草稿</translation></message>
+        <message><source>Discard edits and accept original</source><translation>放弃编辑并接受原候选</translation></message>
+        <message><source>Discard edits and reject file</source><translation>放弃编辑并拒绝文件</translation></message>
+        <message><source>Discard edits and reject remaining files</source><translation>放弃编辑并拒绝剩余文件</translation></message>
+        <message><source>Discard edits and close</source><translation>放弃编辑并关闭</translation></message>
         <message><source>Review version limit reached. You can still accept or reject pending files.</source><translation>此轮审阅已达到版本上限。仍可接受或拒绝待处理的文件。</translation></message>
         <message><source>Review version limit reached. Keep this workspace and use a new workspace to generate again.</source><translation>此轮审阅已达到版本上限。请保留原工作区，在新工作区重新生成。</translation></message>
         <message><source>Review changed. Close this window and resume the latest review.</source><translation>审阅记录已更新。请关闭此窗口，重新打开最新的审阅。</translation></message>
@@ -264,6 +285,10 @@ Read-only snapshot
         <message><source>Submitted review feedback is pending regeneration. Apply is disabled until regeneration completes; use Retry regeneration to continue.</source><translation>已提交的审阅反馈正在等待重新生成。重新生成完成前已禁用应用操作；请点击“重试重新生成”继续。</translation></message>
         <message><source>Save or discard the current comment before submitting the review.</source><translation>提交审阅前，请先保存或放弃当前批注。</translation></message>
         <message><source>Apply is disabled: %1</source><translation>已禁用应用：%1</translation></message>
+        <message><source>Unsubmitted comments block accepting or rejecting files. Choose Submit review to regenerate, or delete all unsubmitted comments.</source><translation>有未提交的批注，暂时无法接受或拒绝文件。请点击“提交审阅”重新生成，或删除全部未提交的批注。</translation></message>
+        <message><source>Delete all unsubmitted comments before accepting or rejecting files.</source><translation>有未提交的批注，暂时无法接受或拒绝文件。请先删除全部未提交的批注。</translation></message>
+        <message><source>Local code edits stay in v%1 in this window and will not carry over to the new version.</source><translation>代码草稿仅保留在本窗口的 v%1 中，不会带到新版本。</translation></message>
+        <message><source>Unapplied code drafts in %1. Switch to the version, select a file marked Unapplied draft and open the Draft Editor to copy your edits.</source><translation>%1 中还有未应用的代码草稿。请切换到相应版本，选择标有“草稿未应用”的文件，在“草稿编辑器”中复制。</translation></message>
         <message><source>Candidate v%1</source><translation>候选 v%1</translation></message>
         <message><source>Candidate</source><translation>候选文件</translation></message>
         <message><source>Previous candidate</source><translation>上一候选版本</translation></message>
@@ -389,6 +414,15 @@ Read-only snapshot
     </context>
     <context>
         <name>MainWindow</name>
+        <message><source>Choose separate build and export folders. Neither folder can contain the other.</source><translation>构建目录和导出目录必须分开，不能相同或互相包含。</translation></message>
+        <message><source>Cannot start CMake. Check the executable name or enter its full path.</source><translation>无法启动 CMake。请检查程序名或填写可执行文件的完整路径。</translation></message>
+        <message><source>Enter cmake or the full path to the CMake executable.</source><translation>请填写 cmake 或 CMake 可执行文件的完整路径。</translation></message>
+        <message><source>Remove the reserved CMake option. Use the directory fields for source and build paths.</source><translation>请移除 CMake 保留参数。源码和构建路径由上方的目录设置指定。</translation></message>
+        <message><source>Open export folder</source><translation>打开导出目录</translation></message>
+        <message><source>The exported folder has moved or changed. Check the export directory.</source><translation>原导出文件夹已移动或被替换，请检查导出目录。</translation></message>
+        <message><source>Could not open the export folder. Copy the selected path to your file manager.</source><translation>无法打开导出目录。请复制选中的路径，在文件管理器中打开。</translation></message>
+        <message><source>Choose an existing empty folder as the export directory.</source><translation>请选择一个已存在的空文件夹作为导出目录。</translation></message>
+        <message><source>In the trusted declaration file, descriptors and trustedLocks must both be arrays.</source><translation>可信声明文件中的 descriptors 和 trustedLocks 都必须是数组。</translation></message>
         <message><source>Close the running application or click Stop first.</source><translation>请先关闭正在运行的应用，或点击“停止”。</translation></message>
         <message><source>Create local project</source><translation>创建本地工程</translation></message>
         <message><source>This blueprint needs no AI requests. Create the project files in %1?</source><translation>此蓝图无需请求 AI。要在 %1 中创建工程文件吗？</translation></message>
@@ -413,7 +447,8 @@ Read-only snapshot
         <message><source>Use the built-in Qt Widgets node library</source><translation>使用内置 Qt Widgets 节点库</translation></message>
         <message><source>%1 Choose an empty workspace or use Prepare output folders.</source><translation>%1 请选择空工作区，或点击“准备输出目录…”。</translation></message>
         <message><source>Generation stopped. Check the project, workspace and model before continuing.</source><translation>生成已停止。请检查工程、工作区和模型后再继续。</translation></message>
-        <message><source>Queue stopped. Open the generation plan to review outstanding files.</source><translation>队列已停止。请打开生成计划，继续审阅剩余文件。</translation></message>
+        <message><source>Queue stopped. Open the generation plan to check remaining modules and reviews.</source><translation>队列已停止。请打开生成计划，查看剩余模块和审阅进度。</translation></message>
+        <message><source>Choose an export folder outside the active build directory.</source><translation>请另选一个与正在使用的构建目录分开的空文件夹。</translation></message>
         <message><source>Selected modules accepted. Check any remaining modules before building.</source><translation>已接受所选模块的全部文件。构建前请确认其余模块也已完成。</translation></message>
         <message><source>Check failed: %1</source><translation>检查失败：%1</translation></message>
         <message><source>Check passed. The blueprint is ready for generation.</source><translation>检查通过。蓝图已具备生成条件。</translation></message>
@@ -438,7 +473,6 @@ Read-only snapshot
         <message><source>Offline example — AI generation disabled</source><translation>离线示例 · AI 生成已禁用</translation></message>
         <message><source>Review Compute</source><translation>审阅计算模块</translation></message>
         <message><source>Review Result</source><translation>审阅结果页</translation></message>
-        <message><source>CMake options</source><translation>CMake 选项</translation></message>
         <message><source>Open build folder</source><translation>打开构建目录</translation></message>
         <message><source>Opening project…</source><translation>正在打开工程…</translation></message>
         <message><source>%1 must be an absolute directory path.</source><translation>%1 必须是绝对目录路径。</translation></message>
@@ -615,7 +649,9 @@ Read-only snapshot
         <message><source>Export finished successfully.
 </source><translation>导出成功。
 </translation></message>
-        <message><source>Choose an export directory outside the build directory.\n</source><translation>请选择构建目录以外的导出目录。\n</translation></message>
+        <message><source>Choose an export directory outside the build directory.
+</source><translation>请选择构建目录以外的导出目录。
+</translation></message>
         <message><source>Open a project or choose a workspace in Advanced settings.</source><translation>请打开工程，或在高级设置中选择工作区。</translation></message>
         <message><source>%1 · %2 · Next: %3</source><translation>%1 · %2 · 下一步：%3</translation></message>
         <message><source>Review the generation plan, then build</source><translation>查看生成计划，完成审阅后构建</translation></message>
@@ -627,14 +663,22 @@ Read-only snapshot
         <message><source>Copy path</source><translation>复制路径</translation></message>
         <message><source>Open folder</source><translation>打开目录</translation></message>
         <message><source>Advanced settings</source><translation>高级设置</translation></message>
-        <message><source>Check the CMake executable in Advanced settings.\n</source><translation>请在高级设置中检查 CMake 可执行文件。\n</translation></message>
-        <message><source>Install a C++ compiler and build tool, add them to PATH and select a matching generator.\n</source><translation>请安装 C++ 编译器和构建工具，将它们加入 PATH 并选择匹配的生成器。\n</translation></message>
-        <message><source>Qt 6 was not found. Set Qt installation in Advanced settings.\n</source><translation>未找到 Qt 6，请在高级设置中指定 Qt 安装目录。\n</translation></message>
+        <message><source>Check the CMake executable in Advanced settings.
+</source><translation>请在高级设置中检查 CMake 可执行文件。
+</translation></message>
+        <message><source>Install a C++ compiler and build tool, add them to PATH and select a matching generator.
+</source><translation>请安装 C++ 编译器和构建工具，将它们加入 PATH 并选择匹配的生成器。
+</translation></message>
+        <message><source>Qt 6 was not found. Set Qt installation in Advanced settings.
+</source><translation>未找到 Qt 6，请在高级设置中指定 Qt 安装目录。
+</translation></message>
         <message><source>Qt installation</source><translation>Qt 安装目录</translation></message>
         <message><source>Generator</source><translation>生成器</translation></message>
+        <message><source>Enter a CMake generator name such as Ninja, without command-line options.</source><translation>请填写 CMake 生成器名称，例如 Ninja，无需添加命令行参数。</translation></message>
     </context>
     <context>
         <name>ProjectExporter</name>
+        <message><source>Workspace and export target must not overlap</source><translation>工作区和导出目录不能相同或互相包含。请选择另一个空文件夹。</translation></message>
         <message><source>The workspace changed during export. Try again.</source><translation>导出期间工作区发生变化。请核对文件后重试。</translation></message>
         <message><source>Export target must be empty. No files were changed. Choose another existing empty folder.</source><translation>所选文件夹不为空，原有文件未改动。请另选一个已存在的空文件夹。</translation></message>
     </context>

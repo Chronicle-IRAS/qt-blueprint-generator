@@ -50,6 +50,8 @@ public:
     void handleRegenerationFailed(const QString &errorMessage);
     void handleRegenerationCancelled();
     bool isRegenerating() const;
+    // Local review state only. The queue must also verify the workspace on disk.
+    bool canContinueGeneration() const;
     QString reviewNodeId() const;
     QString reviewWorkspace() const;
 

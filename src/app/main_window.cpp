@@ -61,6 +61,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSettings>
 #include <QScopedValueRollback>
@@ -285,6 +286,13 @@ bool overlapsByFileIdentity(const QString &candidatePath, const QString &bluepri
             return true;
     }
     return false;
+}
+
+bool outputFoldersOverlap(const QString &build, const QString &output)
+{
+    if (!QDir::isAbsolutePath(build) || !QDir::isAbsolutePath(output)) return false;
+    return pathsOverlap(build, output)
+        || overlapsByFileIdentity(QDir::cleanPath(build), QDir::cleanPath(output));
 }
 
 bool validateV2OutputPath(const QString &candidatePath,
@@ -701,14 +709,16 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_buildForm->setContentsMargins(EditorTheme::SpaceSmall, EditorTheme::SpaceSmall,
                                    EditorTheme::SpaceSmall, EditorTheme::SpaceSmall);
     m_buildForm->setSpacing(EditorTheme::SpaceMedium);
+    m_buildForm->setVerticalSpacing(EditorTheme::SpaceSmall);
     m_buildForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
     buildFormContents->setLayout(m_buildForm);
-    auto *buildFormScroll = new QScrollArea(buildWidget);
-    buildFormScroll->setObjectName(QStringLiteral("buildFormScrollArea"));
-    buildFormScroll->setWidgetResizable(true);
-    buildFormScroll->setFrameShape(QFrame::NoFrame);
-    buildFormScroll->setMaximumHeight(112);
-    buildFormScroll->setWidget(buildFormContents);
+    m_buildFormScroll = new QScrollArea(buildWidget);
+    m_buildFormScroll->setObjectName(QStringLiteral("buildFormScrollArea"));
+    m_buildFormScroll->setWidgetResizable(true);
+    m_buildFormScroll->setFrameShape(QFrame::NoFrame);
+    m_buildFormScroll->setWidget(buildFormContents);
+    buildLayout->setContentsMargins(EditorTheme::SpaceMedium, EditorTheme::SpaceSmall,
+                                    EditorTheme::SpaceMedium, EditorTheme::SpaceSmall);
     buildLayout->setSpacing(EditorTheme::SpaceMedium);
     auto *summaryRow = new QHBoxLayout;
     m_buildSummary = new QLabel(buildWidget);
@@ -736,7 +746,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     summaryRow->addWidget(m_openProjectFolder);
     summaryRow->addWidget(m_copyProjectPath);
     buildLayout->addLayout(summaryRow);
-    buildLayout->addWidget(buildFormScroll);
+    buildLayout->addWidget(m_buildFormScroll);
     auto *buttons = new QHBoxLayout;
     m_buildProjectButton = new QPushButton(tr("Build"), buildWidget);
     m_buildProjectButton->setObjectName(QStringLiteral("buildProjectButton"));
@@ -758,23 +768,46 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
         if (QFileInfo(m_lastBuildDirectory).isDir())
             QDesktopServices::openUrl(QUrl::fromLocalFile(m_lastBuildDirectory));
     });
+    m_openExportFolder = new QPushButton(buildWidget);
+    m_openExportFolder->setObjectName(QStringLiteral("openExportFolderButton"));
+    m_openExportFolder->hide();
+    buttons->addWidget(m_openExportFolder);
+    for (auto *field : {m_workspacePathEdit, m_exportTargetEdit})
+        connect(field, &QLineEdit::textChanged, this, &MainWindow::clearCompletedExport);
+    connect(m_openExportFolder, &QPushButton::clicked, this, [this] {
+        if (m_lastExportIdentity.isEmpty()) return;
+        const auto path = QDir::cleanPath(m_exportTargetEdit->text());
+        if (!isSafeAbsoluteDirectory(path, true, tr("Export directory"), nullptr)
+            || WorkspaceFilePolicy::entryIdentity(path) != m_lastExportIdentity) {
+            clearCompletedExport();
+            statusBar()->showMessage(tr("The exported folder has moved or changed. Check the export directory."));
+            focusOutputField(m_exportTargetEdit);
+            return;
+        }
+        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+            statusBar()->showMessage(tr("Could not open the export folder. Copy the selected path to your file manager."));
+            focusOutputField(m_exportTargetEdit);
+        }
+    });
     buttons->addStretch();
     m_advancedBuild = new QPushButton(buildWidget);
     m_advancedBuild->setObjectName(QStringLiteral("advancedBuildButton"));
     m_advancedBuild->setCheckable(true);
     buttons->addWidget(m_advancedBuild);
-    const auto showOptions = [this, buildFormScroll](bool expanded) {
-        buildFormScroll->setVisible(expanded);
-        for (auto *field : {m_cmakeExecutableEdit, m_configureArgumentsEdit})
-            field->setVisible(expanded);
+    const auto showOptions = [this](bool expanded) {
+        m_buildFormScroll->setVisible(expanded);
+        if (!expanded) m_buildFormScroll->verticalScrollBar()->setValue(0);
     };
     connect(m_advancedBuild, &QPushButton::toggled, this, showOptions);
     showOptions(false);
+    m_exportTargetEdit->parentWidget()->installEventFilter(this);
     buildLayout->addLayout(buttons);
     m_buildLog = new QPlainTextEdit(buildWidget);
     m_buildLog->setObjectName(QStringLiteral("buildLog"));
     m_buildLog->setReadOnly(true);
     m_buildLog->setFont(EditorTheme::codeFont());
+    m_buildLog->setMinimumHeight(m_buildLog->fontMetrics().lineSpacing() * 3 + EditorTheme::SpaceMedium);
+    m_buildLog->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
     m_buildLog->setPlaceholderText(tr("Configure, build, and export output appears here."));
     m_buildLog->setMaximumBlockCount(10000);
     buildLayout->addWidget(m_buildLog);
@@ -998,15 +1031,22 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
         m_pendingBuild.reset();
         updateModePermissions();
         m_openBuildFolder->setVisible(result.success && !m_lastBuildDirectory.isEmpty());
+        if (result.cmakeFailedToStart && !m_lastBuildDirectory.isEmpty()) {
+            appendBuildLog(tr("Build failed: %1\n").arg(result.error));
+            reportOutputIssue(m_cmakeExecutableEdit, tr("Cannot start CMake. Check the executable name or enter its full path."));
+            return;
+        }
         if (!result.success) {
             m_advancedBuild->setChecked(true);
-            const auto log = m_buildLog->toPlainText();
-            if (log.contains("Qt6Config.cmake") || log.contains("Qt6_FOUND"))
-                appendBuildLog(tr("Qt 6 was not found. Set Qt installation in Advanced settings.\n"));
-            else if (log.contains("CMAKE_MAKE_PROGRAM") || log.contains("CMAKE_CXX_COMPILER"))
-                appendBuildLog(tr("Install a C++ compiler and build tool, add them to PATH and select a matching generator.\n"));
-            else if (result.error.contains("start", Qt::CaseInsensitive))
+            const auto reported = [&result](const QString &token) {
+                return result.standardOutput.contains(token) || result.standardError.contains(token);
+            };
+            if (result.cmakeFailedToStart)
                 appendBuildLog(tr("Check the CMake executable in Advanced settings.\n"));
+            else if (reported("Qt6Config.cmake") || reported("Qt6_FOUND"))
+                appendBuildLog(tr("Qt 6 was not found. Set Qt installation in Advanced settings.\n"));
+            else if (reported("CMAKE_MAKE_PROGRAM") || reported("CMAKE_CXX_COMPILER"))
+                appendBuildLog(tr("Install a C++ compiler and build tool, add them to PATH and select a matching generator.\n"));
         }
         appendBuildLog(result.success ? tr("Build finished successfully.\n")
                                       : tr("Build failed: %1\n").arg(result.error));
@@ -1272,7 +1312,8 @@ void MainWindow::recompileV2Project() {
 }
 void MainWindow::showCheckStatus(const QString &message)
 {
-    m_lastCheckStatus = message;
+    // A disk conflict still matters after editing the in-memory blueprint.
+    m_v2CheckMessage = m_v2CompileErrorCode == QLatin1String("SOURCE_CHANGED") ? QString() : message;
     statusBar()->showMessage(message);
     m_v2View->setOperationStatus(message);
 }
@@ -2238,6 +2279,54 @@ void MainWindow::openOfflineExample(const QString &parentDirectory)
     };
 }
 
+namespace {
+bool readProjectUtf8(const QString &path, qsizetype limit, QString &text)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > limit) return false;
+    const auto bytes = file.read(limit + 1);
+    QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
+    text = decoder.decode(bytes);
+    return file.error() == QFileDevice::NoError && bytes.size() <= limit && !decoder.hasError();
+}
+
+QString projectSourceIssue(const QString &directory)
+{
+    QString error;
+    if (!WorkspaceFilePolicy::validatePathSpelling(directory, &error)) return error;
+    QString source;
+    if (!readProjectUtf8(QDir(directory).filePath("blueprint.json"), 8 * 1024 * 1024, source))
+        return MainWindow::tr("Cannot read blueprint.json as UTF-8 (limit: 8 MiB).");
+    // This early check provides a clear diagnostic only. The reader remains authoritative.
+    if (QJsonDocument::fromJson(source.toUtf8()).object().value("schemaVersion") == 1)
+        return MainWindow::tr("Schema 1 projects are no longer supported. The original files were not modified.");
+    return {};
+}
+
+QString readProjectRegistry(const QString &bundlePath, QJsonObject &registry)
+{
+    if (bundlePath.isEmpty()) {
+        registry = QJsonObject{{"descriptors", QJsonArray()}, {"trustedLocks", QJsonArray()}};
+        return {};
+    }
+    QString error;
+    if (!WorkspaceFilePolicy::validatePathSpelling(bundlePath, &error)) return error;
+    if (!QFileInfo(bundlePath).isFile())
+        return MainWindow::tr("Choose an existing trusted declaration file or leave the field empty.");
+    QString text;
+    if (!readProjectUtf8(bundlePath, 16 * 1024 * 1024, text))
+        return MainWindow::tr("Cannot read the trusted declaration bundle.");
+    QJsonParseError parse;
+    const auto bundle = QJsonDocument::fromJson(text.toUtf8(), &parse).object();
+    if (parse.error != QJsonParseError::NoError || !bundle.contains("descriptors") || !bundle.contains("trustedLocks"))
+        return MainWindow::tr("Invalid trusted declaration bundle: descriptors and trustedLocks are required.");
+    if (!bundle.value("descriptors").isArray() || !bundle.value("trustedLocks").isArray())
+        return MainWindow::tr("In the trusted declaration file, descriptors and trustedLocks must both be arrays.");
+    registry = bundle;
+    return {};
+}
+}
+
 void MainWindow::openV2Project(const QString &input, const QString &bundlePath) {
     const auto located = ProjectPaths::locate(input);
     const auto directory = located.isEmpty() ? input : located;
@@ -2247,32 +2336,15 @@ void MainWindow::openV2Project(const QString &input, const QString &bundlePath) 
     const auto failed = [this](const QString &error) { statusBar()->showMessage(tr("Cannot open project: %1").arg(error)); emit v2LoadFinished(false); };
     if (m_runtime->isRunning()) { failed(tr("Close the running application or click Stop first.")); return; }
     if (m_buildService->isRunning()) { failed(tr("Finish the active build before opening Blueprint.")); return; }
-    QString pathError;
-    if (!WorkspaceFilePolicy::validatePathSpelling(directory, &pathError)
-        || !WorkspaceFilePolicy::validatePathSpelling(bundlePath, &pathError)) {
-        failed(pathError);
-        return;
-    }
-    const auto readUtf8 = [](const QString &path, qsizetype limit, QString &text) {
-        QFile file(path); if (!file.open(QIODevice::ReadOnly) || file.size() > limit) return false;
-        const auto bytes = file.read(limit + 1); QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
-        text = decoder.decode(bytes); return file.error() == QFileDevice::NoError && bytes.size() <= limit && !decoder.hasError();
-    };
-    QString source;
-    if (!readUtf8(QDir(directory).filePath("blueprint.json"), 8 * 1024 * 1024, source)) { failed(tr("Cannot read blueprint.json as UTF-8 (limit: 8 MiB).")); return; }
-    // This early check provides a clear diagnostic only. The reader remains authoritative.
-    if (QJsonDocument::fromJson(source.toUtf8()).object().value("schemaVersion") == 1) {
-        failed(tr("Schema 1 projects are no longer supported. The original files were not modified."));
-        return;
-    }
-    QJsonObject registry{{"descriptors", QJsonArray()}, {"trustedLocks", QJsonArray()}};
-    if (!bundlePath.isEmpty()) {
-        QString text; QJsonParseError error;
-        if (!readUtf8(bundlePath, 16 * 1024 * 1024, text)) { failed(tr("Cannot read the trusted declaration bundle.")); return; }
-        const auto bundle = QJsonDocument::fromJson(text.toUtf8(), &error);
-        if (error.error != QJsonParseError::NoError || !bundle.isObject() || !bundle.object().contains("descriptors") || !bundle.object().contains("trustedLocks")) { failed(tr("Invalid trusted declaration bundle: descriptors and trustedLocks are required.")); return; }
-        registry = bundle.object();
-    }
+    QJsonObject registry;
+    const auto sourceIssue = projectSourceIssue(directory);
+    if (!sourceIssue.isEmpty()) { failed(sourceIssue); return; }
+    const auto bundleIssue = readProjectRegistry(bundlePath, registry);
+    if (!bundleIssue.isEmpty()) { failed(bundleIssue); return; }
+    startV2ProjectLoad(directory, registry);
+}
+
+void MainWindow::startV2ProjectLoad(const QString &directory, const QJsonObject &registry) {
     m_pendingV2Directory = normalizedProjectDirectory(directory);
     m_pendingV2Registry = registry;
     m_v2Operation = QStringLiteral("load");
@@ -2321,36 +2393,44 @@ void MainWindow::chooseOpenV2Project(const QString &suggestedDirectory) {
     connect(bundle, &QLineEdit::textChanged, issue, &QLabel::hide);
     connect(builtIn, &QCheckBox::toggled, issue, &QLabel::hide);
     QString selectedDirectory;
-    QString selectedBundle;
+    QJsonObject selectedRegistry;
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        const auto showIssue = [issue](const QString &message, QWidget *field) {
+            issue->setText(message);
+            issue->show();
+            field->setFocus();
+        };
         QString pathError;
-        if (!WorkspaceFilePolicy::validatePathSpelling(directory->text(), &pathError)
-            || (!builtIn->isChecked() && !WorkspaceFilePolicy::validatePathSpelling(bundle->text(), &pathError))) {
-            issue->setText(pathError);
-            issue->show();
+        if (!WorkspaceFilePolicy::validatePathSpelling(directory->text(), &pathError)) {
+            showIssue(pathError, directory);
             return;
         }
-        selectedDirectory = BlueprintWelcomePanel::projectDirectoryForPath(directory->text());
-        if (selectedDirectory.isEmpty()) {
-            issue->setText(tr("Choose a folder containing blueprint.json or select the file itself."));
-            issue->show();
-            directory->setFocus();
+        const auto project = BlueprintWelcomePanel::projectDirectoryForPath(directory->text());
+        if (project.isEmpty()) {
+            showIssue(tr("Choose a folder containing blueprint.json or select the file itself."), directory);
             return;
         }
-        selectedBundle = builtIn->isChecked() ? BlueprintV2ProjectDialog::builtInBundlePath()
-                                             : bundle->text();
-        if (!builtIn->isChecked() && !selectedBundle.isEmpty() && !QFileInfo(selectedBundle).isFile()) {
-            issue->setText(tr("Choose an existing trusted declaration file or leave the field empty."));
-            issue->show();
-            bundle->setFocus();
+        const auto sourceIssue = projectSourceIssue(project);
+        if (!sourceIssue.isEmpty()) {
+            showIssue(sourceIssue, directory);
             return;
         }
+        const auto path = builtIn->isChecked() ? BlueprintV2ProjectDialog::builtInBundlePath() : bundle->text();
+        // Read only on explicit confirmation. Load the same declarations after the dialog closes.
+        const auto bundleIssue = readProjectRegistry(path, selectedRegistry);
+        if (!bundleIssue.isEmpty()) {
+            showIssue(bundleIssue, builtIn->isChecked() ? static_cast<QWidget *>(builtIn) : bundle);
+            return;
+        }
+        selectedDirectory = project;
         dialog.accept();
     });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     dialog.resize(650, 230);
-    if (dialog.exec() == QDialog::Accepted && !selectedDirectory.isEmpty())
-        openV2Project(selectedDirectory, selectedBundle);
+    if (dialog.exec() != QDialog::Accepted || selectedDirectory.isEmpty() || !m_openV2Action->isEnabled())
+        return;
+    cancelV2Load();
+    startV2ProjectLoad(selectedDirectory, selectedRegistry);
 }
 void MainWindow::updateModePermissions() {
     const bool buildExportAvailable = m_v2Operation.isEmpty() && (!m_v2Mode || canUseV2BuildExport());
@@ -2487,7 +2567,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
 void MainWindow::resetProjectGenerationContext()
 {
     m_plan.reset();
-    m_lastCheckStatus.clear();
+    m_v2CheckMessage.clear();
     m_buildLog->clear();
     invalidateBuild();
     m_offlineProject = false;
@@ -2496,6 +2576,7 @@ void MainWindow::resetProjectGenerationContext()
     m_exampleWorkspace.clear();
     m_openBuildFolder->hide();
     m_lastBuildDirectory.clear();
+    clearCompletedExport();
     ++m_projectEpoch;
     cancelV2Compile();
     m_reviewRegenerating = false;
@@ -2606,14 +2687,13 @@ void MainWindow::retranslateUi()
     m_stopAction->setText(tr("Stop"));
     m_reviewCompute->setText(tr("Review Compute"));
     m_reviewResult->setText(tr("Review Result"));
-    m_browseBuild->setText(tr("Browse..."));
-    m_browseExport->setText(tr("Browse..."));
     m_advancedBuild->setText(tr("Advanced settings"));
     m_openProjectFolder->setText(tr("Open folder"));
     m_copyProjectPath->setText(tr("Copy path"));
     setFormLabel(m_buildForm, m_generatorEdit, tr("Generator"));
     setFormLabel(m_buildForm, m_qtPrefixEdit, tr("Qt installation"));
     m_openBuildFolder->setText(tr("Open build folder"));
+    m_openExportFolder->setText(tr("Open export folder"));
     m_offlineExampleAction->setText(BlueprintWelcomePanel::tr("Try the offline example..."));
     m_newV2Action->setText(tr("New Project..."));
     m_openV2Action->setText(tr("Open Project..."));
@@ -2649,13 +2729,18 @@ void MainWindow::retranslateUi()
     m_buildDockAction->setToolTip(tr("Show or hide workspace paths, CMake options and build output"));
     m_resetLayoutAction->setText(tr("Reset Layout"));
     m_workspacePathEdit->setToolTip(tr("Workspace root containing generated-project"));
-    m_browseWorkspaceButton->setText(tr("Browse..."));
     m_browseWorkspaceButton->setToolTip(tr("Choose an existing workspace directory"));
     m_configureArgumentsEdit->setPlaceholderText(
         tr("For example: -G Ninja -DCMAKE_PREFIX_PATH=C:/Qt/6.x/mingw_64"));
-    setFormLabel(m_buildForm, m_workspacePathRow, tr("Workspace root"));
-    setFormLabel(m_buildForm, m_buildDirectoryEdit->parentWidget(), tr("Build directory"));
-    setFormLabel(m_buildForm, m_exportTargetEdit->parentWidget(), tr("Empty export directory"));
+    const auto labelDirectory = [this](QLineEdit *field, QPushButton *browse, const QString &label) {
+        setFormLabel(m_buildForm, field->parentWidget(), label);
+        field->setAccessibleName(label);
+        browse->setText(tr("Browse..."));
+        browse->setAccessibleName(browse->text() + QStringLiteral(" — ") + label);
+    };
+    labelDirectory(m_workspacePathEdit, m_browseWorkspaceButton, tr("Workspace root"));
+    labelDirectory(m_buildDirectoryEdit, m_browseBuild, tr("Build directory"));
+    labelDirectory(m_exportTargetEdit, m_browseExport, tr("Empty export directory"));
     setFormLabel(m_buildForm, m_cmakeExecutableEdit, tr("CMake executable"));
     setFormLabel(m_buildForm, m_configureArgumentsEdit, tr("Configure arguments"));
     m_buildProjectButton->setText(tr("Build"));
@@ -2713,11 +2798,6 @@ QString MainWindow::selectedV2NodeId() const
 
 void MainWindow::invalidateV2GenerationContext(const QString &reason, bool clearCompiledPlan, bool showFeedback)
 {
-    if (clearCompiledPlan && !m_lastCheckStatus.isEmpty()) {
-        if (m_v2View->operationStatus() == m_lastCheckStatus) m_v2View->setOperationStatus({});
-        if (statusBar()->currentMessage() == m_lastCheckStatus) statusBar()->clearMessage();
-        m_lastCheckStatus.clear();
-    }
     m_plan.reset();
     invalidateBuild();
     if (clearCompiledPlan) {
@@ -2729,6 +2809,13 @@ void MainWindow::invalidateV2GenerationContext(const QString &reason, bool clear
             m_v2CompileError.clear();
             m_v2CompileErrorCode.clear();
         } else if (isV2SemanticModified()) {
+            // Retire the check for the previous snapshot, preserving newer feedback.
+            if (!m_v2CheckMessage.isEmpty()) {
+                if (statusBar()->currentMessage() == m_v2CheckMessage) statusBar()->clearMessage();
+                if (m_v2View && m_v2View->operationStatus() == m_v2CheckMessage)
+                    m_v2View->setOperationStatus({});
+                m_v2CheckMessage.clear();
+            }
             m_v2CompileState = V2CompileState::UnsavedDraft;
             m_v2CompileError.clear();
             m_v2CompileErrorCode.clear();
@@ -2893,9 +2980,8 @@ void MainWindow::showGenerationPlan()
             || verifyV2GeneratedWorkspace(workspace, compiled.document, &error);
     };
     if (!workspaceReady()) {
-        m_buildDock->show();
-        m_advancedBuild->setChecked(true);
         m_v2View->setOperationStatus(tr("%1 Choose an empty workspace or use Prepare output folders.").arg(error));
+        focusOutputField(m_workspacePathEdit);
         return;
     }
     const bool needsModules = std::any_of(compiled.document.nodes.cbegin(), compiled.document.nodes.cend(),
@@ -2966,11 +3052,13 @@ void MainWindow::advanceGenerationPlan()
 void MainWindow::finishPlannedReview(const QString &nodeId, const QString &sessionId)
 {
     if (!m_plan || m_plan->remaining.isEmpty() || m_plan->remaining.first().nodeId != nodeId) return;
-    if (!GenerationPlanDialog::accepted(m_plan->workspace, nodeId, m_plan->sourceIdentity, sessionId)) {
+    if (!m_plan->currentReviewAccepted
+        || !GenerationPlanDialog::accepted(m_plan->workspace, nodeId, m_plan->sourceIdentity, sessionId)) {
         m_plan.reset();
-        m_v2View->setOperationStatus(tr("Queue stopped. Open the generation plan to review outstanding files."));
+        m_v2View->setOperationStatus(tr("Queue stopped. Open the generation plan to check remaining modules and reviews."));
         return;
     }
+    m_plan->currentReviewAccepted = false;
     m_plan->remaining.removeFirst();
     if (m_plan->remaining.isEmpty()) {
         m_plan.reset();
@@ -3239,13 +3327,20 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
     });
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowModality(Qt::ApplicationModal);
-    connect(dialog, &QObject::destroyed, this, [this, dialog, nodeId = v2Session.nodeId, sessionId, exampleReview] {
-        if (!m_reviewDialog || m_reviewDialog == dialog) {
+    // Another window may have accepted the batch while this review was pending.
+    // Only a completed local review can authorize the next request.
+    connect(dialog, &QDialog::finished, this, [this, dialog] {
+        if (m_plan && m_reviewDialog == dialog)
+            m_plan->currentReviewAccepted = dialog->canContinueGeneration();
+    });
+    connect(dialog, &QObject::destroyed, this, [this, nodeId = v2Session.nodeId, sessionId, exampleReview](QObject *object) {
+        if (m_reviewDialog.isNull() || QPointer<QObject>(m_reviewDialog).data() == object) {
+            // QWidget may emit destroyed before clearing QPointer. Callbacks can refresh the UI.
+            m_reviewDialog.clear();
             if (m_reviewRegenerating) {
                 m_reviewRegenerating = false;
                 m_generationController->cancel();
             }
-            m_reviewDialog = nullptr;
             if (m_v2ReviewContext) {
                 m_v2ReviewContext.reset();
                 updateV2BlueprintWatcher();
@@ -3562,6 +3657,57 @@ void MainWindow::finishAbortedWorkspaceOperationClick()
     applyWorkspacePathEdit();
 }
 
+void MainWindow::focusOutputField(QLineEdit *field)
+{
+    m_buildDock->show();
+    m_buildDock->raise();
+    m_advancedBuild->setChecked(true);
+    field->setFocus(Qt::OtherFocusReason);
+    field->selectAll();
+    QTimer::singleShot(0, field, [this, field] {
+        if (!field->hasFocus()) return;
+        const auto center = field->mapTo(m_buildFormScroll->widget(), field->rect().center());
+        m_buildFormScroll->ensureVisible(center.x(), center.y(), 0, field->height() / 2 + EditorTheme::SpaceSmall);
+    });
+}
+
+void MainWindow::reportOutputIssue(QLineEdit *field, const QString &message)
+{
+    if (m_v2Mode) m_v2View->setOperationStatus({});
+    appendBuildLog(message.endsWith('\n') ? message : message + '\n');
+    statusBar()->showMessage(message.trimmed());
+    if (field) focusOutputField(field);
+}
+
+bool MainWindow::validateOutputDirectories(QLineEdit *destination)
+{
+    const bool exporting = destination == m_exportTargetEdit;
+    const auto fail = [this, exporting](QLineEdit *field, const QString &detail) {
+        reportOutputIssue(field, exporting ? tr("Export failed: %1\n").arg(detail)
+                                           : tr("Build request rejected: %1\n").arg(detail));
+        return false;
+    };
+    const auto workspace = m_workspacePathEdit->text();
+    const auto &compiled = *m_v2CompileContext;
+    QString error;
+    if (!validateV2OutputPath(workspace, true, compiled.directory, compiled.canonicalDirectory,
+                              tr("Generated workspace"), &error))
+        return fail(m_workspacePathEdit, error);
+    if (!validateV2OutputPath(destination->text(), exporting, compiled.directory, compiled.canonicalDirectory,
+                              exporting ? tr("Export directory") : tr("Build directory"), &error))
+        return fail(destination, error);
+    if (outputFoldersOverlap(m_buildDirectoryEdit->text(), m_exportTargetEdit->text())) {
+        return fail(destination, tr("Choose separate build and export folders. Neither folder can contain the other."));
+    }
+    return true;
+}
+
+void MainWindow::clearCompletedExport()
+{
+    m_lastExportIdentity.clear();
+    m_openExportFolder->hide();
+}
+
 bool MainWindow::prepareWorkspaceOperation()
 {
     if (!m_v2Operation.isEmpty()) return false;
@@ -3587,10 +3733,7 @@ bool MainWindow::prepareWorkspaceOperation()
         QString pathError;
         if (!validateV2OutputPath(target, /*mustExist=*/true, m_v2CompileContext->directory,
                                   m_v2CompileContext->canonicalDirectory, tr("Generated workspace"), &pathError)) {
-            m_advancedBuild->setChecked(true);
-            appendBuildLog(pathError + QLatin1Char('\n'));
-            statusBar()->showMessage(pathError);
-            m_v2View->setOperationStatus(pathError);
+            reportOutputIssue(m_workspacePathEdit, pathError);
             return false;
         }
         QString diskError;
@@ -3625,8 +3768,8 @@ void MainWindow::startBuild()
     const QString workspace = m_workspacePathEdit->text();
     request.buildDirectory = m_buildDirectoryEdit->text();
     if (workspace.isEmpty() || request.buildDirectory.isEmpty()) {
-        m_advancedBuild->setChecked(true);
-        appendBuildLog(tr("Build request rejected: workspace and build paths must not be empty.\n"));
+        reportOutputIssue(workspace.isEmpty() ? m_workspacePathEdit : m_buildDirectoryEdit,
+                          tr("Build request rejected: workspace and build paths must not be empty.\n"));
         return;
     }
     if (inV2) {
@@ -3634,16 +3777,7 @@ void MainWindow::startBuild()
             || m_v2SemanticEpoch != v2Semantic || !canUseV2BuildExport())
             return;
         QString pathError;
-        if (!validateV2OutputPath(workspace, /*mustExist=*/true, m_v2CompileContext->directory,
-                                  m_v2CompileContext->canonicalDirectory, tr("Generated workspace"), &pathError)
-            || !validateV2OutputPath(request.buildDirectory, /*mustExist=*/false, m_v2CompileContext->directory,
-                                     m_v2CompileContext->canonicalDirectory, tr("Build directory"), &pathError)) {
-            m_advancedBuild->setChecked(true);
-            appendBuildLog(tr("Build request rejected: %1\n").arg(pathError));
-            statusBar()->showMessage(pathError);
-            m_v2View->setOperationStatus(pathError);
-            return;
-        }
+        if (!validateOutputDirectories(m_buildDirectoryEdit)) return;
         QString diskError;
         if (!verifyV2DiskBlueprintUnchanged(m_v2CompileContext->directory, m_v2CompileContext->sourceText,
                                             m_v2CompileContext->sourceSha256, &diskError)) {
@@ -3653,10 +3787,7 @@ void MainWindow::startBuild()
             return;
         }
         if (!verifyV2GeneratedWorkspace(workspace, m_v2CompileContext->document, &pathError)) {
-            m_advancedBuild->setChecked(true);
-            appendBuildLog(tr("Build request rejected: %1\n").arg(pathError));
-            statusBar()->showMessage(pathError);
-            m_v2View->setOperationStatus(pathError);
+            reportOutputIssue(m_workspacePathEdit, tr("Build request rejected: %1\n").arg(pathError));
             return;
         }
         m_v2View->setOperationStatus({});
@@ -3665,8 +3796,13 @@ void MainWindow::startBuild()
                                   .filePath(QStringLiteral("generated-project"));
     request.cmakeExecutable = m_cmakeExecutableEdit->text();
     request.configureArguments = QProcess::splitCommand(m_configureArgumentsEdit->text());
-    if (!m_generatorEdit->text().isEmpty())
-        request.configureArguments << "-G" << m_generatorEdit->text();
+    const auto generator = m_generatorEdit->text().trimmed();
+    if (generator.startsWith(QLatin1Char('-'))) {
+        reportOutputIssue(m_generatorEdit, tr("Enter a CMake generator name such as Ninja, without command-line options."));
+        return;
+    }
+    if (!generator.isEmpty())
+        request.configureArguments << "-G" << generator;
     if (!m_qtPrefixEdit->text().isEmpty())
         request.configureArguments << "-DCMAKE_PREFIX_PATH=" + m_qtPrefixEdit->text();
     request.buildArguments = m_buildArguments;
@@ -3682,11 +3818,28 @@ void MainWindow::startBuild()
     m_openBuildFolder->hide();
     m_lastBuildDirectory = QFileInfo(request.buildDirectory).absoluteFilePath();
     if (inV2) m_pendingBuild = request;
-    if (!m_buildService->start(request, &error)) {
+    using Field = BuildService::InvalidField;
+    Field invalidField = Field::None;
+    if (!m_buildService->start(request, &error, &invalidField)) {
         m_pendingBuild.reset();
         updateModePermissions();
-        m_advancedBuild->setChecked(true);
-        appendBuildLog(tr("Build request rejected: %1\n").arg(error));
+        QLineEdit *field = nullptr;
+        switch (invalidField) {
+        case Field::CMakeExecutable:
+            field = m_cmakeExecutableEdit;
+            if (request.cmakeExecutable.trimmed().isEmpty())
+                error = tr("Enter cmake or the full path to the CMake executable.");
+            break;
+        case Field::ConfigureArguments:
+            field = m_configureArgumentsEdit;
+            appendBuildLog(error + '\n');
+            error = tr("Remove the reserved CMake option. Use the directory fields for source and build paths.");
+            break;
+        case Field::BuildDirectory: field = m_buildDirectoryEdit; break;
+        case Field::SourceDirectory: field = m_workspacePathEdit; break;
+        case Field::None: break;
+        }
+        reportOutputIssue(field, tr("Build request rejected: %1\n").arg(error));
         return;
     }
     updateModePermissions();
@@ -3783,21 +3936,17 @@ void MainWindow::exportProject()
         m_exportTargetEdit->setText(selected);
     }
     const QString exportTarget = m_exportTargetEdit->text();
+    if (exportTarget.isEmpty()) {
+        const auto hint = tr("Choose an existing empty folder as the export directory.");
+        reportOutputIssue(m_exportTargetEdit, tr("Export failed: %1\n").arg(hint));
+        return;
+    }
     if (inV2) {
         if (!m_v2Mode || m_projectEpoch != epoch || m_v2DocumentEpoch != v2DocEpoch
             || m_v2SemanticEpoch != v2Semantic || !canUseV2BuildExport())
             return;
         QString pathError;
-        if (!validateV2OutputPath(workspace, /*mustExist=*/true, m_v2CompileContext->directory,
-                                  m_v2CompileContext->canonicalDirectory, tr("Generated workspace"), &pathError)
-            || !validateV2OutputPath(exportTarget, /*mustExist=*/true, m_v2CompileContext->directory,
-                                     m_v2CompileContext->canonicalDirectory, tr("Export directory"), &pathError)) {
-            m_advancedBuild->setChecked(true);
-            appendBuildLog(tr("Export failed: %1\n").arg(pathError));
-            statusBar()->showMessage(pathError);
-            m_v2View->setOperationStatus(pathError);
-            return;
-        }
+        if (!validateOutputDirectories(m_exportTargetEdit)) return;
         QString diskError;
         if (!verifyV2DiskBlueprintUnchanged(m_v2CompileContext->directory, m_v2CompileContext->sourceText,
                                             m_v2CompileContext->sourceSha256, &diskError)) {
@@ -3806,10 +3955,7 @@ void MainWindow::exportProject()
             return;
         }
         if (!verifyV2GeneratedWorkspace(workspace, m_v2CompileContext->document, &pathError)) {
-            m_advancedBuild->setChecked(true);
-            appendBuildLog(tr("Export failed: %1\n").arg(pathError));
-            statusBar()->showMessage(pathError);
-            m_v2View->setOperationStatus(pathError);
+            reportOutputIssue(m_workspacePathEdit, tr("Export failed: %1\n").arg(pathError));
             return;
         }
     }
@@ -3817,13 +3963,20 @@ void MainWindow::exportProject()
     if (m_v2Mode != inV2 || m_projectEpoch != epoch
         || (inV2 && (m_v2DocumentEpoch != v2DocEpoch || m_v2SemanticEpoch != v2Semantic || !canUseV2BuildExport())))
         return;
-    const auto build = m_buildDirectoryEdit->text();
-    if (inV2 && !build.isEmpty() && (pathsOverlap(build, exportTarget) || overlapsByFileIdentity(build, exportTarget))) {
-        appendBuildLog(tr("Choose an export directory outside the build directory.\n"));
-        m_advancedBuild->setChecked(true);
+    // A running build keeps its original destination even if the form has been edited.
+    if (outputFoldersOverlap(m_buildService->activeBuildDirectory(), exportTarget)) {
+        reportOutputIssue(m_exportTargetEdit, tr("Export failed: %1\n").arg(
+            tr("Choose an export folder outside the active build directory.")));
         return;
     }
-    const bool exported = ProjectExporter::exportProject(workspace, exportTarget, &error);
+    ProjectExporter::InvalidPath invalidPath;
+    const bool exported = ProjectExporter::exportProject(workspace, exportTarget, &error, &invalidPath);
+    if (exported) {
+        m_lastExportIdentity = WorkspaceFilePolicy::entryIdentity(QDir::cleanPath(exportTarget));
+        m_openExportFolder->setVisible(!m_lastExportIdentity.isEmpty());
+    } else if (invalidPath != ProjectExporter::InvalidPath::None) {
+        focusOutputField(invalidPath == ProjectExporter::InvalidPath::Target ? m_exportTargetEdit : m_workspacePathEdit);
+    }
     const auto message = exported ? tr("Export finished successfully.\n") : tr("Export failed: %1\n").arg(error);
     if (inV2) m_v2View->setOperationStatus({});
     if (!exported) m_advancedBuild->setChecked(true);
@@ -3849,6 +4002,13 @@ void MainWindow::resetWindowLayout()
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    // The export row is the last of the three directory rows. Measure its actual
+    // position after expansion so wrapped labels and theme changes are included.
+    if ((event->type() == QEvent::Show || event->type() == QEvent::Move || event->type() == QEvent::Resize)
+        && m_advancedBuild && m_advancedBuild->isChecked() && watched == m_exportTargetEdit->parentWidget()) {
+        const auto bottom = m_exportTargetEdit->parentWidget()->geometry().bottom() + 1;
+        m_buildFormScroll->setFixedHeight(bottom + m_buildForm->contentsMargins().bottom());
+    }
     if (watched == this && event->type() == QEvent::WindowDeactivate) {
         QMetaObject::invokeMethod(this, [this] { finishAbortedWorkspaceOperationClick(); },
                                   Qt::QueuedConnection);

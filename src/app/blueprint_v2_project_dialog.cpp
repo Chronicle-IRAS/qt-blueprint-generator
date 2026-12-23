@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -181,8 +182,9 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     connect(m_catalogTimer, &QTimer::timeout, this, &BlueprintV2ProjectDialog::refreshCatalog);
     connect(m_reader, &BlueprintV2Reader::finished, this, &BlueprintV2ProjectDialog::handleReaderFinished);
     connect(directoryBrowse, &QPushButton::clicked, this, [this] {
-        const QString path = QFileDialog::getExistingDirectory(this, tr("Parent folder"));
-        if (!path.isEmpty()) m_directory->setText(path);
+        const QString path = QFileDialog::getExistingDirectory(this, tr("Parent folder"), directory());
+        if (!path.isEmpty() && path != directory()) m_directory->setText(path);
+        else updateAcceptState(); // The proposed subfolder may have appeared or disappeared.
     });
     connect(bundleBrowse, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getOpenFileName(this, tr("Trusted declaration bundle"), {}, QStringLiteral("JSON (*.json)"));
@@ -222,6 +224,7 @@ QString BlueprintV2ProjectDialog::folderName() const { return m_folder->text(); 
 void BlueprintV2ProjectDialog::showCreationError(const QString &error) {
     updateAcceptState();
     m_directoryHint->setText(error);
+    m_pendingCreationError = error;
 }
 QString BlueprintV2ProjectDialog::projectId() const { return m_projectId->text(); }
 QString BlueprintV2ProjectDialog::projectName() const { return m_projectName->text(); }
@@ -235,6 +238,16 @@ QString BlueprintV2ProjectDialog::targetId() const {
 void BlueprintV2ProjectDialog::setConfiguration(const QString &node, const QString &entry) {
     m_reader->setConfiguration(node, entry);
     scheduleCatalog();
+}
+
+bool BlueprintV2ProjectDialog::event(QEvent *event) {
+    if (event->type() == QEvent::WindowActivate && m_accept) {
+        // A failed creation reopens this dialog. Keep the failure visible on that first activation.
+        const auto error = m_pendingCreationError;
+        updateAcceptState();
+        if (!error.isEmpty()) m_directoryHint->setText(error);
+    }
+    return QDialog::event(event);
 }
 
 void BlueprintV2ProjectDialog::accept() {
@@ -369,6 +382,7 @@ void BlueprintV2ProjectDialog::handleReaderFinished(const QJsonObject &reply, co
 }
 
 void BlueprintV2ProjectDialog::updateAcceptState() {
+    m_pendingCreationError.clear();
     m_targets->setEnabled(m_targets->count() > 0 && !m_catalogPending);
     QString issue;
     if (projectName().trimmed().isEmpty()) issue = tr("Enter a project name.");

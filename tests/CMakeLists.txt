@@ -666,6 +666,9 @@ foreach(single_editor_test IN ITEMS blueprint_persistence workspace_main_integra
     endif()
     set_tests_properties(${single_editor_test} PROPERTIES TIMEOUT 300)
 endforeach()
+# Project switching, Reader restarts and real filesystem checks share one process.
+# Keep individual operation deadlines intact on slower Windows builders.
+set_tests_properties(blueprint_persistence PROPERTIES TIMEOUT 600)
 add_test(NAME blueprint_v2_canvas_fractional_dpi COMMAND tst_blueprint_v2_canvas
     -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_v2_canvas_fractional_dpi-qt.txt,txt")
 set_tests_properties(blueprint_v2_canvas_fractional_dpi PROPERTIES TIMEOUT 180

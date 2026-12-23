@@ -26,6 +26,7 @@
 #include <QGraphicsTextItem>
 #include <QGraphicsView>
 #include <QHBoxLayout>
+#include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
@@ -64,6 +65,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -115,6 +117,7 @@ constexpr qreal DefaultVerticalGap = 96.0;
 constexpr qreal MinRestoreZoom = 0.1;
 constexpr qreal MaxRestoreZoom = 4.0;
 constexpr qreal ScenePadding = 2000.0;
+constexpr qreal MaximumCoordinate = 1.0e7;
 
 qreal clampInteractiveZoom(qreal zoom)
 {
@@ -129,7 +132,12 @@ qreal clampRestoredZoom(qreal zoom)
 bool isFinitePoint(const QPointF &point)
 {
     return std::isfinite(point.x()) && std::isfinite(point.y())
-           && std::fabs(point.x()) <= 1.0e7 && std::fabs(point.y()) <= 1.0e7;
+           && std::fabs(point.x()) <= MaximumCoordinate && std::fabs(point.y()) <= MaximumCoordinate;
+}
+
+QPointF boundedPosition(const QPointF &position, qreal limit)
+{
+    return {std::clamp(position.x(), -limit, limit), std::clamp(position.y(), -limit, limit)};
 }
 
 bool isValidPersistableId(const QString &id)
@@ -154,6 +162,71 @@ qreal snapCoord(qreal value)
 QPointF snapToGrid(const QPointF &point)
 {
     return QPointF(snapCoord(point.x()), snapCoord(point.y()));
+}
+
+bool isLibraryActivation(const QKeyEvent *event)
+{
+    return (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+           && (event->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier && !event->isAutoRepeat();
+}
+
+QPointF panToRevealCard(const QRectF &card, const QRectF &viewport)
+{
+    // When a card is larger than the view, keep its title and left edge in reach.
+    const auto shift = [](qreal start, qreal end, qreal low, qreal high) {
+        if (start < low || end - start > high - low) return start - low;
+        return std::max<qreal>(0, end - high);
+    };
+    return {shift(card.left(), card.right(), viewport.left(), viewport.right()),
+            shift(card.top(), card.bottom(), viewport.top(), viewport.bottom())};
+}
+
+QPointF libraryNodePosition(const QRectF &card, const QRectF &viewport, QVector<QRectF> &occupied, bool snap)
+{
+    constexpr qreal gap = BlueprintV2View::GridStep;
+    const auto up = [snap](qreal n) { return snap ? std::ceil(n / gap) * gap : n; };
+    const auto down = [snap](qreal n) { return snap ? std::floor(n / gap) * gap : n; };
+    const QRectF padded = card.adjusted(-gap, -gap, gap, gap);
+    // The nearest grid point at a layout boundary can lie outside the file format.
+    const qreal limit = down(MaximumCoordinate);
+    const QPointF desired = viewport.center() - card.center();
+    const QPointF center = boundedPosition(snap ? snapToGrid(desired) : desired, limit);
+    QRectF obstruction;
+    for (const auto &other : std::as_const(occupied))
+        if (padded.translated(center).intersects(other)) obstruction |= other;
+    if (obstruction.isEmpty()) return center;
+
+    // Sweep a fixed number of rows in both directions. Jump past whole cards,
+    // including their port hit areas, instead of probing every grid cell.
+    std::sort(occupied.begin(), occupied.end(), [](const QRectF &a, const QRectF &b) {
+        return a.left() < b.left();
+    });
+    QPointF best;
+    qreal bestPan = std::numeric_limits<qreal>::infinity();
+    qreal bestDistance = bestPan;
+    for (qreal row : {center.y(), up(obstruction.bottom() - padded.top()), down(obstruction.top() - padded.bottom()),
+                      up(viewport.top() - card.top()), down(viewport.bottom() - card.bottom())}) {
+        const qreal y = std::clamp(row, -limit, limit);
+        qreal right = center.x(), left = center.x();
+        for (const auto &other : std::as_const(occupied))
+            if (padded.translated(right, y).intersects(other)) right = up(other.right() - padded.left());
+        for (auto it = occupied.crbegin(); it != occupied.crend(); ++it)
+            if (padded.translated(left, y).intersects(*it)) left = down(it->left() - padded.right());
+        for (const QPointF position : {QPointF(right, y), QPointF(left, y)}) {
+            // Clamping after a horizontal sweep could place the card back on its neighbour.
+            if (!isFinitePoint(position)) continue;
+            const auto pan = panToRevealCard(card.translated(position), viewport);
+            const qreal scroll = QPointF::dotProduct(pan, pan);
+            const auto delta = position - center;
+            const qreal distance = QPointF::dotProduct(delta, delta);
+            if (scroll < bestPan || (scroll == bestPan && distance < bestDistance)) {
+                best = position;
+                bestPan = scroll;
+                bestDistance = distance;
+            }
+        }
+    }
+    return best;
 }
 
 QPolygonF arrowPolygonForLine(const QLineF &line)
@@ -293,7 +366,7 @@ protected:
 
     void keyPressEvent(QKeyEvent *event) override
     {
-        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        if (isLibraryActivation(event)) {
             QTreeWidgetItem *item = currentItem();
             const QString typeId = item ? item->data(0, Qt::UserRole).toString() : QString();
             if (!typeId.isEmpty() && m_activateCallback) {
@@ -1869,6 +1942,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_librarySearchEdit = new QLineEdit(m_nodeLibraryPanel);
     m_librarySearchEdit->setObjectName(QStringLiteral("v2NodeLibrarySearchEdit"));
     m_librarySearchEdit->setClearButtonEnabled(true);
+    m_librarySearchEdit->installEventFilter(this);
     connect(m_librarySearchEdit, &QLineEdit::textChanged, this, [this](const QString &) {
         rebuildNodeLibraryTree();
     });
@@ -1876,7 +1950,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
 
     m_libraryTree = new V2NodeLibraryTree(
         [this] { return isTopologyEditable(); },
-        [this](const QString &typeId) { requestCreateNodeAtViewportCenter(typeId); },
+        [this](const QString &typeId) { requestCreateNode(typeId); },
         m_nodeLibraryPanel);
     m_libraryTree->setObjectName(QStringLiteral("v2NodeLibraryTree"));
     connect(m_libraryTree, &QTreeWidget::itemDoubleClicked, this,
@@ -1886,7 +1960,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
                 }
                 const QString typeId = item->data(0, Qt::UserRole).toString();
                 if (!typeId.isEmpty()) {
-                    requestCreateNodeAtViewportCenter(typeId);
+                    requestCreateNode(typeId);
                 }
             });
     connect(m_libraryTree, &QTreeWidget::currentItemChanged, this,
@@ -1900,7 +1974,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     connect(m_addNodeButton, &QPushButton::clicked, this, [this] {
         const QString typeId = selectedLibraryTypeId();
         if (!typeId.isEmpty()) {
-            requestCreateNodeAtViewportCenter(typeId);
+            requestCreateNode(typeId);
         }
     });
     libraryLayout->addWidget(m_addNodeButton);
@@ -1930,7 +2004,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
         [this] { cancelPortDrag(); },
         [this] { return isTopologyEditable(); },
         [this](const QString &typeId, const QPointF &scenePos) {
-            requestCreateNodeAt(typeId, scenePos);
+            requestCreateNode(typeId, scenePos);
         },
         m_mainSplitter);
     m_view->setObjectName(QStringLiteral("v2GraphicsView"));
@@ -2399,6 +2473,23 @@ void BlueprintV2View::setEditorState(bool editable, bool canUndo, bool canRedo, 
     updateNodeLibraryVisibilityAndState();
 }
 
+bool BlueprintV2View::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_librarySearchEdit) {
+        if (event->type() == QEvent::InputMethod) {
+            m_librarySearchComposing = !static_cast<QInputMethodEvent *>(event)->preeditString().isEmpty();
+        } else if (event->type() == QEvent::FocusOut) {
+            m_librarySearchComposing = false;
+        } else if (event->type() == QEvent::KeyPress && !m_librarySearchComposing
+                   && !m_singleLibraryMatch.isEmpty() && isLibraryActivation(static_cast<QKeyEvent *>(event))
+                   && m_addNodeButton->isEnabled()) {
+            requestCreateNode(m_singleLibraryMatch);
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
 void BlueprintV2View::changeEvent(QEvent *event)
 {
     QWidget::changeEvent(event);
@@ -2479,6 +2570,7 @@ void BlueprintV2View::retranslateUi()
     }
     m_libraryTitle->setText(tr("Node Library"));
     m_librarySearchEdit->setPlaceholderText(tr("Search nodes…"));
+    m_librarySearchEdit->setToolTip(tr("Press Enter to add a node when only one match remains."));
     m_addNodeButton->setText(tr("Add to Canvas"));
     m_developerInfo->setText(tr("Developer information"));
     m_propertiesTitle->setText(tr("Properties"));
@@ -2522,6 +2614,8 @@ void BlueprintV2View::rebuildNodeLibraryTree()
     const QString searchText = m_librarySearchEdit ? m_librarySearchEdit->text() : QString();
     const QVector<BlueprintV2CatalogNode> filtered =
         BlueprintV2CanvasHelpers::filterCatalogNodes(m_catalogNodes, categoryFilter, searchText);
+    m_singleLibraryMatch = !searchText.trimmed().isEmpty() && filtered.size() == 1
+                               ? filtered.constFirst().typeId : QString();
 
     const QSignalBlocker blocked(m_libraryTree);
     m_libraryTree->clear();
@@ -2555,7 +2649,7 @@ void BlueprintV2View::rebuildNodeLibraryTree()
             tip += QLatin1Char('\n') + node.pluginId;
         }
         leaf->setToolTip(0, tip);
-        if (!previousTypeId.isEmpty() && node.typeId == previousTypeId) {
+        if (node.typeId == previousTypeId || node.typeId == m_singleLibraryMatch) {
             itemToSelect = leaf;
         }
     }
@@ -2816,7 +2910,7 @@ void BlueprintV2View::showSelection()
     emit selectionChanged();
 }
 
-void BlueprintV2View::requestCreateNodeAt(const QString &typeId, const QPointF &scenePos, bool automatic)
+void BlueprintV2View::requestCreateNode(const QString &typeId, std::optional<QPointF> scenePos)
 {
     if (!isTopologyEditable() || typeId.trimmed().isEmpty()) {
         return;
@@ -2828,31 +2922,18 @@ void BlueprintV2View::requestCreateNodeAt(const QString &typeId, const QPointF &
     QSet<QString> existingIds = BlueprintV2CanvasHelpers::collectExistingNodeIds(m_reply);
     existingIds.unite(m_pendingNodeIds);
     const QString nodeId = BlueprintV2CanvasHelpers::generateNextNodeId(typeId, existingIds);
-    QPointF targetPos = isFinitePoint(scenePos) ? scenePos : QPointF(0.0, 0.0);
-    if (m_gridSnapEnabled) {
-        targetPos = snapToGrid(targetPos);
+    if (scenePos) {
+        if (!isFinitePoint(*scenePos)) scenePos = QPointF();
+        if (m_gridSnapEnabled) scenePos = snapToGrid(*scenePos);
     }
     m_pendingNodeIds.insert(nodeId);
-    m_pendingNodePositions.insert(nodeId, PendingPlacement{targetPos, automatic});
+    m_pendingNodePositions.insert(nodeId, scenePos);
     m_pendingSelectNodeId = nodeId;
 
     const QJsonArray edits{
         BlueprintV2CanvasHelpers::makeAddNodeEdit(nodeId, typeId.trimmed(), unitId),
     };
     emit topologyRequested(edits);
-}
-
-void BlueprintV2View::requestCreateNodeAtViewportCenter(const QString &typeId)
-{
-    if (!isTopologyEditable() || typeId.trimmed().isEmpty()) {
-        return;
-    }
-    QPointF candidate = viewportCenter() - QPointF(NodeWidth * 0.5, portBaseY() * 0.5);
-    if (m_gridSnapEnabled) {
-        candidate = snapToGrid(candidate);
-    }
-    // Only the accepted reply knows the exact port count and card height.
-    requestCreateNodeAt(typeId, candidate, true);
 }
 
 void BlueprintV2View::requestDeleteSelection()
@@ -3390,7 +3471,7 @@ void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoin
     } else if (chosen == deleteAction) {
         requestDeleteSelection();
     } else if (addNodeActions.contains(chosen)) {
-        requestCreateNodeAt(addNodeActions.value(chosen), scenePos);
+        requestCreateNode(addNodeActions.value(chosen), scenePos);
     } else if (chosen == undoAction) {
         requestUndo();
     } else if (chosen == redoAction) {
@@ -3499,23 +3580,20 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
     // duplicate sourceIndex, restored unique ID from savedLayout, or default).
     QVector<QPointF> resolvedPositions(nodes.size());
     QVector<bool> hasFixedPosition(nodes.size(), false);
+    QSet<int> libraryNodes;
     bool appliedPendingPlacement = false;
     bool pendingSelectionMatched = false;
-    int autoSelection = -1;
     for (int i = 0; i < nodes.size(); ++i) {
         const QString nodeId = nodes.at(i).toObject().value(QStringLiteral("nodeId")).toString();
         const bool uniqueId = !nodeId.isEmpty() && idCounts.value(nodeId) == 1;
         if (uniqueId && m_pendingNodePositions.contains(nodeId)) {
             const auto placed = m_pendingNodePositions.take(nodeId);
-            if (isFinitePoint(placed.origin)) {
-                if (placed.automatic) {
-                    defaultPositions[i] = placed.origin;
-                    if (nodeId == m_pendingSelectNodeId)
-                        autoSelection = i;
-                } else {
-                    resolvedPositions[i] = placed.origin;
-                    hasFixedPosition[i] = true;
-                }
+            if (!placed) {
+                libraryNodes.insert(i);
+                appliedPendingPlacement = true;
+            } else if (isFinitePoint(*placed)) {
+                resolvedPositions[i] = *placed;
+                hasFixedPosition[i] = true;
                 appliedPendingPlacement = true;
             }
         } else if (preservePositions && uniqueId && m_sessionPositionsById.contains(nodeId)
@@ -3548,7 +3626,7 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
     const auto byLeft = [](const QRectF &a, const QRectF &b) { return a.left() < b.left(); };
     std::sort(occupied.begin(), occupied.end(), byLeft);
     for (int i = 0; i < nodes.size(); ++i) {
-        if (hasFixedPosition[i])
+        if (hasFixedPosition[i] || libraryNodes.contains(i))
             continue;
         QRectF candidate(defaultPositions[i], cardSizes[i]);
         // Sweep right once to find a free interval for left-to-right wiring.
@@ -3567,6 +3645,7 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
 
     QVector<V2NodeItem *> items;
     items.reserve(nodes.size());
+    QVector<QRectF> occupiedBounds;
     for (int i = 0; i < nodes.size(); ++i) {
         const QJsonObject node = nodes.at(i).toObject();
         const QString nodeId = node.value(QStringLiteral("nodeId")).toString();
@@ -3624,11 +3703,8 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
             [this](const QPointF &scenePos) { finishPortDrag(scenePos); },
             [this](int sourceIndex) { requestEditPropertiesForNode(sourceIndex); });
         m_scene->addItem(item);
-        item->setPosSuppressed(resolvedPositions[i]);
-        m_sessionPositions.insert(i, resolvedPositions[i]);
-        if (!duplicateId && !nodeId.isEmpty()) {
-            m_sessionPositionsById.insert(nodeId, resolvedPositions[i]);
-        }
+        if (!libraryNodes.isEmpty() && !libraryNodes.contains(i))
+            occupiedBounds.append(item->boundingRect().translated(resolvedPositions[i]));
 
         if (pendingSelectionMatched) {
             if (!duplicateId && nodeId == m_pendingSelectNodeId) {
@@ -3642,6 +3718,24 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
             item->setSelected(true);
         }
         items.append(item);
+    }
+
+    // Place library additions using the final card bounds, including port hit areas.
+    // Keep explicit drops, restored positions and older cards exactly in place.
+    const auto viewport = m_view->mapToScene(m_view->viewport()->rect().adjusted(4, 4, -4, -4)).boundingRect();
+    QRectF reveal;
+    for (auto *item : std::as_const(items)) {
+        const int i = item->sourceIndex();
+        QPointF position = resolvedPositions[i];
+        if (libraryNodes.contains(i)) {
+            position = libraryNodePosition(item->boundingRect(), viewport, occupiedBounds, m_gridSnapEnabled);
+            occupiedBounds.append(item->boundingRect().translated(position));
+            if (item->nodeId() == m_pendingSelectNodeId) reveal = occupiedBounds.constLast();
+        }
+        item->setPosSuppressed(position);
+        m_sessionPositions.insert(i, position);
+        if (!item->isDuplicateId() && !item->nodeId().isEmpty())
+            m_sessionPositionsById.insert(item->nodeId(), position);
     }
 
     if (pendingSelectionMatched) {
@@ -3777,9 +3871,18 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
         }
     }
 
-    if (autoSelection >= 0 && isVisible())
-        m_view->ensureVisible(items.at(autoSelection));
     if (appliedPendingPlacement) {
+        if (!reveal.isEmpty()) {
+            const auto visible = m_view->mapToScene(m_view->viewport()->rect().adjusted(4, 4, -4, -4)).boundingRect();
+            const auto offset = panToRevealCard(reveal, visible);
+            const auto center = viewportCenter();
+            if (!offset.isNull() || !isFinitePoint(center)) {
+                // centerOn rounds to integer scrollbar positions. Leave a pixel for rounding.
+                const auto zoom = viewportZoom();
+                const auto target = boundedPosition(center + offset, MaximumCoordinate - 1.0 / zoom);
+                applyViewportTransform(target, zoom, false);
+            }
+        }
         m_layoutDirty = true;
         updateBannerAndButtons();
         emit layoutChanged(appliedPendingPlacement);

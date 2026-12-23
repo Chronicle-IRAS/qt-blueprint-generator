@@ -9,6 +9,7 @@
 #include <QVector>
 #include <QWidget>
 #include <memory>
+#include <optional>
 
 #include "app/blueprint_v2_canvas_helpers.h"
 #include "app/blueprint_v2_layout.h"
@@ -98,6 +99,7 @@ signals:
     void editPropertiesRequested();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void changeEvent(QEvent *event) override;
     void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
@@ -119,8 +121,7 @@ private:
     void rebuildNodeLibraryTree();
     void updateNodeLibraryVisibilityAndState();
     QString selectedLibraryTypeId() const;
-    void requestCreateNodeAt(const QString &typeId, const QPointF &scenePos, bool automatic = false);
-    void requestCreateNodeAtViewportCenter(const QString &typeId);
+    void requestCreateNode(const QString &typeId, std::optional<QPointF> scenePos = {});
     void requestDeleteSelection();
     void requestUndo();
     void requestRedo();
@@ -152,6 +153,8 @@ private:
     QLabel *m_libraryTitle = nullptr;
     QComboBox *m_libraryCategoryCombo = nullptr;
     QLineEdit *m_librarySearchEdit = nullptr;
+    bool m_librarySearchComposing = false;
+    QString m_singleLibraryMatch;
     QTreeWidget *m_libraryTree = nullptr;
     QPushButton *m_addNodeButton = nullptr;
 
@@ -186,11 +189,8 @@ private:
 
     QHash<int, QPointF> m_sessionPositions;
     QHash<QString, QPointF> m_sessionPositionsById;
-    struct PendingPlacement {
-        QPointF origin;
-        bool automatic;
-    };
-    QHash<QString, PendingPlacement> m_pendingNodePositions;
+    // A library activation has no fixed position until its card has been measured.
+    QHash<QString, std::optional<QPointF>> m_pendingNodePositions;
     QSet<QString> m_pendingNodeIds;
     QSet<QString> m_pendingEdgeIds;
     QString m_pendingSelectNodeId;

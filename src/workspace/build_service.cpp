@@ -123,25 +123,37 @@ BuildService::~BuildService()
     }
 }
 
-bool BuildService::start(const BuildRequest &request, QString *error)
+bool BuildService::start(const BuildRequest &request, QString *error, InvalidField *invalidField)
 {
     if (error)
         error->clear();
+    if (invalidField)
+        *invalidField = InvalidField::None;
     if (m_running)
         return fail(error, QStringLiteral("A build is already running"));
+    const auto reject = [invalidField, error](InvalidField field, const QString &message = {}) {
+        if (invalidField)
+            *invalidField = field;
+        if (error && !message.isEmpty())
+            *error = message;
+        return false;
+    };
     if (request.cmakeExecutable.trimmed().isEmpty())
-        return fail(error, QStringLiteral("CMake executable must not be empty"));
-    if (!WorkspaceFilePolicy::validatePathSpelling(request.cmakeExecutable, error)
-        || !WorkspaceFilePolicy::validatePathSpelling(request.sourceDirectory, error)
-        || !WorkspaceFilePolicy::validatePathSpelling(request.buildDirectory, error))
-        return false;
+        return reject(InvalidField::CMakeExecutable, QStringLiteral("CMake executable must not be empty"));
+    if (!WorkspaceFilePolicy::validatePathSpelling(request.cmakeExecutable, error))
+        return reject(InvalidField::CMakeExecutable);
+    if (!WorkspaceFilePolicy::validatePathSpelling(request.sourceDirectory, error))
+        return reject(InvalidField::SourceDirectory);
+    if (!WorkspaceFilePolicy::validatePathSpelling(request.buildDirectory, error))
+        return reject(InvalidField::BuildDirectory);
     if (!validConfigureArguments(request.configureArguments, error))
-        return false;
-    if (!safeAbsolutePath(request.sourceDirectory, true, error)
-        || !safeAbsolutePath(request.buildDirectory, false, error))
-        return false;
+        return reject(InvalidField::ConfigureArguments);
+    if (!safeAbsolutePath(request.sourceDirectory, true, error))
+        return reject(InvalidField::SourceDirectory);
+    if (!safeAbsolutePath(request.buildDirectory, false, error))
+        return reject(InvalidField::BuildDirectory);
     if (pathsOverlap(request.sourceDirectory, request.buildDirectory))
-        return fail(error, QStringLiteral("Source and build directories must not overlap"));
+        return reject(InvalidField::BuildDirectory, QStringLiteral("Source and build directories must not overlap"));
 
     m_request = request;
     m_result = {};
@@ -233,6 +245,7 @@ void BuildService::processError(int processError)
     QPointer<BuildService> self(this);
     if (!collectOutput() || !self)
         return;
+    m_result.cmakeFailedToStart = true;
     finish(QStringLiteral("Could not start CMake: ") + m_process->errorString());
 }
 

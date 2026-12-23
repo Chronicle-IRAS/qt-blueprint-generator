@@ -27,6 +27,9 @@ public:
     void showCreationError(const QString &error);
     void accept() override;
 
+protected:
+    bool event(QEvent *event) override;
+
 private:
     void scheduleCatalog();
     void refreshCatalog();
@@ -37,6 +40,7 @@ private:
     BlueprintV2Reader *m_reader = nullptr;
     QLineEdit *m_directory = nullptr;
     QLabel *m_directoryHint = nullptr;
+    QString m_pendingCreationError;
     QLineEdit *m_projectId = nullptr;
     QLineEdit *m_projectName = nullptr;
     QLineEdit *m_folder = nullptr;

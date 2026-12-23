@@ -706,8 +706,14 @@ private slots:
         QCOMPARE(filesList->count(), 2);
         QVERIFY(!submitBtn->isEnabled());
 
-        // Add single-line comment on worker.cpp line 2
+        // Keep local edits separate from the submitted feedback and its successor.
         filesList->setCurrentRow(0);
+        auto *candidateEdit = dialog.findChild<QPlainTextEdit *>(QStringLiteral("candidateEditor"));
+        QVERIFY(candidateEdit && !candidateEdit->isReadOnly());
+        const QString localDraft = QStringLiteral("// my local edits");
+        candidateEdit->setPlainText(localDraft);
+
+        // Add single-line comment on worker.cpp line 2
         diffView->selectCandidateLines(2, 2);
         QCOMPARE(startSpin->value(), 2);
         QCOMPARE(endSpin->value(), 2);
@@ -826,9 +832,13 @@ private slots:
         QVERIFY(!dialog.isRegenerating());
         QCOMPARE(versionCombo->count(), 2);
         QCOMPARE(versionCombo->currentIndex(), 1);
+        QVERIFY(banner->isVisible());
+        QVERIFY(banner->text().contains(QStringLiteral("v1")));
+        QVERIFY(banner->text().contains(QStringLiteral("Draft Editor")));
 
         // Select worker.cpp on v2 and compare Diff modes
         filesList->setCurrentRow(0);
+        QCOMPARE(candidateEdit->toPlainText(), v2.files[0].content);
         diffModeCombo->setCurrentIndex(0); // Current vs Candidate
         const QString leftInCurrentMode = collectDiffColumnText(diffTable, 1);
         QVERIFY(leftInCurrentMode.contains(QStringLiteral("// existing workspace")));
@@ -868,6 +878,9 @@ private slots:
         versionCombo->setCurrentIndex(0);
         QVERIFY(banner->isVisible());
         QVERIFY(banner->text().contains(QStringLiteral("read-only"), Qt::CaseInsensitive));
+        filesList->setCurrentRow(0);
+        QVERIFY(candidateEdit->isReadOnly());
+        QCOMPARE(candidateEdit->toPlainText(), localDraft);
         QVERIFY(!acceptBtn->isEnabled());
         QVERIFY(!editAcceptBtn->isEnabled());
         QVERIFY(!rejectBtn->isEnabled());
@@ -1083,6 +1096,10 @@ private slots:
 
             commentEdit->setPlainText(QStringLiteral("Fix edge case"));
             addBtn->click();
+            QVERIFY(!acceptBtn->isEnabled() && !rejectBtn->isEnabled());
+            QVERIFY(banner->isVisible());
+            QVERIFY(banner->text().contains(QStringLiteral("Submit review")));
+            QVERIFY(banner->text().contains(QStringLiteral("delete"), Qt::CaseInsensitive));
             submitBtn->click();
             QCOMPARE(regenCalls, 1);
 
@@ -1203,6 +1220,11 @@ private slots:
                 CandidateReviewDialog dialog(doc, wsDir.path(), std::move(integration));
                 dialog.show();
 
+                auto *banner = dialog.findChild<QLabel *>(QStringLiteral("reviewBanner"));
+                QVERIFY(banner && banner->isVisible());
+                QVERIFY(banner->text().contains(QStringLiteral("delete"), Qt::CaseInsensitive));
+                QVERIFY(!banner->text().contains(QStringLiteral("Submit review")));
+
                 auto *commentsList = dialog.findChild<QListWidget *>(QStringLiteral("reviewCommentsList"));
                 auto *editBtn = dialog.findChild<QPushButton *>(QStringLiteral("editCommentButton"));
                 auto *commentEdit = dialog.findChild<QPlainTextEdit *>(QStringLiteral("commentTextEdit"));
@@ -1311,9 +1333,17 @@ private slots:
         QCOMPARE(diffView->selectedCandidateLines(), std::make_pair(2, 3));
 
         // Switch to historical v1 and verify Chinese banner text
+        auto *next = dialog.findChild<QPushButton *>(QStringLiteral("nextPendingCandidateButton"));
+        QVERIFY(next && next->isEnabled());
+        const QString latestLabel = next->text();
         versionCombo->setCurrentIndex(0);
         QVERIFY(banner->isVisible());
         QVERIFY(banner->text().contains(QStringLiteral("只读")));
+        QVERIFY(!next->isEnabled());
+        QCOMPARE(next->text(), QStringLiteral("下一份待审文件"));
+        versionCombo->setCurrentIndex(1);
+        QCOMPARE(next->text(), latestLabel);
+        QVERIFY(next->isEnabled());
     }
 
     // 7. MainWindow Blueprint v2 smoke: open/compile -> generate -> comment -> submit ->

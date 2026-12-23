@@ -1,5 +1,4 @@
 #include "app/project_paths.h"
-#include "app/blueprint_v2_project_dialog.h"
 #include "editor_fixture.h"
 #include "app/candidate_review_dialog.h"
 #include "app/editor_example.h"
@@ -10,10 +9,12 @@
 #include "app/workspace_browser_widget.h"
 #include <QAction>
 #include <QCheckBox>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFileDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -22,6 +23,8 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTimer>
@@ -94,6 +97,7 @@ void checkOfflineGeneration(MainWindow &window, const int &requests)
 class BlueprintPersistenceTest : public QObject
 {
     Q_OBJECT
+    Q_INVOKABLE void captureDirectory(const QUrl &url) { m_openedDirectories.append(url); }
 private slots:
     void initTestCase()
     {
@@ -172,12 +176,12 @@ private slots:
         auto *cmake = w.findChild<QLineEdit *>("cmakeExecutableEdit");
         auto *args = w.findChild<QLineEdit *>("cmakeConfigureArgumentsEdit");
         QVERIFY(advanced && cmake && args);
-        QVERIFY(cmake->isHidden() && args->isHidden());
+        QVERIFY(!cmake->isVisible() && !args->isVisible());
         advanced->click();
-        QVERIFY(!cmake->isHidden() && !args->isHidden());
+        QVERIFY(cmake->isVisible() && args->isVisible());
         args->setText("-DCMAKE_BUILD_TYPE=Debug");
         advanced->click();
-        QVERIFY(cmake->isHidden() && args->isHidden());
+        QVERIFY(!cmake->isVisible() && !args->isVisible());
         QCOMPARE(args->text(), "-DCMAKE_BUILD_TYPE=Debug");
     }
 
@@ -631,6 +635,286 @@ private slots:
         QVERIFY(QFileInfo::exists(QDir(to).filePath("CMakeLists.txt")));
         QCOMPARE(EditorFixture::read(QDir(to).filePath("generation-manifest.json")),
                  EditorFixture::read(QDir(from).filePath("generation-manifest.json")));
+    }
+
+    void outputDirectoryControlsHaveLocalizedNames()
+    {
+        MainWindow window;
+        for (auto language : {"zh_CN", "en"}) {
+            QVERIFY(window.setLanguage(language));
+            const auto check = [&](const char *fieldName, const char *buttonName, const char *title) {
+                auto *field = window.findChild<QLineEdit *>(fieldName);
+                auto *button = window.findChild<QPushButton *>(buttonName);
+                QVERIFY(field && button);
+                const auto name = MainWindow::tr(title);
+                QCOMPARE(field->accessibleName(), name);
+                QVERIFY(button->accessibleName().contains(name));
+                QVERIFY(button->accessibleName().contains(button->text()));
+            };
+            check("workspacePathEdit", "browseWorkspaceButton", "Workspace root");
+            check("buildDirectoryEdit", "buildDirectoryEditBrowse", "Build directory");
+            check("exportTargetEdit", "exportTargetEditBrowse", "Empty export directory");
+        }
+    }
+
+    void smallWindowOutputFieldsAndErrorFocus()
+    {
+        QTemporaryDir parent, project;
+        QVERIFY(parent.isValid() && project.isValid());
+        MainWindow window;
+        QVERIFY(window.setLanguage("zh_CN"));
+        window.resize(1040, 650);
+        window.show();
+        QVERIFY(EditorFixture::install(window, project.path()));
+        QVERIFY(window.createOutputFolders(parent.path()));
+        auto *area = window.findChild<QScrollArea *>("buildFormScrollArea");
+        auto *source = window.findChild<QLineEdit *>("workspacePathEdit");
+        auto *build = window.findChild<QLineEdit *>("buildDirectoryEdit");
+        auto *target = window.findChild<QLineEdit *>("exportTargetEdit");
+        auto *cmake = window.findChild<QLineEdit *>("cmakeExecutableEdit");
+        auto *args = window.findChild<QLineEdit *>("cmakeConfigureArgumentsEdit");
+        auto *options = window.findChild<QPushButton *>("advancedBuildButton");
+        auto *exportButton = window.findChild<QPushButton *>("exportProjectButton");
+        auto *buildButton = window.findChild<QPushButton *>("buildProjectButton");
+        QVERIFY(area && source && build && target && cmake && args && options && exportButton && buildButton);
+        const auto visible = [area](QWidget *field) {
+            auto *viewport = area->viewport();
+            return field->isVisible() && viewport->rect().contains(QRect(field->mapTo(viewport, QPoint()), field->size()));
+        };
+        const auto checkExpandedForm = [&] {
+            QVERIFY(!area->isVisible());
+            QTest::mouseClick(options, Qt::LeftButton);
+            QTRY_VERIFY(visible(source) && visible(build) && visible(target));
+            auto *scroll = area->verticalScrollBar();
+            QTRY_VERIFY(scroll->maximum() > 0);
+            scroll->setValue(scroll->maximum());
+            QTRY_VERIFY(visible(cmake) && visible(args));
+        };
+        checkExpandedForm();
+        target->setText(QStringLiteral("relative"));
+        QTest::mouseClick(exportButton, Qt::LeftButton);
+        QTRY_VERIFY(target->hasFocus() && visible(target));
+        QCOMPARE(target->selectedText(), target->text());
+        build->setText(QStringLiteral("relative"));
+        QTest::mouseClick(buildButton, Qt::LeftButton);
+        QTRY_VERIFY(build->hasFocus() && visible(build));
+        QCOMPARE(build->selectedText(), build->text());
+        QTest::mouseClick(options, Qt::LeftButton);
+        QVERIFY(!area->isVisible());
+        source->setText(QStringLiteral("relative"));
+        QTest::mouseClick(exportButton, Qt::LeftButton);
+        QTRY_VERIFY(source->hasFocus() && visible(source));
+        QCOMPARE(source->selectedText(), source->text());
+        QTest::mouseClick(options, Qt::LeftButton);
+        QVERIFY(window.setLanguage("en"));
+        window.setTheme(EditorTheme::Theme::Dark);
+        checkExpandedForm();
+    }
+
+    void buildFailureHintsUseOnlyCurrentResult()
+    {
+        MainWindow window;
+        QVERIFY(window.setLanguage("en"));
+        auto *service = window.findChild<BuildService *>();
+        auto *log = window.findChild<QPlainTextEdit *>("buildLog");
+        auto *options = window.findChild<QPushButton *>("advancedBuildButton");
+        QVERIFY(service && log && options);
+        const auto fail = [&](const BuildResult &result) {
+            const auto offset = log->toPlainText().size();
+            if (!result.standardOutput.isEmpty()) emit service->standardOutput(BuildStage::Configure, result.standardOutput);
+            if (!result.standardError.isEmpty()) emit service->standardError(BuildStage::Configure, result.standardError);
+            emit service->finished(result);
+            return log->toPlainText().mid(offset);
+        };
+        BuildResult missingQt;
+        missingQt.standardError = "Could not find Qt6Config.cmake\n";
+        missingQt.error = "configure failed";
+        QVERIFY(fail(missingQt).contains("Qt 6 was not found"));
+        QVERIFY(options->isChecked());
+
+        BuildResult codeError;
+        codeError.standardError = "main.cpp:3: error: expected expression\n";
+        codeError.error = "build failed";
+        const auto retry = fail(codeError);
+        QVERIFY(retry.contains(codeError.standardError));
+        QVERIFY(!retry.contains("Qt 6 was not found"));
+        QVERIFY(log->toPlainText().contains(missingQt.standardError));
+
+        BuildResult missingCompiler;
+        missingCompiler.standardOutput = "CMAKE_CXX_COMPILER not set\n";
+        missingCompiler.error = "configure failed";
+        const auto compiler = fail(missingCompiler);
+        QVERIFY(compiler.contains("Install a C++ compiler"));
+        QVERIFY(!compiler.contains("Qt 6 was not found"));
+
+        missingQt.cmakeFailedToStart = true;
+        missingQt.error = "Could not start CMake";
+        const auto launch = fail(missingQt);
+        QVERIFY(launch.contains("Check the CMake executable"));
+        QVERIFY(!launch.contains("Qt 6 was not found"));
+    }
+
+    void outputSettingsRecoverFromInvalidBuildOptions_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("input");
+        QTest::newRow("empty-executable") << "cmakeExecutableEdit" << "";
+        QTest::newRow("missing-executable") << "cmakeExecutableEdit" << "missing";
+        QTest::newRow("reserved-argument") << "cmakeConfigureArgumentsEdit" << "-B other";
+        QTest::newRow("generator-is-option") << "buildGeneratorEdit" << "-Bother";
+        QTest::newRow("empty-build") << "buildDirectoryEdit" << "";
+    }
+
+    void outputSettingsRecoverFromInvalidBuildOptions()
+    {
+        QFETCH(QString, name);
+        QFETCH(QString, input);
+        QTemporaryDir parent, project;
+        QVERIFY(parent.isValid() && project.isValid());
+        const auto plan = EditorFixture::runtimePlan();
+        QVERIFY(plan);
+        MainWindow window;
+        QVERIFY(window.setLanguage("zh_CN"));
+        window.resize(1040, 650);
+        window.show();
+        QVERIFY(EditorFixture::install(window, project.path()));
+        QVERIFY(window.createOutputFolders(parent.path()));
+        auto *source = window.findChild<QLineEdit *>("workspacePathEdit");
+        auto *options = window.findChild<QPushButton *>("advancedBuildButton");
+        auto *build = window.findChild<QPushButton *>("buildProjectButton");
+        auto *field = window.findChild<QLineEdit *>(name);
+        auto *area = window.findChild<QScrollArea *>("buildFormScrollArea");
+        QVERIFY(source && build && field && area && options);
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, source->text()));
+        const auto value = input == "missing" ? parent.filePath("no-such-cmake") : input;
+        options->setChecked(true);
+        field->setText(value);
+        options->setChecked(false);
+        QTest::mouseClick(build, Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(field->hasFocus(), 3000);
+        auto *viewport = area->viewport();
+        QTRY_VERIFY(viewport->rect().contains(QRect(field->mapTo(viewport, QPoint()), field->size())));
+        QCOMPARE(field->selectedText(), value);
+        QVERIFY(options->isChecked());
+        QVERIFY(window.statusBar()->currentMessage().contains(name == "buildDirectoryEdit"
+            ? QStringLiteral("构建") : QStringLiteral("CMake")));
+        QVERIFY(window.v2View()->operationStatus().isEmpty());
+    }
+
+    void keepBuildFilesOutsideTheExportFolder()
+    {
+        QTemporaryDir parent, project;
+        QVERIFY(parent.isValid() && project.isValid());
+        const auto plan = EditorFixture::runtimePlan();
+        QVERIFY(plan);
+        MainWindow window;
+        QVERIFY(window.setLanguage("zh_CN"));
+        window.show();
+        QVERIFY(EditorFixture::install(window, project.path()));
+        QVERIFY(window.createOutputFolders(parent.path()));
+        auto *source = window.findChild<QLineEdit *>("workspacePathEdit");
+        auto *build = window.findChild<QLineEdit *>("buildDirectoryEdit");
+        auto *target = window.findChild<QLineEdit *>("exportTargetEdit");
+        auto *runExport = window.findChild<QAction *>("toolbarExportAction");
+        auto *runBuild = window.findChild<QAction *>("toolbarBuildAction");
+        QVERIFY(source && build && target && runExport && runBuild);
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, source->text()));
+        const auto destination = target->text();
+        target->setText(build->text());
+        runExport->trigger();
+        QVERIFY(QDir(build->text()).isEmpty());
+        QTRY_VERIFY(target->hasFocus());
+        QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("构建目录")));
+        target->setText(destination);
+        runExport->trigger();
+        QVERIFY(QFileInfo::exists(QDir(destination).filePath("CMakeLists.txt")));
+        window.findChild<QLineEdit *>("cmakeExecutableEdit")->clear();
+        build->setText(QDir(destination).filePath("objects"));
+        runBuild->trigger();
+        QTRY_VERIFY(build->hasFocus());
+        QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("导出目录")));
+        QVERIFY(!QFileInfo::exists(build->text()));
+        // With no target the picker must open before the export. Cancel leaves
+        // the previous export and all paths untouched.
+        target->clear();
+        QTemporaryDir next;
+        QVERIFY(next.isValid());
+        const auto workspace = source->text();
+        const auto objects = build->text();
+        int pickers = 0;
+        QTimer dialogs;
+        connect(&dialogs, &QTimer::timeout, &window, [&] {
+            auto *picker = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            if (!picker) return;
+            ++pickers;
+            if (pickers == 2) {
+                picker->setDirectory(next.path());
+                picker->selectFile(next.path());
+                QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
+            } else {
+                picker->reject();
+            }
+        });
+        dialogs.start(5);
+        runExport->trigger();
+        QCOMPARE(pickers, 1);
+        QVERIFY(target->text().isEmpty());
+        QCOMPARE(source->text(), workspace);
+        QCOMPARE(build->text(), objects);
+        QVERIFY(QFileInfo::exists(QDir(destination).filePath("CMakeLists.txt")));
+        QVERIFY(QDir(next.path()).isEmpty());
+        runExport->trigger();
+        dialogs.stop();
+        QCOMPARE(pickers, 2);
+        QCOMPARE(target->text(), next.path());
+        QVERIFY(QFileInfo::exists(next.filePath("CMakeLists.txt")));
+        QVERIFY(!QFileInfo::exists(objects));
+    }
+
+    void openExportFolderUsesOnlyTheCompletedDestination()
+    {
+        QTemporaryDir parent, project;
+        QVERIFY(parent.isValid() && project.isValid());
+        const auto plan = EditorFixture::runtimePlan();
+        QVERIFY(plan);
+        MainWindow window;
+        QVERIFY(window.setLanguage("zh_CN"));
+        window.show();
+        QVERIFY(EditorFixture::install(window, project.path()));
+        QVERIFY(window.createOutputFolders(parent.path()));
+        auto *source = window.findChild<QLineEdit *>("workspacePathEdit");
+        auto *target = window.findChild<QLineEdit *>("exportTargetEdit");
+        auto *action = window.findChild<QAction *>("toolbarExportAction");
+        auto *open = window.findChild<QPushButton *>("openExportFolderButton");
+        QVERIFY(source && target && action && open);
+        QVERIFY(open->isHidden());
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, source->text()));
+        m_openedDirectories.clear();
+        QDesktopServices::setUrlHandler("file", this, "captureDirectory");
+        const auto reset = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
+        const auto destination = target->text();
+        action->trigger();
+        QTRY_VERIFY(open->isVisible());
+        QCOMPARE(open->text(), QStringLiteral("打开导出目录"));
+        QVERIFY(QFileInfo::exists(QDir(destination).filePath("CMakeLists.txt")));
+        QTest::mouseClick(open, Qt::LeftButton);
+        QCOMPARE(m_openedDirectories, QList<QUrl>{QUrl::fromLocalFile(destination)});
+
+        // A replacement directory at the same path is not the completed export.
+        QVERIFY(QDir().rename(destination, destination + "-old"));
+        QVERIFY(QDir().mkdir(destination));
+        open->click();
+        QCOMPARE(m_openedDirectories.size(), 1);
+        QVERIFY(open->isHidden());
+        action->trigger();
+        QTRY_VERIFY(open->isVisible());
+        target->setText(parent.path());
+        QVERIFY(open->isHidden());
+        action->trigger();
+        QVERIFY(open->isHidden());
+        QTRY_VERIFY(target->hasFocus());
+        QCOMPARE(target->selectedText(), target->text());
+        QCOMPARE(m_openedDirectories.size(), 1);
     }
 
     void chineseExportExplainsOccupiedFolderAndRecovers()
@@ -1403,6 +1687,7 @@ private slots:
         QVERIFY(!next.isModified());
     }
 private:
+    QList<QUrl> m_openedDirectories;
     QTemporaryDir m_settings;
 };
 

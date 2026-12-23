@@ -150,6 +150,7 @@ private slots:
     void sourceLinkFailureLeavesTargetAndSiblingDirectoryUntouched();
     void commitFailureRemovesStagingAndLeavesTargetEmpty();
     void failedBackupRestorationRetainsBothRecoveryDirectories();
+    void buildServiceReportsInvalidFieldsAndFailedLaunch();
     void buildServiceStopsAfterFailedConfigure();
     void buildServiceExcludesAiApiKeyFromBothStages();
     void buildServiceConfiguresAndBuildsGeneratedProject();
@@ -171,6 +172,7 @@ private slots:
     void mainWindowExportClickKeepsPathEditBehavior();
     void mainWindowExportPreparesWorkspace_data();
     void mainWindowExportPreparesWorkspace();
+    void mainWindowProtectsTheActiveBuildFolderDuringExport();
     void mainWindowExportBlocksOnSaveFailure_data();
     void mainWindowExportBlocksOnSaveFailure();
     void mainWindowExportFailurePreservesEditorAndAllowsRetry();
@@ -626,6 +628,46 @@ void ProjectExporterTest::mainWindowExportPreparesWorkspace_data()
             }
         }
     }
+}
+
+void ProjectExporterTest::mainWindowProtectsTheActiveBuildFolderDuringExport()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto workspace = root.filePath("workspace");
+    const auto active = root.filePath("build");
+    const auto nested = root.filePath("build/export");
+    const auto separate = root.filePath("separate");
+    QVERIFY(QDir().mkpath(workspace));
+    QVERIFY(QDir().mkpath(nested));
+    QVERIFY(QDir().mkpath(separate));
+    QVERIFY(ProjectScaffolder::create(blueprint(), workspace));
+    MainWindow window;
+    auto *source = window.findChild<QLineEdit *>("workspacePathEdit");
+    auto *build = window.findChild<QLineEdit *>("buildDirectoryEdit");
+    auto *target = window.findChild<QLineEdit *>("exportTargetEdit");
+    auto *action = window.findChild<QAction *>("toolbarExportAction");
+    auto *service = window.findChild<BuildService *>();
+    QVERIFY(source && build && target && action && service);
+    source->setText(workspace);
+    build->setText(active);
+    // Use an empty source to end configure without starting a build. Exercise
+    // both synchronous exports before the event loop delivers completion.
+    BuildRequest request;
+    request.cmakeExecutable = QString::fromUtf8(TASK9_CMAKE_COMMAND);
+    request.sourceDirectory = root.filePath("blank");
+    QVERIFY(QDir().mkdir(request.sourceDirectory));
+    request.buildDirectory = active;
+    QVERIFY(service->start(request));
+    build->setText(root.filePath("future"));
+    target->setText(nested);
+    QVERIFY(action->isEnabled() && service->isRunning());
+    action->trigger();
+    QVERIFY(QDir(nested).isEmpty());
+    target->setText(separate);
+    action->trigger();
+    QVERIFY(QFileInfo::exists(QDir(separate).filePath("CMakeLists.txt")));
+    QTRY_VERIFY_WITH_TIMEOUT(!service->isRunning(), 30000);
 }
 
 void ProjectExporterTest::mainWindowExportPreparesWorkspace()
@@ -1104,6 +1146,37 @@ void ProjectExporterTest::failedBackupRestorationRetainsBothRecoveryDirectories(
     QVERIFY(targetNotMoved.error.contains(target));
 }
 
+void ProjectExporterTest::buildServiceReportsInvalidFieldsAndFailedLaunch()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    BuildService service;
+    QSignalSpy finished(&service, &BuildService::finished);
+    BuildRequest request;
+    request.sourceDirectory = root.filePath("source");
+    request.buildDirectory = request.sourceDirectory;
+    request.cmakeExecutable.clear();
+    using Field = BuildService::InvalidField;
+    Field field = Field::None;
+    QVERIFY(!service.start(request, nullptr, &field));
+    QCOMPARE(field, Field::CMakeExecutable);
+    request.cmakeExecutable = root.filePath("missing-cmake");
+    QVERIFY(!service.start(request, nullptr, &field));
+    QCOMPARE(field, Field::SourceDirectory);
+    QVERIFY(QDir().mkdir(request.sourceDirectory));
+    QVERIFY(!service.start(request, nullptr, &field));
+    QCOMPARE(field, Field::BuildDirectory);
+    QVERIFY(finished.isEmpty());
+
+    request.buildDirectory = root.filePath("build");
+    QString error;
+    QVERIFY2(service.start(request, &error, &field), qPrintable(error));
+    QCOMPARE(field, Field::None);
+    QTRY_COMPARE(finished.size(), 1);
+    const auto result = qvariant_cast<BuildResult>(finished.first().first());
+    QVERIFY(!result.success && result.cmakeFailedToStart);
+}
+
 void ProjectExporterTest::buildServiceStopsAfterFailedConfigure()
 {
     QTemporaryDir root;
@@ -1122,6 +1195,7 @@ void ProjectExporterTest::buildServiceStopsAfterFailedConfigure()
     QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 30000);
     const BuildResult result = qvariant_cast<BuildResult>(finished.first().first());
     QVERIFY(!result.success);
+    QVERIFY(!result.cmakeFailedToStart);
     QVERIFY(result.configureStarted);
     QVERIFY(!result.buildStarted);
     QVERIFY(result.configureExitCode != 0);
@@ -1209,7 +1283,9 @@ void ProjectExporterTest::buildServiceConfiguresAndBuildsGeneratedProject()
     request.buildArguments = {QStringLiteral("--config"), QStringLiteral("Debug"),
                               QStringLiteral("--parallel"), QStringLiteral("2")};
     QVERIFY2(service.start(request, &error), qPrintable(error));
-    QVERIFY(!service.start(request, &error));
+    auto field = BuildService::InvalidField::BuildDirectory;
+    QVERIFY(!service.start(request, &error, &field));
+    QCOMPARE(field, BuildService::InvalidField::None);
     QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 120000);
     const BuildResult result = qvariant_cast<BuildResult>(finished.first().first());
     QVERIFY2(result.success, qPrintable(result.error + result.standardError + result.standardOutput));
@@ -1256,7 +1332,9 @@ void ProjectExporterTest::buildServiceRejectsOwnedCmakeArguments()
     request.configureArguments = arguments;
     QString error;
 
-    QVERIFY(service.start(request, &error) == false);
+    auto field = BuildService::InvalidField::None;
+    QVERIFY(!service.start(request, &error, &field));
+    QCOMPARE(field, BuildService::InvalidField::ConfigureArguments);
     QVERIFY2(error.contains(QStringLiteral("reserved"), Qt::CaseInsensitive), qPrintable(error));
     QVERIFY(!service.isRunning());
     QVERIFY(finished.isEmpty());
