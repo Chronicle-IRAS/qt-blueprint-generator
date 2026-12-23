@@ -24,6 +24,7 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStandardItemModel>
+#include <QStyle>
 #include <QTabWidget>
 #include <QTextBlock>
 #include <QTextDocument>
@@ -130,6 +131,7 @@ struct CandidateReviewDialog::Impl {
     QPushButton *refresh = nullptr;
     QPushButton *nextPending = nullptr;
     QPushButton *finishReview = nullptr;
+    QPushButton *highlighted = nullptr;
 
     // Only edits that have not been applied or explicitly abandoned. Versions
     // can share paths, and an intentionally empty draft is still an edit.
@@ -873,8 +875,35 @@ struct CandidateReviewDialog::Impl {
             if (file.draft == original) codeDrafts.remove(key);
             else codeDrafts.insert(key, file.draft);
             updateFileLabel(row);
+            highlightNextStep();
         }
         diff();
+    }
+
+    // The step that moves this review forward. Outdated, historical and
+    // regenerating reviews can only be read, so they suggest nothing.
+    QPushButton *nextStep() const
+    {
+        if (!valid || regenerating || !isLatestVersion() || row < 0 || row >= files.size()) return nullptr;
+        const auto &file = files[row];
+        auto *button = file.finished ? (pending() ? nextPending : finishReview)
+            : (codeDrafts.contains({generation, file.path}) ? editAccept : accept);
+        return button && button->isEnabled() ? button : nullptr;
+    }
+
+    // Guidance only. The highlight never moves focus, becomes the default
+    // button or triggers the action it points at.
+    void highlightNextStep()
+    {
+        auto *previous = std::exchange(highlighted, nextStep());
+        if (highlighted == previous) return;
+        for (auto *button : {previous, highlighted}) {
+            if (!button) continue;
+            button->setProperty("role", button == highlighted ? QVariant("primary") : QVariant());
+            // The stylesheet reads the property only while polishing.
+            button->style()->unpolish(button);
+            button->style()->polish(button);
+        }
     }
 
     void updateNavigation()
@@ -925,6 +954,7 @@ struct CandidateReviewDialog::Impl {
 
         renderStatus();
         for (int i = 0; i < files.size(); ++i) updateFileLabel(i);
+        highlightNextStep();
     }
 
     void diff()
@@ -1526,10 +1556,20 @@ struct CandidateReviewDialog::Impl {
             setStatus(Status::RefreshError, error);
             return;
         }
-        files[row].preview = preview;
+        auto &file = files[row];
+        const bool firstLoad = !file.preview;
+        file.preview = preview;
+        if (firstLoad) {
+            // The editor stayed empty while the candidate was unreadable.
+            // Accepting that as an edited draft would write an empty file.
+            file.originalCandidateText = QString::fromUtf8(preview->candidateContent);
+            file.draft = codeDrafts.value({generation, file.path}, file.originalCandidateText);
+            const QSignalBlocker blocker(candidate);
+            candidate->setPlainText(file.draft);
+        }
         if (reviewEnabled) {
-            files[row].originalCandidateText = QString::fromUtf8(preview->candidateContent);
-            files[row].candidateLoaded = true;
+            file.originalCandidateText = QString::fromUtf8(preview->candidateContent);
+            file.candidateLoaded = true;
             refreshCanApply();
             applyReviewDiffForSelectedFile(true);
         } else {
@@ -1684,6 +1724,10 @@ struct CandidateReviewDialog::Impl {
             diff();
         }
         setStatus(accepted ? Status::Accepted : Status::Rejected);
+        // Disabling the button just used would hand keyboard focus to Cancel
+        // remaining or Stop following generation. Neither asks before acting.
+        const auto *focused = q->focusWidget();
+        if (focused == accept || focused == editAccept || focused == reject) list->setFocus();
         update();
     }
 
@@ -1882,7 +1926,6 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     d->reject = addButton("rejectCandidateButton");
     d->refresh = addButton("refreshPreviewButton");
     d->cancel = addButton("cancelRemainingButton");
-    d->accept->setProperty("role", "primary");
 
     for (const auto &file : result.files) {
         Impl::File entry;
@@ -2160,7 +2203,6 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     d->stopFollowing->hide();
     connect(d->stopFollowing, &QPushButton::clicked, this,
             &CandidateReviewDialog::stopFollowingGenerationRequested);
-    d->accept->setProperty("role", "primary");
 
     // Signal connections
     connect(d->versionCombo, &QComboBox::currentIndexChanged, this, [this](int index) {

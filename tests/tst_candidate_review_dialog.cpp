@@ -1,6 +1,8 @@
 #include "app/candidate_review_dialog.h"
+#include "app/generation_controller.h"
 #include "app/review_diff_widget.h"
 #include "generation/project_scaffolder.h"
+#include "ui/theme.h"
 
 #include <QFile>
 #include <QAbstractButton>
@@ -12,6 +14,7 @@
 #include <QTranslator>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProxyStyle>
 #include <QPushButton>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -76,6 +79,41 @@ void answerNextQuestion(QMessageBox::StandardButton answer)
         if (box && box->button(answer)) box->button(answer)->click();
     });
 }
+std::unique_ptr<CandidateReviewDialog> openDialog(const QString &workspace, bool withSession,
+                                                  CandidateReviewDialog::ContextGuard guard = {})
+{
+    if (!withSession)
+        return std::make_unique<CandidateReviewDialog>(blueprint(), workspace, "review", candidate(), nullptr,
+            ProjectScaffolder::Mode::ModulesOnly, std::move(guard));
+    auto session = ReviewStore::loadLatest(workspace, "logic"); // Resume when files were already decided.
+    if (!session) session = ReviewStore::openInitial(workspace, "review", candidate(), "identity");
+    if (!session) return nullptr;
+    CandidateReviewDialog::ReviewIntegration review;
+    review.session = *session;
+    return std::make_unique<CandidateReviewDialog>(blueprint(), workspace, review, nullptr,
+        ProjectScaffolder::Mode::ModulesOnly, std::move(guard));
+}
+// Object names of the buttons a user sees highlighted. Comparing the whole list
+// with one name also proves that no second button competes for attention.
+QString highlighted(const QWidget &dialog)
+{
+    QStringList names;
+    const auto buttons = dialog.findChildren<QPushButton *>();
+    for (const auto *button : buttons)
+        if (button->isEnabled() && button->property("role").toString() == "primary") names << button->objectName();
+    return names.join(' ');
+}
+class PolishCounter final : public QProxyStyle {
+public:
+    using QProxyStyle::QProxyStyle;
+    using QProxyStyle::polish;
+    void polish(QWidget *widget) override
+    {
+        if (qobject_cast<QPushButton *>(widget)) ++buttons;
+        QProxyStyle::polish(widget);
+    }
+    int buttons = 0;
+};
 }
 
 class CandidateReviewDialogTest final : public QObject
@@ -432,6 +470,346 @@ private slots:
         finish->click();
         QVERIFY(!dialog.isVisible());
         QCOMPARE(read(dir.filePath("generation-manifest.json")), before);
+    }
+
+    void highlightFollowsDraftAndFile_data()
+    {
+        QTest::addColumn<bool>("withSession");
+        QTest::newRow("review session") << true;
+        QTest::newRow("single batch") << false;
+    }
+
+    void highlightFollowsDraftAndFile()
+    {
+        QFETCH(bool, withSession);
+        QTemporaryDir dir; QVERIFY(prepare(dir.path()));
+        const auto dialog = openDialog(dir.path(), withSession);
+        QVERIFY(dialog);
+        dialog->show();
+        if (auto *tabs = dialog->findChild<QTabWidget *>("reviewViewTabs")) tabs->setCurrentIndex(1);
+        auto *files = dialog->findChild<QListWidget *>("candidateFiles");
+        auto *editor = dialog->findChild<QPlainTextEdit *>("candidateEditor");
+        QVERIFY(files && editor);
+        const QString original = "acceptCandidateButton", edited = "editAcceptCandidateButton";
+        const auto before = read(dir.filePath("generation-manifest.json"));
+        QCOMPARE(highlighted(*dialog), original);
+
+        editor->setFocus();
+        QTest::keyClicks(editor, "//");
+        QCOMPARE(highlighted(*dialog), edited);
+        QVERIFY(dialog->focusWidget() == editor);
+        while (editor->document()->isUndoAvailable()) editor->undo();
+        QCOMPARE(highlighted(*dialog), original);
+        editor->clear(); // An intentionally empty file is still an edit.
+        QCOMPARE(highlighted(*dialog), edited);
+
+        files->setCurrentRow(1);
+        QCOMPARE(highlighted(*dialog), original);
+        files->setCurrentRow(0);
+        QCOMPARE(highlighted(*dialog), edited);
+
+        // The highlight is guidance. Return must not press it, and nothing may
+        // be written until the user clicks.
+        QTest::keyClick(dialog.get(), Qt::Key_Return);
+        QVERIFY(dialog->isVisible());
+        QCOMPARE(read(dir.filePath("generation-manifest.json")), before);
+        QVERIFY(!QFile::exists(currentPath(dir.path())));
+
+        editor->setPlainText("// candidate\n");
+        QCOMPARE(highlighted(*dialog), original);
+        dialog->findChild<QPushButton *>("acceptCandidateButton")->click();
+        QCOMPARE(state(dir.path()), QString("accepted"));
+        // Without a review session there is no button that opens the next file.
+        QCOMPARE(highlighted(*dialog), withSession ? QString("nextPendingCandidateButton") : QString());
+        files->setCurrentRow(1);
+        QCOMPARE(highlighted(*dialog), original);
+    }
+
+    void highlightAdvancesWithDecisions_data()
+    {
+        QTest::addColumn<QByteArray>("decision");
+        QTest::addColumn<bool>("queued");
+        QTest::addColumn<bool>("continues");
+        QTest::newRow("accept original") << QByteArray("acceptCandidateButton") << false << false;
+        QTest::newRow("accept edit in queue") << QByteArray("editAcceptCandidateButton") << true << true;
+        QTest::newRow("reject in queue") << QByteArray("rejectCandidateButton") << true << false;
+    }
+
+    void highlightAdvancesWithDecisions()
+    {
+        QFETCH(QByteArray, decision);
+        QFETCH(bool, queued);
+        QFETCH(bool, continues);
+        QTemporaryDir dir; QVERIFY(prepare(dir.path()));
+        const auto dialog = openDialog(dir.path(), true);
+        QVERIFY(dialog);
+        dialog->setFollowingGenerationPending(queued);
+        dialog->show();
+        auto *files = dialog->findChild<QListWidget *>("candidateFiles");
+        auto *next = dialog->findChild<QPushButton *>("nextPendingCandidateButton");
+        auto *finish = dialog->findChild<QPushButton *>("finishReviewButton");
+        QVERIFY(files && next && finish);
+        if (decision == "editAcceptCandidateButton")
+            dialog->findChild<QPlainTextEdit *>("candidateEditor")->setPlainText("// edited\n");
+        dialog->findChild<QPushButton *>(decision.constData())->click();
+        QCOMPARE(highlighted(*dialog), next->objectName());
+        QCOMPARE(files->currentRow(), 0); // Opening the next file stays a separate click.
+        next->click();
+        QCOMPARE(files->currentRow(), 1);
+        QCOMPARE(highlighted(*dialog), QString("acceptCandidateButton"));
+        files->setCurrentRow(0);
+        QCOMPARE(highlighted(*dialog), next->objectName());
+        files->setCurrentRow(1);
+        dialog->findChild<QPushButton *>("acceptCandidateButton")->click();
+
+        for (int row = 0; row < files->count(); ++row) {
+            files->setCurrentRow(row);
+            QCOMPARE(highlighted(*dialog), finish->objectName());
+        }
+        QCOMPARE(finish->text().contains("continue", Qt::CaseInsensitive), continues);
+        QTest::keyClick(dialog.get(), Qt::Key_Return);
+        QVERIFY(dialog->isVisible());
+        dialog->setFollowingGenerationPending(false);
+        QCOMPARE(highlighted(*dialog), finish->objectName());
+        QVERIFY(!finish->text().contains("continue", Qt::CaseInsensitive));
+    }
+
+    void highlightOnResumedReview()
+    {
+        QTemporaryDir dir; QVERIFY(prepare(dir.path()));
+        for (const auto *expected : {"nextPendingCandidateButton", "finishReviewButton"}) {
+            const auto dialog = openDialog(dir.path(), true);
+            QVERIFY(dialog);
+            dialog->show();
+            QCOMPARE(highlighted(*dialog), QString("acceptCandidateButton"));
+            dialog->findChild<QPushButton *>("acceptCandidateButton")->click();
+            QCOMPARE(highlighted(*dialog), QString(expected));
+            QVERIFY(dialog->close());
+        }
+        const auto resolved = openDialog(dir.path(), true);
+        QVERIFY(resolved);
+        resolved->show();
+        QCOMPARE(highlighted(*resolved), QString("finishReviewButton"));
+    }
+
+    void highlightPausesForHistoryAndFeedback()
+    {
+        QTemporaryDir dir; QVERIFY(prepare(dir.path()));
+        auto session = ReviewStore::openInitial(dir.path(), "review", candidate(), "identity");
+        QVERIFY(session);
+        QVERIFY(ReviewStore::submit(dir.path(), *session));
+        QVERIFY(GenerationService::persistCandidate(dir.path(), "newer", candidate(), "fake", "prompt"));
+        QVERIFY(ReviewStore::appendVersion(dir.path(), *session, "newer", candidate()));
+        int requests = 0;
+        CandidateReviewDialog::ReviewIntegration review;
+        review.session = *session;
+        review.regenerate = [&](const ReviewSession &, QString *) { ++requests; return true; };
+        CandidateReviewDialog dialog(blueprint(), dir.path(), review);
+        dialog.show();
+        auto *versions = dialog.findChild<QComboBox *>("reviewVersionCombo");
+        auto *editor = dialog.findChild<QPlainTextEdit *>("candidateEditor");
+        auto *comment = dialog.findChild<QPlainTextEdit *>("commentTextEdit");
+        QVERIFY(versions && editor && comment);
+        const QString edited = "editAcceptCandidateButton";
+        editor->setPlainText("// draft in the latest version");
+        QCOMPARE(highlighted(dialog), edited);
+        versions->setCurrentIndex(0);
+        QCOMPARE(highlighted(dialog), QString());
+        versions->setCurrentIndex(1);
+        QCOMPARE(highlighted(dialog), edited);
+
+        // Applying is locked while feedback is open, so nothing replaces it.
+        comment->setPlainText("Please revise");
+        QCOMPARE(highlighted(dialog), QString());
+        dialog.findChild<QPushButton *>("cancelCommentEditButton")->click();
+        QCOMPARE(highlighted(dialog), edited);
+        comment->setPlainText("Please revise");
+        dialog.findChild<QPushButton *>("addCommentButton")->click();
+        QCOMPARE(highlighted(dialog), QString());
+        QCOMPARE(requests, 0);
+
+        dialog.findChild<QPushButton *>("submitReviewButton")->click();
+        QVERIFY(dialog.isRegenerating());
+        QCOMPARE(highlighted(dialog), QString());
+        dialog.handleRegenerationFailed("provider timeout");
+        QCOMPARE(highlighted(dialog), QString());
+        dialog.findChild<QPushButton *>("retryRegenerationButton")->click();
+        QVERIFY(dialog.isRegenerating());
+        dialog.handleRegenerationCancelled();
+        QCOMPARE(highlighted(dialog), QString());
+        QCOMPARE(requests, 2);
+
+        session = ReviewStore::loadLatest(dir.path(), "logic");
+        QVERIFY(session);
+        QVERIFY(GenerationService::persistCandidate(dir.path(), "third", candidate(), "fake", "prompt"));
+        QVERIFY(ReviewStore::appendVersion(dir.path(), *session, "third", candidate()));
+        dialog.handleRegenerationSucceeded(CandidateBatch{"third", dir.path(), candidate(),
+                                                          ProjectScaffolder::Mode::ModulesOnly});
+        QCOMPARE(versions->currentIndex(), 2);
+        QCOMPARE(highlighted(dialog), QString("acceptCandidateButton"));
+        versions->setCurrentIndex(1); // The older draft is only kept for copying.
+        QCOMPARE(editor->toPlainText(), QString("// draft in the latest version"));
+        QCOMPARE(highlighted(dialog), QString());
+    }
+
+    void highlightClearsWhenReviewExpires_data() { highlightFollowsDraftAndFile_data(); }
+    void highlightClearsWhenReviewExpires()
+    {
+        QFETCH(bool, withSession);
+        QTemporaryDir dir; QVERIFY(prepare(dir.path()));
+        bool current = true;
+        const auto guard = [&current](QString *) { return current; };
+        for (const bool resolved : {false, true}) {
+            const auto dialog = openDialog(dir.path(), withSession, guard);
+            QVERIFY(dialog);
+            dialog->show();
+            auto *files = dialog->findChild<QListWidget *>("candidateFiles");
+            auto *accept = dialog->findChild<QPushButton *>("acceptCandidateButton");
+            QVERIFY(files && accept);
+            current = true;
+            if (resolved) {
+                for (int row = 0; row < files->count(); ++row) {
+                    files->setCurrentRow(row);
+                    accept->click();
+                }
+                QCOMPARE(state(dir.path(), secondPath), QString("accepted"));
+                QCOMPARE(highlighted(*dialog), withSession ? QString("finishReviewButton") : QString());
+                dialog->invalidateContext();
+            } else {
+                dialog->findChild<QPlainTextEdit *>("candidateEditor")->setPlainText("// draft");
+                QCOMPARE(highlighted(*dialog), QString("editAcceptCandidateButton"));
+                current = false; // The click itself discovers that the window is outdated.
+                dialog->findChild<QPushButton *>("editAcceptCandidateButton")->click();
+                QCOMPARE(state(dir.path()), QString("pending"));
+            }
+            for (int row = files->count() - 1; row >= 0; --row) {
+                files->setCurrentRow(row);
+                QCOMPARE(highlighted(*dialog), QString());
+            }
+        }
+    }
+
+    void highlightIsPaintedAndRefreshedOnlyOnChange()
+    {
+        const auto palette = qApp->palette();
+        const auto font = qApp->font();
+        const auto styleName = qApp->style()->name();
+        const auto restore = qScopeGuard([&] {
+            qApp->setStyleSheet({});
+            qApp->setStyle(styleName);
+            qApp->setPalette(palette);
+            qApp->setFont(font);
+        });
+        EditorTheme::apply(*qApp);
+        auto *style = new PolishCounter(QStringLiteral("Fusion"));
+        qApp->setStyle(style); // The application owns it and keeps its stylesheet on top.
+        QTemporaryDir dir; QVERIFY(prepare(dir.path()));
+        const auto dialog = openDialog(dir.path(), true);
+        QVERIFY(dialog);
+        dialog->findChild<QTabWidget *>("reviewViewTabs")->setCurrentIndex(1);
+        dialog->show();
+        auto *files = dialog->findChild<QListWidget *>("candidateFiles");
+        auto *editor = dialog->findChild<QPlainTextEdit *>("candidateEditor");
+        const auto fill = [&dialog](const char *name) {
+            const auto image = dialog->findChild<QPushButton *>(name)->grab().toImage();
+            return image.pixelColor(image.width() / 12, image.height() / 2); // Left of the centered label.
+        };
+        const auto &colors = EditorTheme::colors();
+        QCOMPARE(fill("acceptCandidateButton"), colors.accent);
+        QCOMPARE(fill("editAcceptCandidateButton"), colors.surface);
+
+        style->buttons = 0;
+        QTest::keyClicks(editor, "/");
+        QCOMPARE(fill("acceptCandidateButton"), colors.surface);
+        QCOMPARE(fill("editAcceptCandidateButton"), colors.accent);
+        const int refreshed = style->buttons;
+        QVERIFY(refreshed > 0);
+        QTest::keyClicks(editor, "/ more typing");
+        QCOMPARE(style->buttons, refreshed);
+
+        while (editor->document()->isUndoAvailable()) editor->undo();
+        QCOMPARE(fill("acceptCandidateButton"), colors.accent);
+        QCOMPARE(fill("editAcceptCandidateButton"), colors.surface);
+        style->buttons = 0;
+        files->setCurrentRow(1); // The next file starts at the same step.
+        QCOMPARE(style->buttons, 0);
+        dialog->findChild<QPushButton *>("acceptCandidateButton")->click();
+        QCOMPARE(fill("nextPendingCandidateButton"), colors.accent);
+        QCOMPARE(fill("acceptCandidateButton"), colors.disabledSurface);
+    }
+
+    void decisionsKeepFocusAwayFromUnconfirmedActions_data()
+    {
+        QTest::addColumn<bool>("withSession");
+        QTest::addColumn<QByteArray>("decision");
+        for (const bool withSession : {true, false}) {
+            for (const auto *name : {"acceptCandidateButton", "editAcceptCandidateButton", "rejectCandidateButton"}) {
+                const QByteArray label = QByteArray(name) + (withSession ? ", review session" : ", single batch");
+                QTest::newRow(label.constData()) << withSession << QByteArray(name);
+            }
+        }
+    }
+
+    void decisionsKeepFocusAwayFromUnconfirmedActions()
+    {
+        QFETCH(bool, withSession);
+        QFETCH(QByteArray, decision);
+        QTemporaryDir dir;
+        QVERIFY(prepare(dir.path()));
+        const auto dialog = openDialog(dir.path(), withSession);
+        QVERIFY(dialog);
+        dialog->show();
+        dialog->setFollowingGenerationPending(true);
+        QSignalSpy stopped(dialog.get(), &CandidateReviewDialog::stopFollowingGenerationRequested);
+        auto *files = dialog->findChild<QListWidget *>("candidateFiles");
+        auto *button = dialog->findChild<QPushButton *>(decision.constData());
+
+        // A repeated Space must not reject the next file, close the review or stop the queue.
+        button->setFocus();
+        QTest::keyClick(button, Qt::Key_Space);
+        QVERIFY(dialog->focusWidget() == files);
+        QTest::keyClick(dialog->focusWidget(), Qt::Key_Space);
+        QVERIFY(dialog->isVisible());
+        QCOMPARE(state(dir.path(), secondPath), QString("pending"));
+
+        files->setCurrentRow(1);
+        button->setFocus();
+        QTest::keyClick(button, Qt::Key_Space);
+        QVERIFY(dialog->focusWidget() == files);
+        QTest::keyClick(dialog->focusWidget(), Qt::Key_Space);
+        QVERIFY(dialog->isVisible());
+        QCOMPARE(stopped.count(), 0);
+    }
+
+    void refreshLoadsCandidateThatWasUnreadable_data()
+    {
+        QTest::addColumn<bool>("withSession");
+        QTest::newRow("review session") << true;
+        QTest::newRow("single batch") << false;
+    }
+
+    void refreshLoadsCandidateThatWasUnreadable()
+    {
+        QFETCH(bool, withSession);
+        QTemporaryDir dir;
+        QVERIFY(prepare(dir.path()));
+        if (withSession) QVERIFY(ReviewStore::openInitial(dir.path(), "review", candidate(), "identity"));
+        const QString stored = dir.filePath("candidates/review/logic/" + path);
+        QVERIFY(QFile::rename(stored, stored + ".away"));
+        const auto dialog = openDialog(dir.path(), withSession);
+        QVERIFY(dialog);
+        auto *editor = dialog->findChild<QPlainTextEdit *>("candidateEditor");
+        QVERIFY(editor->isReadOnly());
+
+        QVERIFY(QFile::rename(stored + ".away", stored));
+        answerNextQuestion(QMessageBox::Yes);
+        dialog->findChild<QPushButton *>("refreshPreviewButton")->click();
+        QCOMPARE(editor->toPlainText(), QString("// candidate\n"));
+        QVERIFY(!editor->isReadOnly());
+
+        dialog->findChild<QPushButton *>("editAcceptCandidateButton")->click();
+        QCOMPARE(read(dir.filePath("generated-project/" + path)), QByteArray("// candidate\n"));
+        QCOMPARE(state(dir.path(), path), QString("accepted"));
     }
 
     void conflictIndicatorPersistsAndTranslates()
