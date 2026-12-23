@@ -32,6 +32,7 @@ class RuntimeLauncher;
 class WorkspaceBrowserWidget;
 class CandidateReviewDialog;
 class QLabel;
+class ProjectPaths;
 class QAction;
 class QDockWidget;
 class QEvent;
@@ -110,13 +111,14 @@ private:
     void cancelV2Load();
     void cancelV2Compile();
     void cancelV2Catalog();
-    void startV2Compile(bool reportSuccess = false);
+    void startV2Compile(bool reportSuccess = false, std::function<void()> prepareExample = {});
     void showCheckStatus(const QString &message);
     void startV2Catalog();
     void finishV2Compile(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
     void finishV2Catalog(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
     void finishV2Operation(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
-    void acceptV2Load(const QJsonObject &reply, const QString &directory, const QJsonObject &registry, bool alreadyConfirmed = false);
+    void acceptV2Load(const QJsonObject &reply, const QString &directory, const QJsonObject &registry,
+                      bool alreadyConfirmed = false, std::function<void()> prepareExample = {});
     void editV2Values();
     void requestV2TopologyEdits(const QJsonArray &edits);
     void applyV2HistoryState(const QJsonObject &reply, const QJsonArray &edits);
@@ -148,6 +150,7 @@ private:
         QJsonObject registry;
     };
     struct PendingV2Compile {
+        std::function<void()> prepareExample;
         bool reportSuccess = false;
         quint64 compileSerial = 0;
         quint64 projectEpoch = 0;
@@ -234,7 +237,9 @@ private:
     std::function<bool()> m_createOriginUnchanged;
     QString m_v2BaselineSourceText, m_v2BaselineSha256;
     quint64 m_v2LoadSerial = 0;
-    bool m_creatingExample = false;
+    QAction *m_offlineExampleAction = nullptr;
+    quint64 m_exampleConfirmedInteraction = 0;
+    std::function<void()> m_pendingExample;
     V2CompileState m_v2CompileState = V2CompileState::None;
     QString m_v2CompileError;
     QString m_v2CompileErrorCode;
@@ -291,7 +296,14 @@ private:
     void updateProjectTitle();
     bool chooseSaveProjectDirectory();
     void resetProjectGenerationContext();
-    QString restoreExampleWorkspace(bool leavingExample);
+    QString restoreProjectWorkspace(bool creatingExample = false);
+    std::unique_ptr<ProjectPaths> m_newPaths;
+    QString m_lastCheckStatus;
+    QLabel *m_buildSummary = nullptr;
+    QLineEdit *m_generatorEdit = nullptr;
+    QLineEdit *m_qtPrefixEdit = nullptr;
+    QPushButton *m_openProjectFolder = nullptr;
+    QPushButton *m_copyProjectPath = nullptr;
     void clearExampleReviewProgress();
     void showExampleReviewProgress();
     QMenu *m_fileMenu = nullptr;

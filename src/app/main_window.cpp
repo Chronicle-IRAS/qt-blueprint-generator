@@ -1,3 +1,6 @@
+#include "app/project_paths.h"
+#include <QClipboard>
+#include <QUuid>
 #include "app/main_window.h"
 #include "app/workspace_browser_widget.h"
 #include "app/blueprint_v2_layout.h"
@@ -27,7 +30,6 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCheckBox>
-#include <QTemporaryDir>
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDialog>
@@ -512,7 +514,10 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
         if (isVisible() && !m_v2Mode && m_openV2Action->isEnabled() && !QApplication::activeModalWidget())
             chooseOpenV2Project(directory);
     }, Qt::QueuedConnection);
-    connect(m_welcome, &BlueprintWelcomePanel::exampleRequested, this, [this] {
+    m_offlineExampleAction = m_fileMenu->addAction(BlueprintWelcomePanel::tr("Try the offline example..."));
+    m_offlineExampleAction->setObjectName("openOfflineExampleAction");
+    connect(m_welcome, &BlueprintWelcomePanel::exampleRequested, m_offlineExampleAction, &QAction::trigger);
+    connect(m_offlineExampleAction, &QAction::triggered, this, [this] {
         const auto parentDir = QFileDialog::getExistingDirectory(
             this, tr("Choose where to create a new example folder"));
         if (!parentDir.isEmpty()) openOfflineExample(parentDir);
@@ -637,7 +642,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     auto *buildWidget = new QWidget(m_buildDock);
     auto *buildLayout = new QVBoxLayout(buildWidget);
     m_buildForm = new QFormLayout;
-    m_workspacePathEdit = new QLineEdit(QDir::currentPath(), buildWidget);
+    m_workspacePathEdit = new QLineEdit(buildWidget);
     m_workspacePathEdit->setObjectName(QStringLiteral("workspacePathEdit"));
     m_workspacePathEdit->setToolTip(tr("Workspace root containing generated-project"));
     m_workspacePathRow = new QWidget(buildWidget);
@@ -653,7 +658,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     prepare->setToolButtonStyle(Qt::ToolButtonTextOnly);
     workspacePathLayout->addWidget(prepare);
     connect(m_browseWorkspaceButton, &QPushButton::clicked, this, &MainWindow::browseWorkspace);
-    m_buildDirectoryEdit = new QLineEdit(QDir(QDir::currentPath()).filePath(QStringLiteral("build/generated-project")), buildWidget);
+    m_buildDirectoryEdit = new QLineEdit(buildWidget);
     m_buildDirectoryEdit->setObjectName(QStringLiteral("buildDirectoryEdit"));
     m_exportTargetEdit = new QLineEdit(buildWidget);
     m_exportTargetEdit->setObjectName(QStringLiteral("exportTargetEdit"));
@@ -682,6 +687,14 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_buildForm->addRow(tr("Workspace root"), m_workspacePathRow);
     m_buildForm->addRow(tr("Build directory"), directoryRow(m_buildDirectoryEdit, m_browseBuild));
     m_buildForm->addRow(tr("Empty export directory"), directoryRow(m_exportTargetEdit, m_browseExport));
+    m_generatorEdit = new QLineEdit(buildWidget);
+    m_generatorEdit->setObjectName("buildGeneratorEdit");
+    m_generatorEdit->setPlaceholderText("Ninja");
+    m_qtPrefixEdit = new QLineEdit(buildWidget);
+    m_qtPrefixEdit->setObjectName("qtPrefixEdit");
+    m_qtPrefixEdit->setPlaceholderText("C:/Qt/6.x/mingw_64");
+    m_buildForm->addRow(tr("Generator"), m_generatorEdit);
+    m_buildForm->addRow(tr("Qt installation"), m_qtPrefixEdit);
     m_buildForm->addRow(tr("CMake executable"), m_cmakeExecutableEdit);
     m_buildForm->addRow(tr("Configure arguments"), m_configureArgumentsEdit);
     auto *buildFormContents = new QWidget(buildWidget);
@@ -697,6 +710,32 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     buildFormScroll->setMaximumHeight(112);
     buildFormScroll->setWidget(buildFormContents);
     buildLayout->setSpacing(EditorTheme::SpaceMedium);
+    auto *summaryRow = new QHBoxLayout;
+    m_buildSummary = new QLabel(buildWidget);
+    m_buildSummary->setObjectName("buildProjectSummary");
+    m_buildSummary->setTextFormat(Qt::PlainText);
+    m_buildSummary->setWordWrap(true);
+    m_buildSummary->setMinimumWidth(90);
+    m_buildSummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_openProjectFolder = new QPushButton(buildWidget);
+    m_openProjectFolder->setObjectName("openProjectFolderButton");
+    m_copyProjectPath = new QPushButton(buildWidget);
+    m_copyProjectPath->setObjectName("copyProjectPathButton");
+    const auto projectPath = [this] {
+        const auto root = ProjectPaths::managedRoot(m_v2Directory);
+        return root.isEmpty() ? m_v2Directory : root;
+    };
+    connect(m_openProjectFolder, &QPushButton::clicked, this, [projectPath] {
+        const auto path = projectPath();
+        if (QFileInfo(path).isDir()) QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    });
+    connect(m_copyProjectPath, &QPushButton::clicked, this, [projectPath] {
+        QApplication::clipboard()->setText(QDir::toNativeSeparators(projectPath()));
+    });
+    summaryRow->addWidget(m_buildSummary, 1);
+    summaryRow->addWidget(m_openProjectFolder);
+    summaryRow->addWidget(m_copyProjectPath);
+    buildLayout->addLayout(summaryRow);
     buildLayout->addWidget(buildFormScroll);
     auto *buttons = new QHBoxLayout;
     m_buildProjectButton = new QPushButton(tr("Build"), buildWidget);
@@ -705,6 +744,11 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_exportProjectButton = new QPushButton(tr("Export"), buildWidget);
     m_exportProjectButton->setObjectName(QStringLiteral("exportProjectButton"));
     buttons->addWidget(m_buildProjectButton);
+    auto *run = new QToolButton(buildWidget);
+    run->setObjectName("runProjectButton");
+    run->setDefaultAction(m_runAction);
+    run->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    buttons->addWidget(run);
     buttons->addWidget(m_exportProjectButton);
     m_openBuildFolder = new QPushButton(buildWidget);
     m_openBuildFolder->setObjectName(QStringLiteral("openBuildFolderButton"));
@@ -720,14 +764,9 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_advancedBuild->setCheckable(true);
     buttons->addWidget(m_advancedBuild);
     const auto showOptions = [this, buildFormScroll](bool expanded) {
-        for (auto *field : {m_cmakeExecutableEdit, m_configureArgumentsEdit}) {
+        buildFormScroll->setVisible(expanded);
+        for (auto *field : {m_cmakeExecutableEdit, m_configureArgumentsEdit})
             field->setVisible(expanded);
-            m_buildForm->labelForField(field)->setVisible(expanded);
-        }
-        if (expanded)
-            QTimer::singleShot(0, buildFormScroll, [this, buildFormScroll] {
-                buildFormScroll->ensureWidgetVisible(m_configureArgumentsEdit, 0, 4);
-            });
     };
     connect(m_advancedBuild, &QPushButton::toggled, this, showOptions);
     showOptions(false);
@@ -812,7 +851,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
 
     m_buildService = new BuildService(this);
     m_runtime = new RuntimeLauncher(this);
-    for (auto *field : {m_workspacePathEdit, m_buildDirectoryEdit, m_cmakeExecutableEdit, m_configureArgumentsEdit})
+    for (auto *field : {m_workspacePathEdit, m_buildDirectoryEdit, m_generatorEdit, m_qtPrefixEdit, m_cmakeExecutableEdit, m_configureArgumentsEdit})
         connect(field, &QLineEdit::textChanged, this, &MainWindow::invalidateBuild);
     connect(m_runAction, &QAction::triggered, this, &MainWindow::runApplication);
     connect(m_stopAction, &QAction::triggered, m_runtime, &RuntimeLauncher::stop);
@@ -931,6 +970,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     connect(m_chineseLanguageAction, &QAction::triggered, this,
             [this] { setLanguage(QStringLiteral("zh_CN")); });
     connect(m_aiSettingsAction, &QAction::triggered, this, [this] {
+        if (!m_v2Operation.isEmpty() || isOfflineContext(m_workspacePathEdit->text())) return;
         AiSettingsDialog dialog(this);
         dialog.exec();
     });
@@ -958,6 +998,16 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
         m_pendingBuild.reset();
         updateModePermissions();
         m_openBuildFolder->setVisible(result.success && !m_lastBuildDirectory.isEmpty());
+        if (!result.success) {
+            m_advancedBuild->setChecked(true);
+            const auto log = m_buildLog->toPlainText();
+            if (log.contains("Qt6Config.cmake") || log.contains("Qt6_FOUND"))
+                appendBuildLog(tr("Qt 6 was not found. Set Qt installation in Advanced settings.\n"));
+            else if (log.contains("CMAKE_MAKE_PROGRAM") || log.contains("CMAKE_CXX_COMPILER"))
+                appendBuildLog(tr("Install a C++ compiler and build tool, add them to PATH and select a matching generator.\n"));
+            else if (result.error.contains("start", Qt::CaseInsensitive))
+                appendBuildLog(tr("Check the CMake executable in Advanced settings.\n"));
+        }
         appendBuildLog(result.success ? tr("Build finished successfully.\n")
                                       : tr("Build failed: %1\n").arg(result.error));
     });
@@ -1040,7 +1090,7 @@ bool MainWindow::isV2WriteInFlight() const {
 void MainWindow::cancelV2Load() {
     if (isV2WriteInFlight()) return;
     ++m_v2LoadSerial;
-    m_creatingExample = false;
+    m_pendingExample = {};
     m_pendingV2Directory.clear();
     m_pendingV2SaveSourceText.clear();
     m_pendingV2SaveExpectedSha256.clear();
@@ -1222,11 +1272,12 @@ void MainWindow::recompileV2Project() {
 }
 void MainWindow::showCheckStatus(const QString &message)
 {
+    m_lastCheckStatus = message;
     statusBar()->showMessage(message);
     m_v2View->setOperationStatus(message);
 }
 
-void MainWindow::startV2Compile(bool reportSuccess) {
+void MainWindow::startV2Compile(bool reportSuccess, std::function<void()> prepareExample) {
     if (!m_v2Mode || isV2SemanticModified() || m_v2Uncertain || !m_v2Operation.isEmpty() || m_v2Dialog) {
         return;
     }
@@ -1253,6 +1304,7 @@ void MainWindow::startV2Compile(bool reportSuccess) {
     }
 
     PendingV2Compile pending;
+    pending.prepareExample = std::move(prepareExample);
     pending.reportSuccess = reportSuccess;
     if (reportSuccess) showCheckStatus(tr("Checking generation capability…"));
     pending.compileSerial = ++m_v2CompileSerial;
@@ -1358,6 +1410,7 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
     m_v2LastGenerationError.clear();
     updateModePermissions();
     if (pending->reportSuccess) showCheckStatus(tr("Check passed. The blueprint is ready for generation."));
+    if (pending->prepareExample) pending->prepareExample();
     emit v2CompileFinished(true);
 }
 void MainWindow::setV2ReaderConfiguration(const QString &node, const QString &entry, int timeout) {
@@ -1378,6 +1431,9 @@ void MainWindow::setV2ReaderConfiguration(const QString &node, const QString &en
 void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome) {
     const auto operation = m_v2Operation;
     m_v2Operation.clear();
+    // Only this load's initial compile can prepare reviews. A failed load drops the callback.
+    std::function<void()> prepareExample;
+    if (operation == QLatin1String("load")) prepareExample.swap(m_pendingExample);
     // Verify before any transition prompt can discard the current draft.
     if ((operation == "load" || operation == "create") && error.isEmpty()
         && reply["result"].toObject()["status"] == "loaded"
@@ -1404,7 +1460,9 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             return;
         }
         if (m_buildService->isRunning()) { emit v2LoadFinished(false); return; }
-        const auto reloadTarget = [this,directory,registry] {
+        const auto reloadTarget = [this,directory,registry,prepareExample] {
+            // A save continuation reloads the same target, including its one-time seed.
+            m_pendingExample = prepareExample;
             m_pendingV2Directory = directory;
             m_pendingV2Registry = registry;
             m_v2Operation = QStringLiteral("load");
@@ -1412,8 +1470,9 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             statusBar()->showMessage(tr("Opening project…"));
             m_v2Reader->load(directory,registry);
         };
-        if (m_v2Mode && !confirmV2Transition(reloadTarget)) { emit v2LoadFinished(false); return; }
-        acceptV2Load(reply,directory,registry);
+        const bool confirmedExample = prepareExample && m_exampleConfirmedInteraction == m_v2InteractionEpoch;
+        if (m_v2Mode && !confirmedExample && !confirmV2Transition(reloadTarget)) { emit v2LoadFinished(false); return; }
+        acceptV2Load(reply, directory, registry, false, std::move(prepareExample));
         return;
     }
     if (operation == QLatin1String("create")) {
@@ -1428,6 +1487,8 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             && reply.value(QStringLiteral("readResult")).toObject().value(QStringLiteral("status")).toString() == QLatin1String("read")
             && reply.value(QStringLiteral("writable")).toBool()
             && !m_buildService->isRunning();
+        if (success && m_newPaths && m_newPaths->blueprint() == directory)
+            m_newPaths->commit();
         const auto unchanged = std::move(m_createOriginUnchanged);
         if (success && (!unchanged || !unchanged() || m_workspaceBrowser->hasUnsavedChanges())) {
             statusBar()->showMessage(tr("Project created, but the current draft changed. Open the new project separately."));
@@ -1510,7 +1571,6 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             && returnedResultSha == expectedSha;
         const bool success = transportOk && payloadMatches;
         if (success) {
-            const bool leavingExample = m_offlineProject;
             resetProjectGenerationContext();
             cancelV2Catalog();
             ++m_v2InteractionEpoch;
@@ -1533,7 +1593,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             m_v2CompileErrorCode.clear();
             m_v2LastGenerationError.clear();
             m_v2CompileState = V2CompileState::None;
-            const auto workspaceWarning = restoreExampleWorkspace(leavingExample);
+            const auto workspaceWarning = restoreProjectWorkspace();
             BlueprintV2Layout existingLayout;
             bool foundLayout = false;
             QString layoutError;
@@ -1617,6 +1677,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         const auto serial = m_v2ResumeSerial;
         const auto interaction = m_v2ResumeInteractionEpoch;
         const auto directory = m_v2ResumeDirectory;
+        const auto *pendingCreate = m_newPaths.get();
         auto resume = std::move(m_v2Resume);
         clearV2Resume();
         if (success) {
@@ -1667,6 +1728,10 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             interaction == m_v2InteractionEpoch && directory == m_v2Directory &&
             m_v2Operation.isEmpty() && !m_v2Dialog && !isModified() && !m_v2Uncertain) {
             resume();
+        } else if (resume && pendingCreate && m_newPaths.get() == pendingCreate) {
+            // Release only empty, identity-matched directories before notifying observers.
+            m_newPaths.reset();
+            emit v2CreateFinished(false);
         } else if (success && m_v2Mode && savedEpoch == m_projectEpoch && savedDocumentEpoch == m_v2DocumentEpoch &&
                    savedSemanticEpoch == m_v2SemanticEpoch && savedDirectory == m_v2Directory &&
                    m_v2Operation.isEmpty() && !m_v2Dialog && !isV2SemanticModified() && !m_v2Uncertain &&
@@ -1675,12 +1740,12 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         }
     }
 }
-void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,const QJsonObject &registry,bool alreadyConfirmed) {
+void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,const QJsonObject &registry,
+                              bool alreadyConfirmed, std::function<void()> prepareExample) {
     const auto serial=m_v2LoadSerial;
     if(!alreadyConfirmed){
         if(!m_workspaceBrowser->requestCanDiscardChanges()||serial!=m_v2LoadSerial){emit v2LoadFinished(false);return;}
     }
-    const bool leavingExample = m_offlineProject;
     resetProjectGenerationContext();
     cancelV2Catalog();
     ++m_v2InteractionEpoch;
@@ -1703,7 +1768,7 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     m_v2CompileErrorCode.clear();
     m_v2LastGenerationError.clear();
     m_v2CompileState = V2CompileState::None;
-    const auto workspaceWarning = restoreExampleWorkspace(leavingExample);
+    const auto workspaceWarning = restoreProjectWorkspace(bool(prepareExample));
     BlueprintV2Layout loadedLayout;
     bool layoutFound = false;
     QString layoutError;
@@ -1755,7 +1820,7 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
         && m_v2Operation.isEmpty() && !m_v2Dialog) {
         startV2Catalog();
         if (m_v2CompileState == V2CompileState::None) {
-            startV2Compile();
+            startV2Compile(false, std::move(prepareExample));
         }
     }
 }
@@ -1990,18 +2055,36 @@ void MainWindow::chooseNewV2Project() {
     if (m_v2Mode) ++m_v2InteractionEpoch;
     BlueprintV2ProjectDialog dialog(this);
     dialog.setConfiguration(m_v2NodeExecutable, m_v2ReaderEntry);
-    if (dialog.exec() == QDialog::Accepted) {
-        createV2Project(dialog.directory(), dialog.projectId(), dialog.projectName(), dialog.targetId(), dialog.registry());
+    while (dialog.exec() == QDialog::Accepted) {
+        auto paths = std::make_unique<ProjectPaths>();
+        QString error;
+        if (!paths->create(dialog.directory(), dialog.folderName(), &error)) {
+            dialog.showCreationError(error);
+            continue;
+        }
+        const auto directory = paths->blueprint();
+        m_newPaths = std::move(paths);
+        connect(this, &MainWindow::v2CreateFinished, this, [this] { m_newPaths.reset(); },
+                Qt::SingleShotConnection);
+        createV2Project(directory, dialog.projectId(), dialog.projectName(), dialog.targetId(), dialog.registry());
+        break;
     }
 }
-QString MainWindow::restoreExampleWorkspace(bool leavingExample)
+QString MainWindow::restoreProjectWorkspace(bool creatingExample)
 {
     // Re-check the actual directories after asynchronous loading or setup.
     // Only openOfflineExample may populate a newly created workspace.
     const auto example = EditorExample::pairedPaths(m_v2Directory);
     m_offlineProject = m_offlineProject || example.has_value()
         || EditorExample::isOfflineDirectory(m_v2Directory);
-    if (!m_offlineProject && !leavingExample) return {};
+    if (!m_offlineProject) {
+        const auto root = ProjectPaths::managedRoot(m_v2Directory);
+        m_exportTargetEdit->clear();
+        m_buildDirectoryEdit->setText(root.isEmpty() ? QString() : QDir(root).filePath("build"));
+        m_workspacePathEdit->setText(root.isEmpty() ? QString() : QDir(root).filePath("workspace"));
+        applyWorkspacePathEdit();
+        return {};
+    }
 
     // Never inherit a different project's build cache or export destination.
     m_exampleWorkspace.clear();
@@ -2012,7 +2095,7 @@ QString MainWindow::restoreExampleWorkspace(bool leavingExample)
     m_workspacePathEdit->setText(hasReview ? example->workspace : QString());
     applyWorkspacePathEdit();
     if (!m_offlineProject) return {};
-    if (!hasReview && m_creatingExample)
+    if (!hasReview && creatingExample)
         return tr("Preparing the offline review…");
     if (!hasReview || m_workspacePathEdit->text() != example->workspace)
         return tr("The offline review workspace is unavailable. Create a fresh example from the welcome screen.");
@@ -2103,13 +2186,26 @@ void MainWindow::showExampleReviewProgress()
 
 void MainWindow::openOfflineExample(const QString &parentDirectory)
 {
-    if (m_v2Mode || !m_v2Operation.isEmpty() || m_buildService->isRunning()
-        || parentDirectory.isEmpty())
+    if (!m_v2Operation.isEmpty() || m_buildService->isRunning() || m_runtime->isRunning()
+        || m_plan || m_reviewDialog || m_v2Dialog || parentDirectory.isEmpty())
         return;
     if (!QFileInfo(m_v2ReaderEntry).isFile() || m_v2NodeExecutable.isEmpty()) {
         statusBar()->showMessage(tr("The example needs Node.js and the Blueprint reader. See the setup guide."));
         return;
     }
+    // A cancelled transition must not create an unused example on disk.
+    if (m_v2Mode && !confirmV2Transition([this, parentDirectory] { openOfflineExample(parentDirectory); }))
+        return;
+    const auto epoch = m_projectEpoch;
+    const auto serial = m_v2LoadSerial;
+    const auto interaction = m_v2InteractionEpoch;
+    // Discard/save resolves the current draft. acceptV2Load still checks for edits made during the read.
+    if (!m_workspaceBrowser->requestCanDiscardChanges() || epoch != m_projectEpoch
+        || serial != m_v2LoadSerial || interaction != m_v2InteractionEpoch
+        || !m_v2Operation.isEmpty() || m_buildService->isRunning() || m_runtime->isRunning()
+        || m_plan || m_reviewDialog || m_v2Dialog || m_workspaceBrowser->hasUnsavedChanges())
+        return;
+    m_exampleConfirmedInteraction = interaction;
     QString error;
     const auto paths = EditorExample::create(parentDirectory, &error);
     if (!paths) {
@@ -2122,12 +2218,8 @@ void MainWindow::openOfflineExample(const QString &parentDirectory)
     openV2Project(paths->project, paths->bundle);
     if (m_v2Operation != QLatin1String("load") || m_pendingV2Directory != paths->project)
         return;
-    m_creatingExample = true;
-    connect(this, &MainWindow::v2CompileFinished, this,
-            [this, paths = *paths, serial = m_v2LoadSerial, epoch = m_projectEpoch + 1](bool ok) {
-        if (serial != m_v2LoadSerial) return;
-        m_creatingExample = false;
-        if (!ok || epoch != m_projectEpoch || !canUseV2BuildExport()
+    m_pendingExample = [this, paths = *paths, loadSerial = m_v2LoadSerial, targetEpoch = m_projectEpoch + 1] {
+        if (loadSerial != m_v2LoadSerial || targetEpoch != m_projectEpoch || !canUseV2BuildExport()
             || m_v2Directory != paths.project || m_v2CompileContext->sourceSha256 != EditorExample::sourceDigest())
             return;
         const auto &context = *m_v2CompileContext;
@@ -2138,15 +2230,17 @@ void MainWindow::openOfflineExample(const QString &parentDirectory)
             m_v2View->setOperationStatus(tr("Could not prepare the offline review. %1").arg(detail));
             return;
         }
-        const auto warning = restoreExampleWorkspace(false);
+        const auto warning = restoreProjectWorkspace();
         updateGenerationUi();
         if (warning.isEmpty())
             m_exampleProgress = tr("Offline example ready. Review Compute and Result on the toolbar, accept each file, then build.");
         m_v2View->setOperationStatus(warning.isEmpty() ? m_exampleProgress : warning);
-    }, Qt::SingleShotConnection);
+    };
 }
 
-void MainWindow::openV2Project(const QString &directory, const QString &bundlePath) {
+void MainWindow::openV2Project(const QString &input, const QString &bundlePath) {
+    const auto located = ProjectPaths::locate(input);
+    const auto directory = located.isEmpty() ? input : located;
     if(isV2WriteInFlight()||m_v2Operation=="preview"||m_v2Dialog)return;
     cancelV2Load();
     updateModePermissions();
@@ -2273,6 +2367,7 @@ void MainWindow::updateModePermissions() {
     m_welcome->setExampleEnabled(canOpenProject);
     const bool editable = m_v2Mode && m_v2Baseline["writable"].toBool() && !m_v2Uncertain;
     const QString policy = m_v2Baseline["readOnlyReason"].toString();
+    m_offlineExampleAction->setEnabled(canOpenProject && !m_plan && !m_reviewDialog);
     m_newV2Action->setEnabled(canOpenProject);
     m_openV2Action->setEnabled(canOpenProject);
     m_saveProjectAction->setEnabled(editable && !busy && isV2SemanticModified());
@@ -2317,6 +2412,11 @@ bool MainWindow::saveProjectAs(const QString &directory)
         m_v2View->setOperationStatus(pathError);
         return false;
     }
+    const auto epoch = m_projectEpoch;
+    const auto interaction = m_v2InteractionEpoch;
+    if (!m_workspaceBrowser->requestCanDiscardChanges() || epoch != m_projectEpoch
+        || interaction != m_v2InteractionEpoch || !m_v2Operation.isEmpty())
+        return false;
     ++m_v2InteractionEpoch;
     m_pendingV2SaveAsDirectory = normalizedProjectDirectory(directory);
     m_pendingV2SaveAsSourceText = acceptedSource;
@@ -2387,6 +2487,8 @@ void MainWindow::closeEvent(QCloseEvent *event)
 void MainWindow::resetProjectGenerationContext()
 {
     m_plan.reset();
+    m_lastCheckStatus.clear();
+    m_buildLog->clear();
     invalidateBuild();
     m_offlineProject = false;
     m_checkedWorkspace.clear();
@@ -2506,8 +2608,13 @@ void MainWindow::retranslateUi()
     m_reviewResult->setText(tr("Review Result"));
     m_browseBuild->setText(tr("Browse..."));
     m_browseExport->setText(tr("Browse..."));
-    m_advancedBuild->setText(tr("CMake options"));
+    m_advancedBuild->setText(tr("Advanced settings"));
+    m_openProjectFolder->setText(tr("Open folder"));
+    m_copyProjectPath->setText(tr("Copy path"));
+    setFormLabel(m_buildForm, m_generatorEdit, tr("Generator"));
+    setFormLabel(m_buildForm, m_qtPrefixEdit, tr("Qt installation"));
     m_openBuildFolder->setText(tr("Open build folder"));
+    m_offlineExampleAction->setText(BlueprintWelcomePanel::tr("Try the offline example..."));
     m_newV2Action->setText(tr("New Project..."));
     m_openV2Action->setText(tr("Open Project..."));
     m_saveV2LayoutAction->setText(tr("Save Layout"));
@@ -2552,7 +2659,7 @@ void MainWindow::retranslateUi()
     setFormLabel(m_buildForm, m_cmakeExecutableEdit, tr("CMake executable"));
     setFormLabel(m_buildForm, m_configureArgumentsEdit, tr("Configure arguments"));
     m_buildProjectButton->setText(tr("Build"));
-    m_exportProjectButton->setText(tr("Export"));
+    m_exportProjectButton->setText(tr("Export project"));
     m_toolbarBuildAction->setText(tr("Build"));
     m_toolbarExportAction->setText(tr("Export"));
     m_buildLog->setPlaceholderText(tr("Configure, build, and export output appears here."));
@@ -2606,6 +2713,11 @@ QString MainWindow::selectedV2NodeId() const
 
 void MainWindow::invalidateV2GenerationContext(const QString &reason, bool clearCompiledPlan, bool showFeedback)
 {
+    if (clearCompiledPlan && !m_lastCheckStatus.isEmpty()) {
+        if (m_v2View->operationStatus() == m_lastCheckStatus) m_v2View->setOperationStatus({});
+        if (statusBar()->currentMessage() == m_lastCheckStatus) statusBar()->clearMessage();
+        m_lastCheckStatus.clear();
+    }
     m_plan.reset();
     invalidateBuild();
     if (clearCompiledPlan) {
@@ -2772,6 +2884,7 @@ void MainWindow::showGenerationPlan()
     const auto workspace = m_workspacePathEdit->text();
     QString error;
     const auto workspaceReady = [&] {
+        if (!ProjectPaths::ensureWorkspace(compiled.directory, workspace, &error)) return false;
         if (!validateV2OutputPath(workspace, true, compiled.directory, compiled.canonicalDirectory,
                                   tr("Generated workspace"), &error)) return false;
         const QDir directory(workspace);
@@ -2781,6 +2894,7 @@ void MainWindow::showGenerationPlan()
     };
     if (!workspaceReady()) {
         m_buildDock->show();
+        m_advancedBuild->setChecked(true);
         m_v2View->setOperationStatus(tr("%1 Choose an empty workspace or use Prepare output folders.").arg(error));
         return;
     }
@@ -2917,7 +3031,8 @@ void MainWindow::generateNode(const QString &nodeId)
         return;
     const QString workspace = m_workspacePathEdit->text();
     QString pathError;
-    const bool validPath = validateV2OutputPath(workspace, /*mustExist=*/true, compiled.directory,
+    const bool validPath = ProjectPaths::ensureWorkspace(compiled.directory, workspace, &pathError)
+        && validateV2OutputPath(workspace, /*mustExist=*/true, compiled.directory,
                                                 compiled.canonicalDirectory, tr("Generated workspace"), &pathError);
     if (validPath && !m_plan) {
         // Leave invalid workspaces to the scaffold checks below. They can name
@@ -3281,10 +3396,14 @@ void MainWindow::updateGenerationUi()
     const bool canBuild = idle && (!m_v2Mode || canUseV2BuildExport()) && m_v2Operation.isEmpty();
     m_toolbarBuildAction->setEnabled(canBuild);
     m_buildProjectButton->setEnabled(canBuild);
+    m_openProjectFolder->setEnabled(m_v2Mode);
+    m_copyProjectPath->setEnabled(m_v2Mode);
+    m_exportProjectButton->setEnabled(canBuild);
+    m_toolbarExportAction->setEnabled(canBuild);
     m_runAction->setEnabled(m_v2Mode && canBuild && !m_runtime->executablePath().isEmpty());
     m_runAction->setVisible(!m_runtime->isRunning());
     m_stopAction->setVisible(m_runtime->isRunning());
-    m_aiSettingsAction->setEnabled(!m_plan && !generating);
+    m_aiSettingsAction->setEnabled(!offline && !m_plan && !generating && m_v2Operation.isEmpty());
     m_planAction->setVisible(!offline);
     m_generateAction->setVisible(!offline);
     m_cancelGenerationAction->setVisible(!offline || generating || m_plan.has_value());
@@ -3363,10 +3482,20 @@ void MainWindow::updateGenerationUi()
         if (m_plan)
             status = tr("Queue %1/%2 · %3").arg(m_plan->total - m_plan->remaining.size() + 1)
                          .arg(m_plan->total).arg(m_plan->remaining.first().nodeId);
+        const QString next = m_runAction->isEnabled() ? tr("Run or export the project")
+            : !compiledReady ? tr("Save and check (F5)")
+            : workspace.isEmpty() ? tr("Prepare output folders")
+            : offline ? tr("Review the example files, then build")
+            : tr("Review the generation plan, then build");
+        const auto project = compiledReady ? m_v2CompileContext->document.projectName
+                                           : QFileInfo(m_v2Directory).fileName();
+        m_buildSummary->setText(tr("%1 · %2 · Next: %3").arg(project, status, next));
+        m_buildSummary->setToolTip(QDir::toNativeSeparators(m_v2Directory));
         m_generationStatus->setText(status);
         m_generationStatus->setToolTip(tooltip);
         return;
     }
+    m_buildSummary->setText(tr("Open a project or choose a workspace in Advanced settings."));
     m_generationStatus->setToolTip({});
     m_generateAction->setEnabled(false);
     m_cancelGenerationAction->setEnabled(false);
@@ -3458,6 +3587,7 @@ bool MainWindow::prepareWorkspaceOperation()
         QString pathError;
         if (!validateV2OutputPath(target, /*mustExist=*/true, m_v2CompileContext->directory,
                                   m_v2CompileContext->canonicalDirectory, tr("Generated workspace"), &pathError)) {
+            m_advancedBuild->setChecked(true);
             appendBuildLog(pathError + QLatin1Char('\n'));
             statusBar()->showMessage(pathError);
             m_v2View->setOperationStatus(pathError);
@@ -3495,6 +3625,7 @@ void MainWindow::startBuild()
     const QString workspace = m_workspacePathEdit->text();
     request.buildDirectory = m_buildDirectoryEdit->text();
     if (workspace.isEmpty() || request.buildDirectory.isEmpty()) {
+        m_advancedBuild->setChecked(true);
         appendBuildLog(tr("Build request rejected: workspace and build paths must not be empty.\n"));
         return;
     }
@@ -3507,6 +3638,7 @@ void MainWindow::startBuild()
                                   m_v2CompileContext->canonicalDirectory, tr("Generated workspace"), &pathError)
             || !validateV2OutputPath(request.buildDirectory, /*mustExist=*/false, m_v2CompileContext->directory,
                                      m_v2CompileContext->canonicalDirectory, tr("Build directory"), &pathError)) {
+            m_advancedBuild->setChecked(true);
             appendBuildLog(tr("Build request rejected: %1\n").arg(pathError));
             statusBar()->showMessage(pathError);
             m_v2View->setOperationStatus(pathError);
@@ -3515,11 +3647,13 @@ void MainWindow::startBuild()
         QString diskError;
         if (!verifyV2DiskBlueprintUnchanged(m_v2CompileContext->directory, m_v2CompileContext->sourceText,
                                             m_v2CompileContext->sourceSha256, &diskError)) {
+            m_advancedBuild->setChecked(true);
             appendBuildLog(tr("Build request rejected: %1\n").arg(diskError));
             invalidateV2GenerationContext(diskError, /*clearCompiledPlan=*/true, /*showFeedback=*/true);
             return;
         }
         if (!verifyV2GeneratedWorkspace(workspace, m_v2CompileContext->document, &pathError)) {
+            m_advancedBuild->setChecked(true);
             appendBuildLog(tr("Build request rejected: %1\n").arg(pathError));
             statusBar()->showMessage(pathError);
             m_v2View->setOperationStatus(pathError);
@@ -3531,6 +3665,10 @@ void MainWindow::startBuild()
                                   .filePath(QStringLiteral("generated-project"));
     request.cmakeExecutable = m_cmakeExecutableEdit->text();
     request.configureArguments = QProcess::splitCommand(m_configureArgumentsEdit->text());
+    if (!m_generatorEdit->text().isEmpty())
+        request.configureArguments << "-G" << m_generatorEdit->text();
+    if (!m_qtPrefixEdit->text().isEmpty())
+        request.configureArguments << "-DCMAKE_PREFIX_PATH=" + m_qtPrefixEdit->text();
     request.buildArguments = m_buildArguments;
     QString error;
     appendBuildLog(tr("Starting configure for %1\n").arg(request.sourceDirectory));
@@ -3547,6 +3685,7 @@ void MainWindow::startBuild()
     if (!m_buildService->start(request, &error)) {
         m_pendingBuild.reset();
         updateModePermissions();
+        m_advancedBuild->setChecked(true);
         appendBuildLog(tr("Build request rejected: %1\n").arg(error));
         return;
     }
@@ -3603,26 +3742,24 @@ bool MainWindow::createOutputFolders(const QString &parentDirectory)
     if (!m_prepareOutputAction->isEnabled() || !canUseV2BuildExport() || parentDirectory.isEmpty())
         return false;
     QString error;
-    // The startup working directory is just a suggested value until applied.
-    // Do not reject all of its children when the app starts in a projects folder.
     const auto active = m_workspaceBrowser->workspacePath();
     QStringList outputs{active, m_buildDirectoryEdit->text(), m_exportTargetEdit->text()};
-    if (m_workspacePathEdit->text() != QDir::currentPath() || m_workspacePathEdit->isModified())
-        outputs.append(m_workspacePathEdit->text());
+    outputs.append(m_workspacePathEdit->text());
     if (!EditorExample::checkOutputParentDirectory(parentDirectory, &error, outputs)) {
         m_v2View->setOperationStatus(error);
         return false;
     }
-    QTemporaryDir folder(QDir(parentDirectory).filePath("QtBlueprint-output-XXXXXX"));
-    const QDir root(folder.path());
-    if (!folder.isValid() || !root.mkdir("workspace") || !root.mkdir("build") || !root.mkdir("export")) {
+    ProjectPaths folder;
+    const QDir root(QDir(parentDirectory).filePath("QtBlueprint-output-" + QUuid::createUuid().toString(QUuid::Id128)));
+    if (!folder.makeDirectory(root.absolutePath()) || !folder.makeDirectory(root.filePath("workspace"))
+        || !folder.makeDirectory(root.filePath("build")) || !folder.makeDirectory(root.filePath("export"))) {
         m_v2View->setOperationStatus(tr("Cannot create output folders. Choose a writable directory."));
         return false;
     }
     const auto workspace = root.filePath("workspace");
     const auto epoch = m_projectEpoch;
     if (!m_workspaceBrowser->setWorkspacePath(workspace) || epoch != m_projectEpoch) return false;
-    folder.setAutoRemove(false);
+    folder.release();
     m_workspacePathEdit->setText(workspace);
     m_buildDirectoryEdit->setText(root.filePath("build"));
     m_exportTargetEdit->setText(root.filePath("export"));
@@ -3639,6 +3776,12 @@ void MainWindow::exportProject()
     const quint64 v2Semantic = m_v2SemanticEpoch;
     if (!prepareWorkspaceOperation()) return;
     const QString workspace = m_workspacePathEdit->text();
+    if (inV2 && m_exportTargetEdit->text().isEmpty()) {
+        const auto selected = QFileDialog::getExistingDirectory(this, tr("Empty export directory"));
+        if (selected.isEmpty() || epoch != m_projectEpoch) return;
+        if (workspace != m_workspacePathEdit->text()) return;
+        m_exportTargetEdit->setText(selected);
+    }
     const QString exportTarget = m_exportTargetEdit->text();
     if (inV2) {
         if (!m_v2Mode || m_projectEpoch != epoch || m_v2DocumentEpoch != v2DocEpoch
@@ -3649,6 +3792,7 @@ void MainWindow::exportProject()
                                   m_v2CompileContext->canonicalDirectory, tr("Generated workspace"), &pathError)
             || !validateV2OutputPath(exportTarget, /*mustExist=*/true, m_v2CompileContext->directory,
                                      m_v2CompileContext->canonicalDirectory, tr("Export directory"), &pathError)) {
+            m_advancedBuild->setChecked(true);
             appendBuildLog(tr("Export failed: %1\n").arg(pathError));
             statusBar()->showMessage(pathError);
             m_v2View->setOperationStatus(pathError);
@@ -3662,6 +3806,7 @@ void MainWindow::exportProject()
             return;
         }
         if (!verifyV2GeneratedWorkspace(workspace, m_v2CompileContext->document, &pathError)) {
+            m_advancedBuild->setChecked(true);
             appendBuildLog(tr("Export failed: %1\n").arg(pathError));
             statusBar()->showMessage(pathError);
             m_v2View->setOperationStatus(pathError);
@@ -3672,9 +3817,16 @@ void MainWindow::exportProject()
     if (m_v2Mode != inV2 || m_projectEpoch != epoch
         || (inV2 && (m_v2DocumentEpoch != v2DocEpoch || m_v2SemanticEpoch != v2Semantic || !canUseV2BuildExport())))
         return;
+    const auto build = m_buildDirectoryEdit->text();
+    if (inV2 && !build.isEmpty() && (pathsOverlap(build, exportTarget) || overlapsByFileIdentity(build, exportTarget))) {
+        appendBuildLog(tr("Choose an export directory outside the build directory.\n"));
+        m_advancedBuild->setChecked(true);
+        return;
+    }
     const bool exported = ProjectExporter::exportProject(workspace, exportTarget, &error);
     const auto message = exported ? tr("Export finished successfully.\n") : tr("Export failed: %1\n").arg(error);
     if (inV2) m_v2View->setOperationStatus({});
+    if (!exported) m_advancedBuild->setChecked(true);
     appendBuildLog(message);
     statusBar()->showMessage(message.trimmed());
 }

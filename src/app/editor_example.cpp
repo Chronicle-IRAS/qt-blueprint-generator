@@ -80,6 +80,7 @@ bool insideProject(QDir dir)
     do {
         const auto names = dir.entryList(entries);
         if (names.contains("blueprint.json", Qt::CaseInsensitive)
+            || dir.exists("blueprint/blueprint.json")
             || names.contains("generation-manifest.json", Qt::CaseInsensitive)
             || (dir.exists("src/contracts/blueprint.json") && dir.exists("src/contracts/source-blueprint.json")))
             return true;

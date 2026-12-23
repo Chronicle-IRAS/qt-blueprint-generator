@@ -40,7 +40,10 @@ bool showBuildPanel(MainWindow &window)
     auto *toggle = window.findChild<QAction *>(QStringLiteral("buildExportDockAction"));
     if (!toggle) return false;
     if (!toggle->isChecked()) toggle->trigger();
-    return toggle->isChecked();
+    auto *advanced = window.findChild<QPushButton *>(QStringLiteral("advancedBuildButton"));
+    if (!advanced) return false;
+    if (!advanced->isChecked()) advanced->click();
+    return toggle->isChecked() && advanced->isChecked();
 }
 
 BlueprintDocument blueprint()
