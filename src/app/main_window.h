@@ -236,12 +236,16 @@ private:
     QString m_pendingV2SaveSourceText, m_pendingV2SaveExpectedSha256;
     QString m_pendingV2SaveAsDirectory, m_pendingV2SaveAsSourceText, m_pendingV2SaveAsExpectedSha256;
     BlueprintV2Layout m_pendingV2SaveAsLayout;
-    std::function<bool()> m_createOriginUnchanged;
+    std::function<bool()> m_finishCreateTransition;
     QString m_v2BaselineSourceText, m_v2BaselineSha256;
     quint64 m_v2LoadSerial = 0;
     QAction *m_offlineExampleAction = nullptr;
     quint64 m_exampleConfirmedInteraction = 0;
-    std::function<void()> m_pendingExample;
+    struct PendingExample {
+        std::function<void()> prepareReviews;
+        std::function<void()> discardSource;
+    };
+    PendingExample m_pendingExample;
     V2CompileState m_v2CompileState = V2CompileState::None;
     QString m_v2CompileError;
     QString m_v2CompileErrorCode;
@@ -305,6 +309,7 @@ private:
     bool chooseSaveProjectDirectory();
     void resetProjectGenerationContext();
     QString restoreProjectWorkspace(bool creatingExample = false);
+    QString m_outputProjectKey;
     std::unique_ptr<ProjectPaths> m_newPaths;
     QLabel *m_buildSummary = nullptr;
     QLineEdit *m_generatorEdit = nullptr;

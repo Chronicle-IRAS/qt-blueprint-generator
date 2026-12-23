@@ -14,11 +14,13 @@ QString message(const char *text)
 {
     return QCoreApplication::translate("ProjectPaths", text);
 }
+}
 
 // No project metadata. A copied tree or a replaced directory does not
 // acquire another project's output locations or trust settings.
-QString layoutKey(const QString &blueprint)
+QString ProjectPaths::directoryKey(const QString &blueprint)
 {
+    if (!WorkspaceIo::checkPath(blueprint, "blueprint.json", nullptr)) return {};
     const QFileInfo info(blueprint);
     const auto root = WorkspaceFilePolicy::entryIdentity(info.absolutePath());
     const auto child = WorkspaceFilePolicy::entryIdentity(blueprint);
@@ -26,6 +28,23 @@ QString layoutKey(const QString &blueprint)
     return "projectLayouts/" + WorkspaceIo::sha256(
         (info.canonicalFilePath() + "/" + root + "/" + child).toUtf8());
 }
+
+bool ProjectPaths::conflictsWithBlueprint(const QString &buildDirectory)
+{
+    if (!QDir::isAbsolutePath(buildDirectory)) return false;
+    auto path = QDir::cleanPath(QDir::fromNativeSeparators(buildDirectory));
+    const QDir build(path);
+    // Both the build root and CMakeFiles receive files on every configure.
+    if (QFileInfo::exists(build.filePath("blueprint/blueprint.json"))
+        || QFileInfo::exists(build.filePath("CMakeFiles/blueprint.json"))) return true;
+    // CMake can create missing subdirectories. Check their existing ancestors
+    // for a single-file blueprint, but allow a sibling of the blueprint folder.
+    for (;;) {
+        if (QFileInfo::exists(QDir(path).filePath("blueprint.json"))) return true;
+        const auto parent = QFileInfo(path).absolutePath();
+        if (parent == path) return false;
+        path = parent;
+    }
 }
 
 QString ProjectPaths::locate(const QString &directory)
@@ -99,16 +118,15 @@ void ProjectPaths::commit()
 {
     for (const auto &entry : m_created)
         if (entry.second != WorkspaceFilePolicy::entryIdentity(entry.first)) return;
-    const auto key = layoutKey(blueprint());
+    const auto key = directoryKey(blueprint());
     if (!key.isEmpty()) QSettings().setValue(key, true);
     release();
 }
 
 QString ProjectPaths::managedRoot(const QString &blueprint)
 {
-    if (QFileInfo(blueprint).fileName() != "blueprint"
-        || !WorkspaceIo::checkPath(blueprint, "blueprint.json", nullptr)) return {};
-    const auto key = layoutKey(blueprint);
+    if (QFileInfo(blueprint).fileName() != "blueprint") return {};
+    const auto key = directoryKey(blueprint);
     if (key.isEmpty() || !QSettings().value(key).toBool()) return {};
     return QFileInfo(blueprint).absolutePath();
 }

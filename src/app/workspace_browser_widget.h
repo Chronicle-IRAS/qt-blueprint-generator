@@ -3,6 +3,7 @@
 #include <QJsonObject>
 #include <QHash>
 #include <QStringList>
+#include <functional>
 #include "workspace/workspace_file_policy.h"
 class QLabel;
 class QPushButton;
@@ -17,11 +18,12 @@ class WorkspaceBrowserWidget final : public QWidget
 public:
     explicit WorkspaceBrowserWidget(QWidget *parent = nullptr);
     bool setWorkspacePath(const QString &workspace);
+    void setManagedWorkspace(const QString &workspace);
     bool refresh();
     void openFile(const QString &relative);
     bool saveCurrentFile();
     void setReadOnly(bool readOnly);
-    bool requestCanDiscardChanges();
+    bool requestCanDiscardChanges(std::function<void()> *deferredDiscard = nullptr);
     bool hasUnsavedChanges() const;
     QString workspacePath() const;
 protected:
@@ -33,7 +35,7 @@ private:
     void trackTextChange();
     void discardChanges();
     bool reloadCurrentFile();
-    QString m_workspace, m_root, m_currentPath;
+    QString m_workspace, m_managedWorkspace, m_root, m_currentPath;
     QString m_cleanText;
     QString m_saveError;
     QByteArray m_diskHash;

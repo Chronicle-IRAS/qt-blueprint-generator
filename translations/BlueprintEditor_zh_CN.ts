@@ -529,6 +529,8 @@ Read-only snapshot
         <message><source>For example: -G Ninja -DCMAKE_PREFIX_PATH=C:/Qt/6.x/mingw_64</source><translation>示例：-G Ninja -DCMAKE_PREFIX_PATH=C:/Qt/6.x/mingw_64</translation></message>
         <message><source>Workspace root</source><translation>工作区根目录</translation></message>
         <message><source>Build directory</source><translation>构建目录</translation></message>
+        <message><source>Choose a folder outside the workspace, build and export directories for Save As.</source><translation>请在工作区、构建目录和导出目录之外选择另存位置。</translation></message>
+        <message><source>The build directory contains a blueprint project. Choose a different build directory.</source><translation>该目录中已有蓝图工程，请另选构建目录。</translation></message>
         <message><source>Empty export directory</source><translation>空导出目录</translation></message>
         <message><source>CMake executable</source><translation>CMake 可执行文件</translation></message>
         <message><source>Configure arguments</source><translation>配置参数</translation></message>
@@ -727,6 +729,7 @@ Read-only snapshot
     </context>
     <context>
         <name>WorkspaceBrowserWidget</name>
+        <message><source>The workspace will be created automatically the first time you generate project files.</source><translation>首次生成工程文件时会自动创建工作区。</translation></message>
         <message><source>Unsaved changes</source><translation>未保存修改</translation></message>
         <message><source>Save changes to %1?</source><translation>是否保存对 %1 的修改？</translation></message>
         <message><source>Save</source><translation>保存</translation></message>

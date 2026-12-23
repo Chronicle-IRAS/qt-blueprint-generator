@@ -16,7 +16,9 @@ public:
     bool create(const QString &parent, const QString &folder, QString *error);
     QString blueprint() const { return m_root + "/blueprint"; }
     void commit();
+    static QString directoryKey(const QString &blueprint);
     static QString managedRoot(const QString &blueprint);
+    static bool conflictsWithBlueprint(const QString &buildDirectory);
     static bool ensureWorkspace(const QString &blueprint, const QString &candidate, QString *error);
     bool makeDirectory(const QString &absolute);
     void release() { m_created.clear(); }

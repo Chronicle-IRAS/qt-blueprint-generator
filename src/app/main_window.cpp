@@ -1474,15 +1474,15 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
     const auto operation = m_v2Operation;
     m_v2Operation.clear();
     // Only this load's initial compile can prepare reviews. A failed load drops the callback.
-    std::function<void()> prepareExample;
-    if (operation == QLatin1String("load")) prepareExample.swap(m_pendingExample);
+    PendingExample example;
+    if (operation == QLatin1String("load")) std::swap(example, m_pendingExample);
     // Verify before any transition prompt can discard the current draft.
     if ((operation == "load" || operation == "create") && error.isEmpty()
         && reply["result"].toObject()["status"] == "loaded"
         && reply["result"].toObject()["sha256"].toString()
             != WorkspaceIo::sha256(reply["readResult"].toObject()["sourceText"].toString().toUtf8())) {
         m_pendingV2Directory.clear();
-        m_createOriginUnchanged = {};
+        m_finishCreateTransition = {};
         statusBar()->showMessage(tr("Loaded Blueprint hash does not match source text."));
         updateModePermissions();
         if (operation == "create") emit v2CreateFinished(false);
@@ -1502,9 +1502,9 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             return;
         }
         if (m_buildService->isRunning()) { emit v2LoadFinished(false); return; }
-        const auto reloadTarget = [this,directory,registry,prepareExample] {
+        const auto reloadTarget = [this, directory, registry, example] {
             // A save continuation reloads the same target, including its one-time seed.
-            m_pendingExample = prepareExample;
+            m_pendingExample = example;
             m_pendingV2Directory = directory;
             m_pendingV2Registry = registry;
             m_v2Operation = QStringLiteral("load");
@@ -1512,9 +1512,10 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             statusBar()->showMessage(tr("Opening project…"));
             m_v2Reader->load(directory,registry);
         };
-        const bool confirmedExample = prepareExample && m_exampleConfirmedInteraction == m_v2InteractionEpoch;
+        const bool confirmedExample = example.prepareReviews && m_exampleConfirmedInteraction == m_v2InteractionEpoch;
         if (m_v2Mode && !confirmedExample && !confirmV2Transition(reloadTarget)) { emit v2LoadFinished(false); return; }
-        acceptV2Load(reply, directory, registry, false, std::move(prepareExample));
+        if (example.discardSource) example.discardSource();
+        acceptV2Load(reply, directory, registry, false, std::move(example.prepareReviews));
         return;
     }
     if (operation == QLatin1String("create")) {
@@ -1531,8 +1532,8 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             && !m_buildService->isRunning();
         if (success && m_newPaths && m_newPaths->blueprint() == directory)
             m_newPaths->commit();
-        const auto unchanged = std::move(m_createOriginUnchanged);
-        if (success && (!unchanged || !unchanged() || m_workspaceBrowser->hasUnsavedChanges())) {
+        const auto finishTransition = std::move(m_finishCreateTransition);
+        if (success && (!finishTransition || !finishTransition())) {
             statusBar()->showMessage(tr("Project created, but the current draft changed. Open the new project separately."));
             updateModePermissions();
             emit v2CreateFinished(false);
@@ -1547,6 +1548,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             return;
         }
         const QPointer<MainWindow> guard(this);
+        m_outputProjectKey.clear();
         acceptV2Load(reply, directory, registry, /*alreadyConfirmed=*/true);
         if (guard) emit v2CreateFinished(true);
         return;
@@ -1635,6 +1637,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             m_v2CompileErrorCode.clear();
             m_v2LastGenerationError.clear();
             m_v2CompileState = V2CompileState::None;
+            m_outputProjectKey.clear(); // Save As starts a separate project.
             const auto workspaceWarning = restoreProjectWorkspace();
             BlueprintV2Layout existingLayout;
             bool foundLayout = false;
@@ -2074,17 +2077,22 @@ void MainWindow::createV2Project(const QString &directory,
     }
     const quint64 origin = m_projectEpoch;
     const quint64 interaction = m_v2InteractionEpoch;
-    if (!m_workspaceBrowser->requestCanDiscardChanges() || origin != m_projectEpoch
-        || interaction != m_v2InteractionEpoch || isV2WriteInFlight()) {
+    const auto serial = m_v2LoadSerial;
+    std::function<void()> discardSource;
+    if (!m_workspaceBrowser->requestCanDiscardChanges(&discardSource) || origin != m_projectEpoch
+        || interaction != m_v2InteractionEpoch || serial != m_v2LoadSerial || isV2WriteInFlight()) {
         emit v2CreateFinished(false);
         return;
     }
     cancelV2Load();
     m_pendingV2Directory = normalizedProjectDirectory(directory);
     m_pendingV2Registry = registry;
-    // A confirmed discard only covers the state visible when Create was dispatched.
-    m_createOriginUnchanged = [this, origin, interaction] {
-        return origin == m_projectEpoch && interaction == m_v2InteractionEpoch;
+    // Keep the source and its undo history until the reader confirms creation.
+    // A newer edit is outside the original discard confirmation.
+    m_finishCreateTransition = [this, origin, interaction, discardSource = std::move(discardSource)] {
+        if (origin != m_projectEpoch || interaction != m_v2InteractionEpoch) return false;
+        if (discardSource) discardSource();
+        return !m_workspaceBrowser->hasUnsavedChanges();
     };
     m_v2Operation = QStringLiteral("create");
     updateModePermissions();
@@ -2119,12 +2127,26 @@ QString MainWindow::restoreProjectWorkspace(bool creatingExample)
     const auto example = EditorExample::pairedPaths(m_v2Directory);
     m_offlineProject = m_offlineProject || example.has_value()
         || EditorExample::isOfflineDirectory(m_v2Directory);
+    // A reload after an external edit may replace blueprint.json but must
+    // still refer to the same project directory and parent.
+    const auto key = m_offlineProject ? QString() : ProjectPaths::directoryKey(m_v2Directory);
+    const bool reloading = !key.isEmpty() && key == m_outputProjectKey
+        && !EditorExample::isOfflineDirectory(m_workspacePathEdit->text());
+    m_outputProjectKey = key;
+    const auto root = m_offlineProject ? QString() : ProjectPaths::managedRoot(m_v2Directory);
+    const auto workspace = root.isEmpty() ? QString() : QDir(root).filePath("workspace");
+    m_workspaceBrowser->setManagedWorkspace(workspace);
     if (!m_offlineProject) {
-        const auto root = ProjectPaths::managedRoot(m_v2Directory);
-        m_exportTargetEdit->clear();
-        m_buildDirectoryEdit->setText(root.isEmpty() ? QString() : QDir(root).filePath("build"));
-        m_workspacePathEdit->setText(root.isEmpty() ? QString() : QDir(root).filePath("workspace"));
+        if (!reloading) {
+            m_exportTargetEdit->clear();
+            m_buildDirectoryEdit->setText(root.isEmpty() ? QString() : QDir(root).filePath("build"));
+            m_workspacePathEdit->setText(workspace);
+        }
         applyWorkspacePathEdit();
+        if (ProjectPaths::conflictsWithBlueprint(m_buildDirectoryEdit->text())) {
+            m_buildDirectoryEdit->clear();
+            return tr("The build directory contains a blueprint project. Choose a different build directory.");
+        }
         return {};
     }
 
@@ -2235,20 +2257,26 @@ void MainWindow::openOfflineExample(const QString &parentDirectory)
         statusBar()->showMessage(tr("The example needs Node.js and the Blueprint reader. See the setup guide."));
         return;
     }
+    QString error;
+    if (!EditorExample::checkOutputParentDirectory(parentDirectory, &error,
+            {m_workspaceBrowser->workspacePath(), m_workspacePathEdit->text(),
+             m_buildDirectoryEdit->text(), m_exportTargetEdit->text()})) {
+        statusBar()->showMessage(error);
+        return;
+    }
     // A cancelled transition must not create an unused example on disk.
     if (m_v2Mode && !confirmV2Transition([this, parentDirectory] { openOfflineExample(parentDirectory); }))
         return;
     const auto epoch = m_projectEpoch;
     const auto serial = m_v2LoadSerial;
     const auto interaction = m_v2InteractionEpoch;
-    // Discard/save resolves the current draft. acceptV2Load still checks for edits made during the read.
-    if (!m_workspaceBrowser->requestCanDiscardChanges() || epoch != m_projectEpoch
+    std::function<void()> discardSource;
+    if (!m_workspaceBrowser->requestCanDiscardChanges(&discardSource) || epoch != m_projectEpoch
         || serial != m_v2LoadSerial || interaction != m_v2InteractionEpoch
         || !m_v2Operation.isEmpty() || m_buildService->isRunning() || m_runtime->isRunning()
-        || m_plan || m_reviewDialog || m_v2Dialog || m_workspaceBrowser->hasUnsavedChanges())
+        || m_plan || m_reviewDialog || m_v2Dialog || (!discardSource && m_workspaceBrowser->hasUnsavedChanges()))
         return;
     m_exampleConfirmedInteraction = interaction;
-    QString error;
     const auto paths = EditorExample::create(parentDirectory, &error);
     if (!paths) {
         statusBar()->showMessage(error);
@@ -2260,7 +2288,8 @@ void MainWindow::openOfflineExample(const QString &parentDirectory)
     openV2Project(paths->project, paths->bundle);
     if (m_v2Operation != QLatin1String("load") || m_pendingV2Directory != paths->project)
         return;
-    m_pendingExample = [this, paths = *paths, loadSerial = m_v2LoadSerial, targetEpoch = m_projectEpoch + 1] {
+    m_pendingExample.discardSource = std::move(discardSource);
+    m_pendingExample.prepareReviews = [this, paths = *paths, loadSerial = m_v2LoadSerial, targetEpoch = m_projectEpoch + 1] {
         if (loadSerial != m_v2LoadSerial || targetEpoch != m_projectEpoch || !canUseV2BuildExport()
             || m_v2Directory != paths.project || m_v2CompileContext->sourceSha256 != EditorExample::sourceDigest())
             return;
@@ -2434,13 +2463,12 @@ void MainWindow::chooseOpenV2Project(const QString &suggestedDirectory) {
     startV2ProjectLoad(selectedDirectory, selectedRegistry);
 }
 void MainWindow::updateModePermissions() {
-    const bool buildExportAvailable = m_v2Operation.isEmpty() && (!m_v2Mode || canUseV2BuildExport());
-    m_buildDockAction->setEnabled(buildExportAvailable);
+    // Opening the project folder does not require a compilable blueprint.
+    // updateGenerationUi separately guards Build, Export and Run.
+    m_buildDockAction->setEnabled(m_v2Operation.isEmpty());
+    m_buildDock->widget()->setEnabled(m_v2Operation.isEmpty());
     m_menuUndoAction->setEnabled(canUndoV2());
     m_menuRedoAction->setEnabled(canRedoV2());
-    m_toolbarExportAction->setEnabled(buildExportAvailable);
-    m_exportProjectButton->setEnabled(buildExportAvailable);
-    m_buildDock->widget()->setEnabled(buildExportAvailable);
     m_workspaceBrowser->setReadOnly(m_v2Mode); updateGenerationUi();
     const bool busy = !m_v2Operation.isEmpty() || m_v2Dialog;
     const bool canOpenProject = !busy && !m_buildService->isRunning() && !m_runtime->isRunning();
@@ -2492,6 +2520,20 @@ bool MainWindow::saveProjectAs(const QString &directory)
         statusBar()->showMessage(pathError);
         m_v2View->setOperationStatus(pathError);
         return false;
+    }
+    const auto root = ProjectPaths::managedRoot(m_v2Directory);
+    QStringList outputs{m_workspaceBrowser->workspacePath(), m_workspacePathEdit->text(),
+                        m_buildDirectoryEdit->text(), m_exportTargetEdit->text()};
+    if (!root.isEmpty())
+        outputs << QDir(root).filePath("workspace") << QDir(root).filePath("build");
+    for (const auto &output : outputs) {
+        if (QDir::isAbsolutePath(output)
+            && (pathsOverlap(directory, output) || overlapsByFileIdentity(directory, output))) {
+            const auto issue = tr("Choose a folder outside the workspace, build and export directories for Save As.");
+            statusBar()->showMessage(issue);
+            m_v2View->setOperationStatus(issue);
+            return false;
+        }
     }
     const auto epoch = m_projectEpoch;
     const auto interaction = m_v2InteractionEpoch;
@@ -3583,8 +3625,8 @@ void MainWindow::updateGenerationUi()
             : workspace.isEmpty() ? tr("Prepare output folders")
             : offline ? tr("Review the example files, then build")
             : tr("Review the generation plan, then build");
-        const auto project = compiledReady ? m_v2CompileContext->document.projectName
-                                           : QFileInfo(m_v2Directory).fileName();
+        const auto project = m_v2Accepted["readResult"].toObject()["document"].toObject()
+                                 ["projectName"].toString(QFileInfo(m_v2Directory).fileName());
         m_buildSummary->setText(tr("%1 · %2 · Next: %3").arg(project, status, next));
         m_buildSummary->setToolTip(QDir::toNativeSeparators(m_v2Directory));
         m_generationStatus->setText(status);
@@ -3792,6 +3834,17 @@ void MainWindow::startBuild()
             return;
         }
         m_v2View->setOperationStatus({});
+    }
+    // Another project may have been saved here since this path was set.
+    if (ProjectPaths::conflictsWithBlueprint(request.buildDirectory)) {
+        const auto issue = tr("The build directory contains a blueprint project. Choose a different build directory.");
+        m_advancedBuild->setChecked(true);
+        appendBuildLog(tr("Build request rejected: %1\n").arg(issue));
+        statusBar()->showMessage(issue);
+        if (inV2) m_v2View->setOperationStatus(issue);
+        m_buildDirectoryEdit->setFocus();
+        m_buildDirectoryEdit->selectAll();
+        return;
     }
     request.sourceDirectory = QDir(workspace)
                                   .filePath(QStringLiteral("generated-project"));
