@@ -79,6 +79,26 @@ bool waitForCondition(const std::function<bool()> &predicate, int timeoutMs = 20
     return predicate();
 }
 
+void clickTwiceAtSamePosition(QPushButton *action, QPushButton *cancel)
+{
+    // A second click lands at the original screen position, even if the first
+    // click has just changed the set of visible regeneration controls.
+    QCoreApplication::processEvents();
+    QVERIFY(action && action->isVisible() && action->isEnabled());
+    QVERIFY(cancel && !cancel->isVisible());
+    QSignalSpy cancelled(cancel, &QPushButton::clicked);
+    auto *window = action->window();
+    const QRect hitArea(action->mapToGlobal(QPoint()), action->size());
+    const QPoint position = hitArea.center();
+    QTest::mouseClick(action, Qt::LeftButton);
+    QTRY_VERIFY(cancel->isVisible() && cancel->isEnabled());
+    QCoreApplication::processEvents();
+    QVERIFY(!hitArea.intersects(QRect(cancel->mapToGlobal(QPoint()), cancel->size())));
+    if (auto *target = window->childAt(window->mapFromGlobal(position)))
+        QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier, target->mapFromGlobal(position));
+    QCOMPARE(cancelled.size(), 0);
+}
+
 void answerNextMessageBox(QMessageBox::StandardButton button)
 {
     QTimer::singleShot(0, [button] {
@@ -793,7 +813,7 @@ private slots:
         QVERIFY(submitBtn->isEnabled());
 
         // Submit review -> commits once, invokes regenerate handler once, locks all mutation buttons
-        submitBtn->click();
+        clickTwiceAtSamePosition(submitBtn, cancelRegenBtn);
         QCOMPARE(regenCalls, 1);
         QVERIFY(dialog.isRegenerating());
         QVERIFY(!capturedSubmitted.versions.last().submissionId.isEmpty());
@@ -1127,7 +1147,7 @@ private slots:
             QVERIFY(!cancelRemBtn->isEnabled());
 
             // Retry regeneration -> must NOT call ReviewStore::submit a second time
-            retryBtn->click();
+            clickTwiceAtSamePosition(retryBtn, cancelRegenBtn);
             QCOMPARE(regenCalls, 2);
             QVERIFY(dialog.isRegenerating());
             const auto afterRetry = ReviewStore::loadLatest(wsDir.path(), QStringLiteral("logic"), &err);
@@ -1137,7 +1157,7 @@ private slots:
 
             // Cancel regeneration
             QVERIFY(cancelRegenBtn->isEnabled());
-            cancelRegenBtn->click();
+            QTest::mouseClick(cancelRegenBtn, Qt::LeftButton);
             QCOMPARE(cancelCalls, 1);
             dialog.handleRegenerationCancelled();
             QVERIFY(!dialog.isRegenerating());

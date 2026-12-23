@@ -2197,6 +2197,12 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     d->submitReviewButton = makePanelButton("submitReviewButton");
     d->retryRegenerationButton = makePanelButton("retryRegenerationButton");
     d->cancelRegenerationButton = makePanelButton("cancelRegenerationButton");
+    // Keep Cancel out of the previous Submit/Retry hit area on a second click.
+    if (d->cancelRegenerateHandler) {
+        auto policy = d->cancelRegenerationButton->sizePolicy();
+        policy.setRetainSizeWhenHidden(true);
+        d->cancelRegenerationButton->setSizePolicy(policy);
+    }
     d->retryRegenerationButton->setVisible(false);
     d->cancelRegenerationButton->setVisible(false);
     regenButtons->addWidget(d->submitReviewButton);
