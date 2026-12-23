@@ -203,9 +203,9 @@ void createBlank(MainWindow &w, const QString &directory)
 bool prepareGeneration(MainWindow &w, QTemporaryDir &project, const QString &workspace)
 {
     configure(w);
-    w.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace);
     if (!v2Open(w, v2GenerationProject(project), v2GenerationFixture("trust.json"))
         || !v2WaitFor([&] { return w.isV2GenerationAvailable(); })) return false;
+    w.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace);
     v2SelectSourceIndex(w, 1);
     return w.findChild<QAction *>("generateSelectedNodeAction")->isEnabled();
 }
@@ -368,6 +368,7 @@ private:
 }
 class BlueprintV2GuiTest : public QObject {
  Q_OBJECT
+ QTemporaryDir settingsDir;
 private slots:
  void malformedOperationSuccessIsRejected_data() {
    QTest::addColumn<QString>("operation");QTest::addColumn<QByteArray>("mutation");
@@ -409,6 +410,89 @@ private slots:
    connect(&w,&MainWindow::v2SaveFinished,&w,[&](bool success){if(!success)return;if(interaction=="nested-preview")editProjectName(w,"new interaction draft");else {QTimer::singleShot(0,&w,[&]{w.findChild<QDialog *>("v2EditValuesDialog")->reject();});w.findChild<QPushButton *>("v2EditValuesButton")->click();}});
    QSignalSpy saved(&w,&MainWindow::v2SaveFinished);{Answers answers({QMessageBox::AcceptRole,QMessageBox::RejectRole});w.openV2Project(QStringLiteral(V2_FIXTURE_DIR));QTRY_COMPARE_WITH_TIMEOUT(saved.size(),1,30000);QTest::qWait(2000);}
    {QCOMPARE(w.projectDirectory(),project.path());QCOMPARE(w.isModified(),interaction=="nested-preview");if(interaction=="nested-preview")QVERIFY(w.windowTitle().contains("new interaction draft"));}QCOMPARE(loaded.size(),2);
+ }
+ void naturalLanguagePropertiesReachGeneration_data() {
+   QTest::addColumn<int>("index");
+   QTest::addColumn<QString>("description");
+   QTest::newRow("logic") << 1 << QStringLiteral("生成问候语并把计数设为 2\n包含 \"Qt\"");
+   QTest::newRow("page") << 2 << QStringLiteral("在窗口中央显示问候语和次数\n显示 \"Qt\"");
+ }
+ void naturalLanguagePropertiesReachGeneration() {
+   QFETCH(int, index);
+   QFETCH(QString, description);
+   QTemporaryDir project, workspace;
+   V2DeferredClient *client = nullptr;
+   MainWindow w([&](const AiProviderSettings &, QObject *parent) {
+       client = new V2DeferredClient(parent);
+       return client;
+   });
+   configure(w);
+   // The legacy P2B trust fixture accepts any properties but declares no editable keys.
+   // Use the shipped declarations and document in an ordinary temporary project.
+   QTemporaryDir declarations;
+   const QString trust = declarations.filePath("trust.json");
+   const auto catalog = read(":/qt-editor-catalog/trust.json");
+   QVERIFY(!catalog.isEmpty());
+   auto document = QJsonDocument::fromJson(read(v2GenerationFixture("blueprint.json"))).object();
+   document["pluginLocks"] = QJsonDocument::fromJson(catalog).object()["trustedLocks"];
+   write(project.filePath("blueprint.json"), QJsonDocument(document).toJson());
+   write(trust, catalog);
+   QVERIFY(v2Open(w, project.path(), trust));
+   QTRY_VERIFY_WITH_TIMEOUT(w.isV2GenerationAvailable(), 20000);
+   auto *button = w.findChild<QPushButton *>("v2EditValuesButton");
+   auto *panel = w.findChild<QPlainTextEdit *>("v2Properties");
+   QVERIFY(button && panel);
+   QTRY_VERIFY_WITH_TIMEOUT(button->isEnabled(), 10000);
+   for (const int endpoint : {0, 3}) {
+       v2SelectSourceIndex(w, endpoint);
+       QTimer::singleShot(0, &w, [&] {
+           auto *dialog = w.findChild<QDialog *>("v2EditValuesDialog");
+           QVERIFY(dialog);
+           const bool hasDescription = dialog->findChild<QPlainTextEdit *>("v2DescriptionEdit");
+           dialog->reject();
+           QVERIFY(!hasDescription);
+       });
+       button->click();
+   }
+   v2SelectSourceIndex(w, index);
+   const QString original = panel->toPlainText();
+   QTimer::singleShot(0, &w, [&] {
+       auto *dialog = w.findChild<QDialog *>("v2EditValuesDialog");
+       QVERIFY(dialog);
+       auto *edit = dialog->findChild<QPlainTextEdit *>("v2DescriptionEdit");
+       auto *advanced = dialog->findChild<QCheckBox *>("v2AdvancedFields");
+       auto *port = dialog->findChild<QLineEdit *>("v2Port_0");
+       if (!edit || !advanced || !port || port->isVisible()) {
+           dialog->reject();
+           QFAIL("Expected description with collapsed port settings");
+       }
+       advanced->click();
+       const bool expanded = port->isVisible();
+       advanced->click();
+       edit->setPlainText(description);
+       dialog->findChild<QPushButton *>("v2ApplyPreviewButton")->click();
+       QVERIFY(expanded);
+   });
+   button->click();
+   QVERIFY(panel->toPlainText().contains(description));
+   QVERIFY(w.canUndoV2());
+   w.undoV2();
+   QCOMPARE(panel->toPlainText(), original);
+   w.redoV2();
+   QVERIFY(panel->toPlainText().contains(description));
+   QVERIFY(!client);
+   QVERIFY(w.saveProject());
+   QTRY_VERIFY_WITH_TIMEOUT(!w.isModified(), 30000);
+   QVERIFY(v2Open(w, project.path(), trust));
+   QTRY_VERIFY_WITH_TIMEOUT(w.isV2GenerationAvailable(), 20000);
+   w.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
+   v2SelectSourceIndex(w, index);
+   QVERIFY(panel->toPlainText().contains(description));
+   QVERIFY(!client);
+   w.findChild<QAction *>("generateSelectedNodeAction")->trigger();
+   QTRY_VERIFY(client);
+   const auto quoted = QJsonDocument(QJsonArray{description}).toJson(QJsonDocument::Compact);
+   QVERIFY(client->request.prompt.contains(QString::fromUtf8(quoted.mid(1, quoted.size() - 2))));
  }
  void typedFieldsRoundTripJsonWithoutTouchingOtherScalars() {
    const QJsonArray properties{
@@ -579,6 +663,8 @@ private slots:
    QTemporaryDir project,trust;auto doc=blueprint();auto nodes=doc["nodes"].toArray();auto first=nodes[0].toObject();first["properties"]=QJsonObject{{"label",17}};nodes[0]=first;nodes.append(first);doc["nodes"]=nodes;const auto original=QJsonDocument(doc).toJson();write(project.filePath("blueprint.json"),original);MainWindow w;configure(w);QSignalSpy loaded(&w,&MainWindow::v2LoadFinished);w.openV2Project(project.path(),bundle(trust));QTRY_COMPARE_WITH_TIMEOUT(loaded.size(),1,20000);QVERIFY(w.findChild<QPlainTextEdit *>("v2Diagnostics")->toPlainText().contains("NODE_PROPERTIES"));
    auto *view=w.findChild<QGraphicsView *>("v2GraphicsView");for(auto *item:view->scene()->items())if(item->data(0).isValid())item->setSelected(item->data(0).toInt()==0);
    QTimer::singleShot(0,&w,[&]{auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");QVERIFY(dialog->findChild<QLineEdit *>("v2Property_0"));for(auto *item:view->scene()->items())if(item->data(0).isValid())item->setSelected(item->data(0).toInt()==3);dialog->findChild<QComboBox *>("v2PropertyType_0")->setCurrentIndex(0);dialog->findChild<QLineEdit *>("v2Property_0")->setText("repaired first");dialog->findChild<QPushButton *>("v2ApplyPreviewButton")->click();});w.findChild<QPushButton *>("v2EditValuesButton")->click();QVERIFY(w.isModified());QCOMPARE(read(project.filePath("blueprint.json")),original);
+   QVERIFY(!w.findChild<QPlainTextEdit *>("v2Properties")->toPlainText().contains("sourceIndex"));
+   w.findChild<QCheckBox *>("v2DeveloperInfo")->click();
    auto snapshot=w.findChild<QPlainTextEdit *>("v2Properties")->toPlainText();QVERIFY(snapshot.contains("17"));QVERIFY(snapshot.contains("sourceIndex\": 3"));QVERIFY(w.saveProject());QTRY_VERIFY_WITH_TIMEOUT(!w.isModified(),30000);auto after=QJsonDocument::fromJson(read(project.filePath("blueprint.json"))).object()["nodes"].toArray();QCOMPARE(after[0].toObject()["properties"].toObject()["label"].toString(),QString("repaired first"));QCOMPARE(after[3].toObject()["properties"].toObject()["label"].toInt(),17);
  }
  void chineseEditFormAndPolicyPermissions() {
@@ -618,7 +704,14 @@ private slots:
  }
  void initTestCase() {
    QVERIFY2(QFileInfo::exists(QStringLiteral(V2_NODE_EXECUTABLE)) && QFileInfo::exists(QStringLiteral(V2_READER_ENTRY)), "Blueprint reader runtime is required");
-   QCoreApplication::setOrganizationName("BlueprintV2Tests"); QCoreApplication::setApplicationName("BlueprintV2Tests"); QSettings().clear();
+   // Concurrent builds must not clear another review's confirmed provider.
+   QVERIFY(settingsDir.isValid());
+   QSettings::setDefaultFormat(QSettings::IniFormat);
+   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+   QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settingsDir.path());
+   QCoreApplication::setOrganizationName("BlueprintV2Tests");
+   QCoreApplication::setApplicationName("BlueprintV2Tests");
+   QVERIFY(QSettings().fileName().startsWith(settingsDir.path() + '/'));
  }
  void init() {QSettings().clear();}
  void successfulPreviewRetiresOnlyThePreviousCheckMessage() {
@@ -770,6 +863,10 @@ private slots:
    for(auto *item:view->scene()->items()) if(item->data(0).isValid()) QVERIFY(view->viewport()->rect().contains(view->mapFromScene(item->sceneBoundingRect().center())));
    for(auto *item:view->scene()->items()) if(item->data(0).isValid() && item->data(0).toInt()==0) { view->ensureVisible(item);QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,view->mapFromScene(item->sceneBoundingRect().center()));break; }
    auto *properties=w.findChild<QPlainTextEdit *>("v2Properties"); QVERIFY(properties->isReadOnly());
+   QVERIFY(!properties->toPlainText().contains("sourceIndex"));
+   QVERIFY(!properties->toPlainText().contains("org.example.pipeline/Reading@1"));
+   QVERIFY(properties->toPlainText().contains("温度"));
+   w.findChild<QCheckBox *>("v2DeveloperInfo")->click();
    QVERIFY(properties->toPlainText().contains("\"kind\": \"known\"")); QVERIFY(properties->toPlainText().contains("温度"));
    QVERIFY(properties->toPlainText().contains("org.example.pipeline/Reading@1"));
    auto *diagnostics=w.findChild<QPlainTextEdit *>("v2Diagnostics"); QVERIFY(diagnostics->isReadOnly());
@@ -823,7 +920,7 @@ private slots:
    }
    QCOMPARE(nodes,3); QVERIFY(first);
    QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,view->mapFromScene(first->sceneBoundingRect().center()));
-   auto *properties=w.findChild<QPlainTextEdit *>("v2Properties"); QVERIFY(properties->toPlainText().contains("source"));
+   auto *properties=w.findChild<QPlainTextEdit *>("v2Properties"); QVERIFY(properties->toPlainText().contains("温度"));
    properties->selectAll(); properties->copy(); QCOMPARE(QApplication::clipboard()->text(),properties->toPlainText());
    const qreal scale=view->transform().m11(); const QPoint center=view->viewport()->rect().center();
    QWheelEvent zoom(center,view->viewport()->mapToGlobal(center),QPoint(),QPoint(0,120),Qt::NoButton,Qt::ControlModifier,Qt::NoScrollPhase,false);
@@ -907,6 +1004,15 @@ private slots:
    QSignalSpy done(&w,&MainWindow::v2LoadFinished);{Answers answer({QMessageBox::RejectRole});w.openV2Project(QStringLiteral(V2_FIXTURE_DIR));QTRY_COMPARE_WITH_TIMEOUT(done.size(),1,20000);QVERIFY(!done[0][0].toBool());}
    QVERIFY(!w.isV2Mode());QVERIFY(workspace->hasUnsavedChanges());QCOMPARE(read(temp.filePath("generated-project/note.txt")),QByteArray("saved"));
    {Answers answer({QMessageBox::DestructiveRole});w.openV2Project(QStringLiteral(V2_FIXTURE_DIR));QTRY_COMPARE_WITH_TIMEOUT(done.size(),2,20000);QVERIFY(done[1][0].toBool());}
+   QVERIFY(workspace->workspacePath().isEmpty());
+   QVERIFY(preview->toPlainText().isEmpty());
+   QVERIFY(preview->isReadOnly());
+   QVERIFY(!workspace->hasUnsavedChanges());
+   QVERIFY(!workspace->saveCurrentFile());
+   // Explicitly reopen the source to exercise the V2 save guard after the project switch.
+   QVERIFY(workspace->setWorkspacePath(temp.path()));
+   workspace->openFile("note.txt");
+   QCOMPARE(preview->toPlainText(), QStringLiteral("saved"));
    QVERIFY(preview->isReadOnly());QVERIFY(!workspace->saveCurrentFile());QVERIFY(workspace->findChild<QLabel *>("workspaceBrowserStatus")->text().contains("Read-only"));
    preview->insertPlainText("programmatic stale edit");QVERIFY(workspace->hasUnsavedChanges());QVERIFY(!workspace->saveCurrentFile());QCOMPARE(read(temp.filePath("generated-project/note.txt")),QByteArray("saved"));preview->setPlainText("saved");preview->document()->setModified(false);
  }
@@ -1112,10 +1218,13 @@ private slots:
    v2SendHeldMouseMove(graphics, start + QPoint(90, 60), Qt::LeftButton);
    // Mid-drag, before release: the node has moved and connected edge geometry follows.
    QVERIFY2(source->pos() != before, "a real drag must move the node");
-   bool edgeFollowed = false;
-   for (auto it = linesBefore.cbegin(); it != linesBefore.cend(); ++it)
-     if (it.key()->line() != it.value()) edgeFollowed = true;
-   QVERIFY2(edgeFollowed, "edge geometry must update during the drag, before release");
+   // Wait for the scene's 16 ms routing timer with the mouse still held.
+   const auto edgeFollowed = [&] {
+     for (auto it = linesBefore.cbegin(); it != linesBefore.cend(); ++it)
+       if (it.key()->line() != it.value()) return true;
+     return false;
+   };
+   QTRY_VERIFY_WITH_TIMEOUT(edgeFollowed(), 500);
    QVERIFY(w.isV2LayoutModified());
    QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, start + QPoint(90, 60));
    const QPointF after = source->pos();
@@ -1853,8 +1962,8 @@ private slots:
    flow["target"] = edges.at(2).toObject().value("target");
    source["edges"] = QJsonArray{flow};
    write(project.filePath("blueprint.json"), QJsonDocument(source).toJson());
-   w.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QVERIFY(v2Open(w, project.path(), v2GenerationFixture("trust.json")));
+   w.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QTRY_VERIFY_WITH_TIMEOUT(w.isV2GenerationAvailable(), 30000);
    auto *plan = w.findChild<QAction *>("generationPlanAction");
    QVERIFY(plan && plan->isEnabled());
@@ -2151,6 +2260,8 @@ private slots:
    QVERIFY(retry && retry->isVisible() && retry->isEnabled());
    QPointer<QComboBox> versions = w.findChild<QComboBox *>("reviewVersionCombo");
    QVERIFY(versions && versions->count() == 1);
+   if (resumed)
+       QCOMPARE(QSettings().value("ai/endpoint").toString(), QStringLiteral("https://other.example.invalid/chat"));
    retry->click();
    QCOMPARE(requests, (QStringList{"compute", "compute"}));
    if (resumed) QCOMPARE(lastProvider.endpoint.host(), QStringLiteral("other.example.invalid"));
@@ -2256,8 +2367,8 @@ private slots:
    MainWindow first(factory), other(factory);
    QVERIFY(prepareGeneration(first, project, workspace.path()));
    configure(other);
-   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QVERIFY(v2Open(other, project.path(), v2GenerationFixture("trust.json")));
+   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QTRY_VERIFY_WITH_TIMEOUT(other.isV2GenerationAvailable(), 20000);
    v2SelectSourceIndex(other, 1);
    QVERIFY(v2UseGenerationPlan(first, [](const PlanControls &ui) { ui.start->click(); }));
@@ -2332,8 +2443,8 @@ private slots:
    MainWindow first(factory(requests)), other(factory(otherRequests));
    QVERIFY(prepareGeneration(first, project, workspace.path()));
    configure(other);
-   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QVERIFY(v2Open(other, project.path(), v2GenerationFixture("trust.json")));
+   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QTRY_VERIFY_WITH_TIMEOUT(other.isV2GenerationAvailable(), 20000);
    v2SelectSourceIndex(other, 2);
    const auto resolveResult = [&](bool rejectOnly = false) {
@@ -2401,8 +2512,8 @@ private slots:
    MainWindow other([](const AiProviderSettings &, QObject *parent) { return new V2CandidateClient(parent); });
    QVERIFY(prepareGeneration(first, project, workspace.path()));
    configure(other);
-   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QVERIFY(v2Open(other, project.path(), v2GenerationFixture("trust.json")));
+   other.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
    QTRY_VERIFY_WITH_TIMEOUT(other.isV2GenerationAvailable(), 20000);
    v2SelectSourceIndex(other, 1);
    QVERIFY(v2UseGenerationPlan(first, [](const PlanControls &ui) { ui.start->click(); }));
@@ -2497,11 +2608,11 @@ private slots:
    const QByteArray original = read(project.filePath(QStringLiteral("blueprint.json")));
    MainWindow w([&](const AiProviderSettings &, QObject *parent) { return new V2CandidateClient(parent); });
    configure(w);
-   w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
    QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
    QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
    w.openV2Project(projectDir, v2GenerationFixture(QStringLiteral("trust.json")));
    QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+   w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
    QVERIFY(loaded.constFirst().at(0).toBool());
    QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
    QVERIFY2(compiled.constFirst().at(0).toBool(), qPrintable(w.v2CompileError()));
@@ -2690,11 +2801,11 @@ private slots:
        return client;
      });
      configure(w);
-     w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
      QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
      QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
      w.openV2Project(projectDir, v2GenerationFixture(QStringLiteral("trust.json")));
      QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+     w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
      QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
      QVERIFY(compiled.constFirst().at(0).toBool());
      v2SelectSourceIndex(w, 1);
@@ -2722,11 +2833,11 @@ private slots:
      return client;
    });
    configure(w);
-   w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
    QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
    QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
    w.openV2Project(firstDir, v2GenerationFixture(QStringLiteral("trust.json")));
    QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+   w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspace.path());
    QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
    QVERIFY(compiled.constFirst().at(0).toBool());
    v2SelectSourceIndex(w, 1);

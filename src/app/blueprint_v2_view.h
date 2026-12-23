@@ -161,6 +161,7 @@ private:
     QGraphicsScene *m_scene = nullptr;
     QGraphicsView *m_view = nullptr;
     QLabel *m_portDragHint = nullptr;
+    QCheckBox *m_developerInfo = nullptr;
     QLabel *m_propertiesTitle = nullptr;
     QPlainTextEdit *m_properties = nullptr;
     QPlainTextEdit *m_diagnostics = nullptr;

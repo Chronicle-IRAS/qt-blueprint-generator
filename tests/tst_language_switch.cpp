@@ -34,6 +34,7 @@ private slots:
     void switchesBetweenEnglishAndChineseAndPersistsChoice();
     void generationActionsFollowTheLanguageSwitch();
     void workspaceBrowseFollowsTheLanguageSwitch();
+    void buildAndExportMessagesKeepTranslatedLineBreaks();
 
 private:
     QTemporaryDir m_settingsDirectory;
@@ -53,6 +54,22 @@ void LanguageSwitchTest::initTestCase()
 void LanguageSwitchTest::cleanupTestCase()
 {
     QSettings().clear();
+}
+
+void LanguageSwitchTest::buildAndExportMessagesKeepTranslatedLineBreaks()
+{
+    MainWindow window;
+    QVERIFY(window.setLanguage(QStringLiteral("zh_CN")));
+    for (const char *source : {
+             "Choose an export directory outside the build directory.\n",
+             "Check the CMake executable in Advanced settings.\n",
+             "Install a C++ compiler and build tool, add them to PATH and select a matching generator.\n",
+             "Qt 6 was not found. Set Qt installation in Advanced settings.\n",
+             "Build finished successfully.\n"}) {
+        const auto text = QCoreApplication::translate("MainWindow", source);
+        QVERIFY2(!text.trimmed().isEmpty() && text != QString::fromLatin1(source), source);
+        QVERIFY2(text.endsWith(QLatin1Char('\n')) && !text.contains(QStringLiteral("\\n")), source);
+    }
 }
 
 void LanguageSwitchTest::workspaceBrowseFollowsTheLanguageSwitch()

@@ -48,9 +48,10 @@ bool prepare(MainWindow &window, const QString &workspace)
 {
     auto *directory = new QTemporaryDir;
     QObject::connect(&window, &QObject::destroyed, [directory] { delete directory; });
-    window.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace);
     window.show();
-    return EditorFixture::install(window, directory->path()) && EditorFixture::selectNode(window, 1);
+    if (!EditorFixture::install(window, directory->path())) return false;
+    window.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace);
+    return EditorFixture::selectNode(window, 1);
 }
 QByteArray readFile(const QString &path)
 {
@@ -113,8 +114,7 @@ private slots:
         auto *browser = window.findChild<WorkspaceBrowserWidget *>();
         QVERIFY(path && browse && browser);
         const QString inputBeforeDialog = path->text();
-        QVERIFY(!inputBeforeDialog.isEmpty());
-        QCOMPARE(inputBeforeDialog, QDir::currentPath());
+        QVERIFY(inputBeforeDialog.isEmpty());
         QVERIFY(browser->workspacePath().isEmpty());
         path->setFocus(); QApplication::processEvents();
         bool picked = false;

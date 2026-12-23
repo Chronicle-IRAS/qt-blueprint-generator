@@ -4,6 +4,7 @@
 #include <QHeaderView>
 #include <QListWidget>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSplitter>
 #include <QTableWidget>
 #include <QPushButton>
@@ -128,11 +129,18 @@ private slots:
         auto *dock = window.findChild<QDockWidget *>("buildExportDock");
         QVERIFY(dock);
         dock->show();
-        // The form measures its directory rows after the style's layout request.
-        QTRY_COMPARE(scroll->maximumHeight(), scroll->widget()->sizeHint().height());
+        auto *advanced = window.findChild<QPushButton *>("advancedBuildButton");
+        auto *target = window.findChild<QLineEdit *>("exportTargetEdit");
+        QVERIFY(advanced && target && !scroll->isVisible());
+        advanced->click();
+        QTRY_VERIFY(scroll->isVisible() && scroll->verticalScrollBar()->maximum() > 0);
+        // Three directory rows fit without scrolling. Extra build settings
+        // stay in the scroll area instead of displacing the canvas.
+        auto *row = target->parentWidget();
+        QTRY_VERIFY(scroll->viewport()->rect().contains(QRect(row->mapTo(scroll->viewport(), QPoint()), row->size())));
         QVERIFY(scroll->maximumHeight() <= 112);
-        QTRY_VERIFY(scroll->viewport()->height() >= scroll->widget()->sizeHint().height());
-        QVERIFY(dock->height() <= 280);
+        // Resizing the scroll area queues a second layout pass in QMainWindow.
+        QTRY_VERIFY(dock->height() <= 280);
         // Native Windows may constrain the requested size to the available screen.
         QVERIFY(window.centralWidget()->height() >= window.height() - 380);
         auto *action = window.findChild<QAction *>("generateSelectedNodeAction");

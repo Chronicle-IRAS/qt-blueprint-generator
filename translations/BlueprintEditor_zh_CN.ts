@@ -62,6 +62,8 @@
         <message><source>Apply preview (not saved)</source><translation>应用预览（未保存）</translation></message>
         <message><source>Cancel</source><translation>取消</translation></message>
         <message><source>Validating preview…</source><translation>正在验证预览…</translation></message>
+        <message><source>Advanced settings</source><translation>高级设置</translation></message>
+        <message><source>Apply updates the blueprint. Save the project to write changes to disk.</source><translation>应用后会更新蓝图，保存工程才会写入磁盘。</translation></message>
     </context>
     <context>
         <name>BlueprintV2ProjectDialog</name>
@@ -98,6 +100,13 @@
         <message><source>Supported targets: %1</source><translation>支持的目标：%1</translation></message>
         <message><source>No trusted targets are available. Select the built-in Qt library or a trusted external JSON file.</source><translation>没有可用的可信目标。请选择内置 Qt 节点库或可信的外部 JSON 文件。</translation></message>
         <message><source>%1 target(s), %2 node type(s) available.</source><translation>有 %1 个目标和 %2 种节点可用。</translation></message>
+        <message><source>Project location: %1</source><translation>工程位置：%1</translation></message>
+        <message><source>Enter a project ID in Advanced settings.</source><translation>请在高级设置中填写工程 ID。</translation></message>
+        <message><source>Enter a project name.</source><translation>请输入工程名称。</translation></message>
+        <message><source>Folder name</source><translation>文件夹名称</translation></message>
+        <message><source>Advanced settings</source><translation>高级设置</translation></message>
+        <message><source>Parent folder</source><translation>父目录</translation></message>
+        <message><source>Choose a parent folder</source><translation>选择父目录</translation></message>
     </context>
     <context>
         <name>BlueprintV2Reader</name>
@@ -114,6 +123,7 @@
     <context>
         <name>BlueprintV2View</name>
         <message><source>Press Enter to add a node when only one match remains.</source><translation>只有一个搜索结果时，按回车即可添加节点。</translation></message>
+        <message><source>A connection is blocked. Move overlapping cards apart.</source><translation>连线受阻，请移开重叠的节点卡片。</translation></message>
         <message><source>Find node</source><translation>查找节点</translation></message>
         <message><source>Find a node on the canvas (%1)</source><translation>在画布中查找节点（%1）</translation></message>
         <message><source>Fit all nodes in view (Home)</source><translation>让所有节点适应视图（Home）</translation></message>
@@ -209,6 +219,16 @@ Read-only snapshot
         <message><source>Diagnostics</source><translation>诊断</translation></message>
         <message><source>No diagnostics.</source><translation>无诊断。</translation></message>
         <message><source>Relationships</source><translation>关系</translation></message>
+        <message><source>%1 nodes selected</source><translation>已选中 %1 个节点</translation></message>
+        <message><source>Unknown node · read-only</source><translation>未知节点 · 只读</translation></message>
+        <message><source>Developer information</source><translation>开发者信息</translation></message>
+        <message><source>Data in</source><translation>数据输入</translation></message>
+        <message><source>Data out</source><translation>数据输出</translation></message>
+        <message><source>Execute in</source><translation>执行输入</translation></message>
+        <message><source>Execute out</source><translation>执行输出</translation></message>
+        <message><source>The startup flow ends here</source><translation>启动流程到这里结束</translation></message>
+        <message><source>Execution starts here</source><translation>从这里开始执行</translation></message>
+        <message><source>Unknown node</source><translation>未知节点</translation></message>
     </context>
     <context>
         <name>CandidateReviewDialog</name>
@@ -453,7 +473,6 @@ Read-only snapshot
         <message><source>Offline example — AI generation disabled</source><translation>离线示例 · AI 生成已禁用</translation></message>
         <message><source>Review Compute</source><translation>审阅计算模块</translation></message>
         <message><source>Review Result</source><translation>审阅结果页</translation></message>
-        <message><source>CMake options</source><translation>CMake 选项</translation></message>
         <message><source>Open build folder</source><translation>打开构建目录</translation></message>
         <message><source>Opening project…</source><translation>正在打开工程…</translation></message>
         <message><source>%1 must be an absolute directory path.</source><translation>%1 必须是绝对目录路径。</translation></message>
@@ -630,6 +649,32 @@ Read-only snapshot
         <message><source>Export finished successfully.
 </source><translation>导出成功。
 </translation></message>
+        <message><source>Choose an export directory outside the build directory.
+</source><translation>请选择构建目录以外的导出目录。
+</translation></message>
+        <message><source>Open a project or choose a workspace in Advanced settings.</source><translation>请打开工程，或在高级设置中选择工作区。</translation></message>
+        <message><source>%1 · %2 · Next: %3</source><translation>%1 · %2 · 下一步：%3</translation></message>
+        <message><source>Review the generation plan, then build</source><translation>查看生成计划，完成审阅后构建</translation></message>
+        <message><source>Review the example files, then build</source><translation>审阅示例文件后构建</translation></message>
+        <message><source>Prepare output folders</source><translation>准备输出目录</translation></message>
+        <message><source>Save and check (F5)</source><translation>保存并检查 (F5)</translation></message>
+        <message><source>Run or export the project</source><translation>运行或导出工程</translation></message>
+        <message><source>Export project</source><translation>导出工程</translation></message>
+        <message><source>Copy path</source><translation>复制路径</translation></message>
+        <message><source>Open folder</source><translation>打开目录</translation></message>
+        <message><source>Advanced settings</source><translation>高级设置</translation></message>
+        <message><source>Check the CMake executable in Advanced settings.
+</source><translation>请在高级设置中检查 CMake 可执行文件。
+</translation></message>
+        <message><source>Install a C++ compiler and build tool, add them to PATH and select a matching generator.
+</source><translation>请安装 C++ 编译器和构建工具，将它们加入 PATH 并选择匹配的生成器。
+</translation></message>
+        <message><source>Qt 6 was not found. Set Qt installation in Advanced settings.
+</source><translation>未找到 Qt 6，请在高级设置中指定 Qt 安装目录。
+</translation></message>
+        <message><source>Qt installation</source><translation>Qt 安装目录</translation></message>
+        <message><source>Generator</source><translation>生成器</translation></message>
+        <message><source>Enter a CMake generator name such as Ninja, without command-line options.</source><translation>请填写 CMake 生成器名称，例如 Ninja，无需添加命令行参数。</translation></message>
     </context>
     <context>
         <name>ProjectExporter</name>
@@ -713,5 +758,14 @@ Read-only snapshot
         <message><source>Read-only preview — protected external code.</source><translation>只读预览 — 受保护的外部代码。</translation></message>
         <message><source>Read-only preview — protection metadata is unavailable.</source><translation>只读预览 — 保护元数据不可用。</translation></message>
         <message><source> Modified.</source><translation> 已修改。</translation></message>
+    </context>
+    <context>
+        <name>ProjectPaths</name>
+        <message><source>Cannot create the workspace. Check folder permissions.</source><translation>无法创建工作区，请检查目录权限。</translation></message>
+        <message><source>Cannot create the project folder. Check permissions and try again.</source><translation>无法创建工程目录，请检查权限后重试。</translation></message>
+        <message><source>That folder already exists. Choose a different folder name.</source><translation>文件夹已存在，请换一个名称。</translation></message>
+        <message><source>Choose a parent outside an existing project.</source><translation>请选择已有工程之外的父目录。</translation></message>
+        <message><source>Choose an existing writable parent folder.</source><translation>请选择已存在且可写的父目录。</translation></message>
+        <message><source>Enter a valid single folder name in Advanced settings.</source><translation>请在高级设置中输入有效的单级文件夹名称。</translation></message>
     </context>
 </TS>

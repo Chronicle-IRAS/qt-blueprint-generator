@@ -293,7 +293,13 @@ private slots:
         source->setCurrentIndex(source->findData(QStringLiteral("external")));
         trust->setText(trustPath);
         dialog.show();
-        QVERIFY(trust->isVisible());
+        QVERIFY(!trust->isVisible());
+        dialog.findChild<QPushButton *>("v2ProjectAdvanced")->click();
+        auto *folder = dialog.findChild<QLineEdit *>("v2ProjectFolderEdit");
+        QVERIFY(folder && trust->isVisible());
+        QVERIFY(!create->isEnabled());
+        folder->setText("Project One");
+        folder->setModified(true);
         QVERIFY(waitUntil([&] { return create->isEnabled(); }));
         QSignalSpy accepted(&dialog, &QDialog::accepted);
         const auto checkBlocked = [&] {
@@ -330,7 +336,7 @@ private slots:
         targets->setCurrentIndex(0);
         QVERIFY(create->isEnabled());
         // The directory may have changed after the button was enabled.
-        write(project.filePath(QStringLiteral(".hidden")), QByteArrayLiteral("keep"));
+        QVERIFY(QDir(project.path()).mkdir("Project One"));
         create->click();
         checkBlocked();
         QTemporaryDir replacement;
@@ -360,42 +366,52 @@ private slots:
         directory->setText(project.path());
         QVERIFY(waitUntil([&] { return create->isEnabled(); }));
 
-        // The user clears the selected directory in the file manager.
-        const auto hidden = project.filePath(".hidden");
-        write(hidden, "keep");
-        create->click();
-        QVERIFY(dialog.isVisible() && !create->isEnabled());
-        QCOMPARE(read(hidden), QByteArray("keep"));
         const auto returnToDialog = [&] {
             QEvent activate(QEvent::WindowActivate);
             QCoreApplication::sendEvent(&dialog, &activate);
         };
-        QVERIFY(QFile::remove(hidden));
+        auto *hint = dialog.findChild<QLabel *>("v2ProjectLocation");
+        QVERIFY(hint && hint->isVisible());
+        const auto destination = project.filePath("My Project");
+        QCOMPARE(dialog.folderName(), QStringLiteral("My Project"));
+        const auto location = hint->text();
+        QVERIFY(location.contains(QDir::toNativeSeparators(destination)));
+
+        // A sibling file is harmless. Only the proposed destination must be new.
+        const auto hidden = project.filePath(".hidden");
+        write(hidden, "keep");
+        QVERIFY(QDir().mkdir(destination));
+        returnToDialog();
+        QVERIFY(!create->isEnabled());
+        QVERIFY(!hint->text().isEmpty() && hint->text() != location);
+        QVERIFY(QDir().rmdir(destination));
         returnToDialog();
         QVERIFY(create->isEnabled());
+        QCOMPARE(hint->text(), location);
         QCOMPARE(dialog.directory(), project.path());
+        QCOMPARE(dialog.projectName(), QStringLiteral("My Project"));
+        QCOMPARE(dialog.projectId(), QStringLiteral("chosen-id"));
+        QCOMPARE(dialog.targetId(), QStringLiteral("org.blueprint.qt/widgets"));
+
+        // The first activation after a failed creation must still show the reason.
+        const auto creationError = QStringLiteral("Cannot create the project folder.");
+        dialog.showCreationError(creationError);
+        returnToDialog();
+        QCOMPARE(hint->text(), creationError);
 
         const auto missing = project.filePath("child");
         directory->setText(missing);
         QVERIFY(!create->isEnabled());
-        auto *hint = dialog.findChild<QLabel *>("v2ProjectDirectoryHint");
-        QVERIFY(hint && hint->isVisible());
-        const auto missingHint = hint->text();
+        QVERIFY(!hint->text().isEmpty() && hint->text() != creationError);
         QVERIFY(QDir().mkdir(missing));
-        write(QDir(missing).filePath(".hidden"), "keep");
         returnToDialog();
-        QVERIFY(!create->isEnabled() && hint->isVisible());
-        QVERIFY(!hint->text().isEmpty() && hint->text() != missingHint);
-        QVERIFY(QFile::remove(QDir(missing).filePath(".hidden")));
-        returnToDialog();
-        QVERIFY(create->isEnabled() && !hint->isVisible());
+        QVERIFY(create->isEnabled());
         QCOMPARE(dialog.directory(), missing);
-        QCOMPARE(dialog.projectName(), QStringLiteral("My Project"));
-        QCOMPARE(dialog.projectId(), QStringLiteral("chosen-id"));
-        QCOMPARE(dialog.targetId(), QStringLiteral("org.blueprint.qt/widgets"));
+        QVERIFY(hint->text().contains(QDir::toNativeSeparators(QDir(missing).filePath("My Project"))));
         create->click();
         QCOMPARE(dialog.result(), int(QDialog::Accepted));
         QVERIFY(QDir(missing).isEmpty());
+        QCOMPARE(read(hidden), QByteArray("keep"));
     }
 
     void projectDialogKeepsExactExternalBundlePath() {

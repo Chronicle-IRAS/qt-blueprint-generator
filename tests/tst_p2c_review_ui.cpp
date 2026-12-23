@@ -1397,7 +1397,6 @@ private slots:
         auto openAndCompileV2 = [&](MainWindow &w) -> bool {
             w.setLanguage(QStringLiteral("en"));
             w.setV2ReaderConfiguration(nodeExe, readerEntry, 20000);
-            w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspaceDir.path());
             w.show();
             QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
             QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
@@ -1408,6 +1407,7 @@ private slots:
             if (!loaded.constFirst().at(0).toBool()) {
                 return false;
             }
+            w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspaceDir.path());
             if (!waitForCondition([&] { return compiled.size() >= 1; }, 30000)) {
                 return false;
             }

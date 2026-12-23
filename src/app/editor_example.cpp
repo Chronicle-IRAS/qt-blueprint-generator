@@ -1,5 +1,6 @@
 #include "app/editor_example.h"
 
+#include "app/blueprint_v2_project_dialog.h"
 #include "blueprint/blueprint_document.h"
 #include "generation/generation_service.h"
 #include "generation/project_scaffolder.h"
@@ -11,13 +12,14 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QResource>
 #include <QTemporaryDir>
 
 // Q_INIT_RESOURCE needs a global namespace reference when linked from a static library.
-static QByteArray exampleResource(const QString &relative)
+static QByteArray legacyResource(const QString &relative)
 {
     static const bool initialized = [] {
         Q_INIT_RESOURCE(offline_editor_example);
@@ -33,6 +35,27 @@ static QByteArray exampleResource(const QString &relative)
 
 namespace EditorExample {
 namespace {
+QByteArray exampleResource(const QString &relative)
+{
+    if (relative != "trust.json" && relative != "blueprint.json")
+        return legacyResource(relative);
+
+    QFile catalog(BlueprintV2ProjectDialog::builtInBundlePath());
+    if (!catalog.open(QIODevice::ReadOnly))
+        return {};
+    const auto bundle = catalog.readAll();
+    const auto locks = QJsonDocument::fromJson(bundle).object().value("trustedLocks").toArray();
+    if (catalog.error() != QFileDevice::NoError || locks.isEmpty())
+        return {};
+    if (relative == "trust.json")
+        return bundle;
+
+    auto blueprint = QJsonDocument::fromJson(legacyResource(relative)).object();
+    if (blueprint.isEmpty())
+        return {};
+    blueprint.insert("pluginLocks", locks);
+    return WorkspaceIo::json(blueprint);
+}
 const auto entries = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System;
 const auto marker = QStringLiteral(".qtblueprint-offline-example.json");
 
@@ -67,9 +90,8 @@ bool writeResource(const QString &source, const QString &destination)
         && file.write(bytes) == bytes.size() && file.flush();
 }
 
-bool unchanged(const QString &path, const QString &resource)
+bool unchanged(const QString &path, const QByteArray &bytes)
 {
-    const auto bytes = exampleResource(resource);
     QFile file(path);
     return !bytes.isEmpty() && QFileInfo(path).isFile() && file.open(QIODevice::ReadOnly)
         && file.size() == bytes.size() && file.read(bytes.size()) == bytes;
@@ -80,6 +102,7 @@ bool insideProject(QDir dir)
     do {
         const auto names = dir.entryList(entries);
         if (names.contains("blueprint.json", Qt::CaseInsensitive)
+            || dir.exists("blueprint/blueprint.json")
             || names.contains("generation-manifest.json", Qt::CaseInsensitive)
             || (dir.exists("src/contracts/blueprint.json") && dir.exists("src/contracts/source-blueprint.json")))
             return true;
@@ -170,7 +193,9 @@ std::optional<Paths> pairedPaths(const QString &project)
     // Older examples and copied pairs have no matching directory IDs. A
     // matching blueprint alone is also a perfectly ordinary editable fixture.
     if (WorkspaceIo::checkPath(root.path(), "trust.json", nullptr)
-        && unchanged(paths.bundle, "trust.json") && hasOfflineBatches(paths.workspace)) {
+        && (unchanged(paths.bundle, exampleResource("trust.json"))
+            || unchanged(paths.bundle, legacyResource("trust.json")))
+        && hasOfflineBatches(paths.workspace)) {
         paths.build.clear();
         paths.exportDirectory.clear();
         return paths;
@@ -188,6 +213,12 @@ QString sourceDigest()
 {
     const auto bytes = exampleResource("blueprint.json");
     return bytes.isEmpty() ? QString() : WorkspaceIo::sha256(bytes);
+}
+
+bool matchesSourceDigest(const QString &digest)
+{
+    return !digest.isEmpty() && (digest == sourceDigest()
+        || digest == WorkspaceIo::sha256(legacyResource("blueprint.json")));
 }
 
 bool checkParentDirectory(const QString &parent, QString *error)
@@ -277,8 +308,8 @@ bool prepareReviews(const Paths &paths, const BlueprintDocument &document,
         || !WorkspaceIo::checkPath(paths.workspace, "generation-manifest.json", error)
         || !QDir(paths.workspace).isReadable() || !QDir(paths.workspace).isEmpty(entries)
         || QDir(paths.project).entryList(entries) != QStringList{"blueprint.json"}
-        || !unchanged(root.filePath("project/blueprint.json"), "blueprint.json")
-        || !unchanged(paths.bundle, "trust.json") || sourceIdentity.isEmpty()
+        || !unchanged(root.filePath("project/blueprint.json"), exampleResource("blueprint.json"))
+        || !unchanged(paths.bundle, exampleResource("trust.json")) || sourceIdentity.isEmpty()
         || document.projectId != "p2b-qt-generation" || document.projectName != "P2B Qt Runtime") {
         return WorkspaceIo::fail(error, QCoreApplication::translate("EditorExample", "The offline example or its workspace changed. Create a fresh example."));
     }

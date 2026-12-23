@@ -23,6 +23,8 @@ public:
     QString targetId() const;
     QJsonObject registry() const;
     void setConfiguration(const QString &node, const QString &entry);
+    QString folderName() const;
+    void showCreationError(const QString &error);
     void accept() override;
 
 protected:
@@ -38,8 +40,10 @@ private:
     BlueprintV2Reader *m_reader = nullptr;
     QLineEdit *m_directory = nullptr;
     QLabel *m_directoryHint = nullptr;
+    QString m_pendingCreationError;
     QLineEdit *m_projectId = nullptr;
     QLineEdit *m_projectName = nullptr;
+    QLineEdit *m_folder = nullptr;
     QString m_suggestedId;
     QComboBox *m_librarySource = nullptr;
     QLineEdit *m_bundle = nullptr;

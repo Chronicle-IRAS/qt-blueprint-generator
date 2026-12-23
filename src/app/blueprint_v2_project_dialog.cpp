@@ -1,3 +1,4 @@
+#include "app/project_paths.h"
 #include "app/blueprint_v2_project_dialog.h"
 #include "app/blueprint_v2_reader.h"
 #include "workspace/workspace_file_policy.h"
@@ -33,32 +34,6 @@ QString suggestProjectId(const QString &name, const QString &suffix) {
     if (stem.endsWith(QLatin1Char('-'))) stem.chop(1);
     if (stem.isEmpty()) stem = QStringLiteral("project");
     return stem + QLatin1Char('-') + suffix;
-}
-
-// Give immediate feedback for common mistakes. The store still checks the
-// full path, its ancestors and the destination again when creating the file.
-QString projectDirectoryIssue(const QString &path) {
-    if (path.isEmpty())
-        return BlueprintV2ProjectDialog::tr("Use Browse to select or create an empty folder, or enter its full path.");
-    QString error;
-    if (!WorkspaceFilePolicy::validatePathSpelling(path, &error)) return error;
-    const QString local = QDir::fromNativeSeparators(path);
-    const auto parts = local.split(QLatin1Char('/'), Qt::SkipEmptyParts);
-    if (!QDir::isAbsolutePath(local) || local.startsWith(QStringLiteral("//")) ||
-        local.startsWith(QLatin1Char(':')) ||
-#ifdef Q_OS_WIN
-        local.mid(1, 2) != QStringLiteral(":/") ||
-#endif
-        parts.contains(QStringLiteral(".")) || parts.contains(QStringLiteral("..")))
-        return BlueprintV2ProjectDialog::tr("Enter the full path of a local folder or use Browse.");
-    const QFileInfo info(local);
-    if (!info.exists())
-        return BlueprintV2ProjectDialog::tr("This folder does not exist. Use Browse to create or select an empty folder.");
-    if (!info.isDir() || info.isSymLink() || !info.isReadable())
-        return BlueprintV2ProjectDialog::tr("Choose a readable local folder that is not a link.");
-    if (!QDir(local).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot))
-        return BlueprintV2ProjectDialog::tr("This folder is not empty. Check for hidden files or choose another empty folder.");
-    return {};
 }
 
 QJsonObject emptyRegistry() {
@@ -117,31 +92,48 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     m_projectId = new QLineEdit(this);
     m_projectId->setObjectName(QStringLiteral("v2ProjectIdEdit"));
     m_projectId->setPlaceholderText(tr("Suggested from the project name"));
-    form->addRow(tr("Project ID"), m_projectId);
 
     auto *directoryRow = new QWidget(this);
     auto *directoryLayout = new QHBoxLayout(directoryRow);
     directoryLayout->setContentsMargins(0, 0, 0, 0);
     m_directory = new QLineEdit(directoryRow);
     m_directory->setObjectName(QStringLiteral("v2ProjectDirectoryEdit"));
-    m_directory->setPlaceholderText(tr("Choose an existing empty folder"));
+    m_directory->setPlaceholderText(tr("Choose a parent folder"));
     auto *directoryBrowse = new QPushButton(tr("Browse..."), directoryRow);
     directoryBrowse->setObjectName(QStringLiteral("v2ProjectDirectoryBrowseButton"));
     directoryLayout->addWidget(m_directory);
     directoryLayout->addWidget(directoryBrowse);
-    form->addRow(tr("Project directory"), directoryRow);
+    form->addRow(tr("Parent folder"), directoryRow);
     m_directoryHint = new QLabel(this);
-    m_directoryHint->setObjectName(QStringLiteral("v2ProjectDirectoryHint"));
+    m_directoryHint->setObjectName("v2ProjectLocation");
     m_directoryHint->setTextFormat(Qt::PlainText);
     m_directoryHint->setWordWrap(true);
+    m_directoryHint->setTextInteractionFlags(Qt::TextSelectableByMouse);
     form->addRow(m_directoryHint);
+
+    auto *advanced = new QPushButton(tr("Advanced settings"), this);
+    advanced->setObjectName("v2ProjectAdvanced");
+    advanced->setCheckable(true);
+    advanced->setAutoDefault(false);
+    form->addRow(advanced);
+    auto *options = new QWidget(this);
+    auto *details = new QFormLayout(options);
+    details->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    form->addRow(options);
+    options->hide();
+    connect(advanced, &QPushButton::toggled, options, &QWidget::setVisible);
+    connect(advanced, &QPushButton::toggled, this, [this] { adjustSize(); });
+    m_folder = new QLineEdit(options);
+    m_folder->setObjectName("v2ProjectFolderEdit");
+    details->addRow(tr("Folder name"), m_folder);
+    details->addRow(tr("Project ID"), m_projectId);
 
     m_librarySource = new QComboBox(this);
     m_librarySource->setObjectName(QStringLiteral("v2ProjectLibrarySource"));
     m_librarySource->addItem(tr("Built-in Qt Widgets (bundled with the editor)"), QStringLiteral("builtin"));
     m_librarySource->addItem(tr("External JSON file"), QStringLiteral("external"));
     m_librarySource->addItem(tr("No plugins"), QStringLiteral("none"));
-    form->addRow(tr("Node library"), m_librarySource);
+    details->addRow(tr("Node library"), m_librarySource);
 
     auto *bundleRow = new QWidget(this);
     auto *bundleLayout = new QHBoxLayout(bundleRow);
@@ -153,21 +145,21 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     bundleBrowse->setObjectName(QStringLiteral("v2ProjectTrustBundleBrowseButton"));
     bundleLayout->addWidget(m_bundle);
     bundleLayout->addWidget(bundleBrowse);
-    form->addRow(tr("Trusted declaration bundle"), bundleRow);
+    details->addRow(tr("Trusted declaration bundle"), bundleRow);
 
     auto *note = new QLabel(tr("No plugins are installed or executed. Choose the same library when reopening the project."), this);
     note->setWordWrap(true);
-    form->addRow(note);
+    details->addRow(note);
 
     m_targets = new QComboBox(this);
     m_targets->setObjectName(QStringLiteral("v2ProjectTargetCombo"));
-    form->addRow(tr("Target"), m_targets);
+    details->addRow(tr("Target"), m_targets);
 
     m_nodes = new QListWidget(this);
     m_nodes->setObjectName(QStringLiteral("v2ProjectCatalogNodes"));
     m_nodes->setSelectionMode(QAbstractItemView::NoSelection);
     m_nodes->setMaximumHeight(150);
-    form->addRow(tr("Available node types"), m_nodes);
+    details->addRow(tr("Available node types"), m_nodes);
 
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("v2ProjectCatalogStatus"));
@@ -190,18 +182,20 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     connect(m_catalogTimer, &QTimer::timeout, this, &BlueprintV2ProjectDialog::refreshCatalog);
     connect(m_reader, &BlueprintV2Reader::finished, this, &BlueprintV2ProjectDialog::handleReaderFinished);
     connect(directoryBrowse, &QPushButton::clicked, this, [this] {
-        const QString path = QFileDialog::getExistingDirectory(this, tr("Project directory"), directory());
+        const QString path = QFileDialog::getExistingDirectory(this, tr("Parent folder"), directory());
         if (!path.isEmpty() && path != directory()) m_directory->setText(path);
-        else updateAcceptState(); // The same directory may now be empty.
+        else updateAcceptState(); // The proposed subfolder may have appeared or disappeared.
     });
     connect(bundleBrowse, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getOpenFileName(this, tr("Trusted declaration bundle"), {}, QStringLiteral("JSON (*.json)"));
         if (!path.isEmpty()) m_bundle->setText(path);
     });
     connect(m_directory, &QLineEdit::textChanged, this, &BlueprintV2ProjectDialog::updateAcceptState);
+    connect(m_folder, &QLineEdit::textChanged, this, &BlueprintV2ProjectDialog::updateAcceptState);
     // Keep the suffix stable while typing, including for names with no ASCII letters.
     const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(12);
     connect(m_projectName, &QLineEdit::textChanged, this, [this, suffix](const QString &name) {
+        if (!m_folder->isModified()) m_folder->setText(name);
         if (m_projectId->text().isEmpty() || m_projectId->text() == m_suggestedId) {
             m_suggestedId = suggestProjectId(name, suffix);
             m_projectId->setText(m_suggestedId);
@@ -210,9 +204,9 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     });
     connect(m_projectId, &QLineEdit::textChanged, this, &BlueprintV2ProjectDialog::updateAcceptState);
     connect(m_targets, qOverload<int>(&QComboBox::currentIndexChanged), this, &BlueprintV2ProjectDialog::updateAcceptState);
-    const auto updateLibrary = [this, form, bundleRow] {
+    const auto updateLibrary = [this, details, bundleRow] {
         const bool external = m_librarySource->currentData().toString() == QStringLiteral("external");
-        form->labelForField(bundleRow)->setVisible(external);
+        details->labelForField(bundleRow)->setVisible(external);
         bundleRow->setVisible(external);
         scheduleCatalog();
     };
@@ -221,11 +215,17 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     connect(buttons, &QDialogButtonBox::accepted, this, [this] { accept(); });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
-    resize(680, 440);
+    setMinimumWidth(430);
     updateLibrary();
 }
 
 QString BlueprintV2ProjectDialog::directory() const { return m_directory->text(); }
+QString BlueprintV2ProjectDialog::folderName() const { return m_folder->text(); }
+void BlueprintV2ProjectDialog::showCreationError(const QString &error) {
+    updateAcceptState();
+    m_directoryHint->setText(error);
+    m_pendingCreationError = error;
+}
 QString BlueprintV2ProjectDialog::projectId() const { return m_projectId->text(); }
 QString BlueprintV2ProjectDialog::projectName() const { return m_projectName->text(); }
 QJsonObject BlueprintV2ProjectDialog::registry() const { return m_registry; }
@@ -241,7 +241,12 @@ void BlueprintV2ProjectDialog::setConfiguration(const QString &node, const QStri
 }
 
 bool BlueprintV2ProjectDialog::event(QEvent *event) {
-    if (event->type() == QEvent::WindowActivate && m_accept) updateAcceptState();
+    if (event->type() == QEvent::WindowActivate && m_accept) {
+        // A failed creation reopens this dialog. Keep the failure visible on that first activation.
+        const auto error = m_pendingCreationError;
+        updateAcceptState();
+        if (!error.isEmpty()) m_directoryHint->setText(error);
+    }
     return QDialog::event(event);
 }
 
@@ -377,11 +382,17 @@ void BlueprintV2ProjectDialog::handleReaderFinished(const QJsonObject &reply, co
 }
 
 void BlueprintV2ProjectDialog::updateAcceptState() {
+    m_pendingCreationError.clear();
     m_targets->setEnabled(m_targets->count() > 0 && !m_catalogPending);
-    const QString issue = projectDirectoryIssue(directory());
-    m_directoryHint->setText(issue);
-    m_directoryHint->setVisible(!issue.isEmpty());
-    const bool ready = m_bundleValid && !m_catalogPending && issue.isEmpty() &&
+    QString issue;
+    if (projectName().trimmed().isEmpty()) issue = tr("Enter a project name.");
+    else if (projectId().trimmed().isEmpty()) issue = tr("Enter a project ID in Advanced settings.");
+    else issue = ProjectPaths::check(directory(), folderName());
+    const bool validDirectory = issue.isEmpty();
+    m_directoryHint->setText(validDirectory
+        ? tr("Project location: %1").arg(QDir::toNativeSeparators(QDir(directory()).filePath(folderName())))
+        : issue);
+    const bool ready = m_bundleValid && !m_catalogPending && validDirectory &&
         !projectId().trimmed().isEmpty() && !projectName().trimmed().isEmpty() &&
         !targetId().trimmed().isEmpty();
     m_accept->setEnabled(ready);

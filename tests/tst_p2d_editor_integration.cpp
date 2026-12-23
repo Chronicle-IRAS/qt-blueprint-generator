@@ -1164,11 +1164,11 @@ private slots:
                 return client;
             });
             configure(w);
-            w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspaceDir.path());
             QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
             QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
             w.openV2Project(projectDir.path(), editorTrustPath());
             QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+            w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspaceDir.path());
             QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 25000);
             QVERIFY(compiled.constFirst().at(0).toBool());
 
@@ -1202,11 +1202,11 @@ private slots:
                 return new FakeQtCandidateClient(parent);
             });
             configure(w);
-            w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(wsA.path());
             QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
             QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
             w.openV2Project(projectDir.path(), editorTrustPath());
             QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+            w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(wsA.path());
             QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 25000);
             QVERIFY(compiled.constFirst().at(0).toBool());
 
