@@ -62,6 +62,8 @@
         <message><source>Apply preview (not saved)</source><translation>应用预览（未保存）</translation></message>
         <message><source>Cancel</source><translation>取消</translation></message>
         <message><source>Validating preview…</source><translation>正在验证预览…</translation></message>
+        <message><source>Advanced settings</source><translation>高级设置</translation></message>
+        <message><source>Apply updates the blueprint. Save the project to write changes to disk.</source><translation>应用后会更新蓝图，保存工程才会写入磁盘。</translation></message>
     </context>
     <context>
         <name>BlueprintV2ProjectDialog</name>
@@ -211,6 +213,16 @@ Read-only snapshot
         <message><source>Diagnostics</source><translation>诊断</translation></message>
         <message><source>No diagnostics.</source><translation>无诊断。</translation></message>
         <message><source>Relationships</source><translation>关系</translation></message>
+        <message><source>%1 nodes selected</source><translation>已选中 %1 个节点</translation></message>
+        <message><source>Unknown node · read-only</source><translation>未知节点 · 只读</translation></message>
+        <message><source>Developer information</source><translation>开发者信息</translation></message>
+        <message><source>Data in</source><translation>数据输入</translation></message>
+        <message><source>Data out</source><translation>数据输出</translation></message>
+        <message><source>Execute in</source><translation>执行输入</translation></message>
+        <message><source>Execute out</source><translation>执行输出</translation></message>
+        <message><source>The startup flow ends here</source><translation>启动流程到这里结束</translation></message>
+        <message><source>Execution starts here</source><translation>从这里开始执行</translation></message>
+        <message><source>Unknown node</source><translation>未知节点</translation></message>
     </context>
     <context>
         <name>CandidateReviewDialog</name>

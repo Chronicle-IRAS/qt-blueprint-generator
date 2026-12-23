@@ -119,7 +119,7 @@ private:
     void rebuildNodeLibraryTree();
     void updateNodeLibraryVisibilityAndState();
     QString selectedLibraryTypeId() const;
-    void requestCreateNodeAt(const QString &typeId, const QPointF &scenePos);
+    void requestCreateNodeAt(const QString &typeId, const QPointF &scenePos, bool automatic = false);
     void requestCreateNodeAtViewportCenter(const QString &typeId);
     void requestDeleteSelection();
     void requestUndo();
@@ -158,6 +158,7 @@ private:
     QGraphicsScene *m_scene = nullptr;
     QGraphicsView *m_view = nullptr;
     QLabel *m_portDragHint = nullptr;
+    QCheckBox *m_developerInfo = nullptr;
     QLabel *m_propertiesTitle = nullptr;
     QPlainTextEdit *m_properties = nullptr;
     QPlainTextEdit *m_diagnostics = nullptr;
@@ -185,7 +186,11 @@ private:
 
     QHash<int, QPointF> m_sessionPositions;
     QHash<QString, QPointF> m_sessionPositionsById;
-    QHash<QString, QPointF> m_pendingNodePositions;
+    struct PendingPlacement {
+        QPointF origin;
+        bool automatic;
+    };
+    QHash<QString, PendingPlacement> m_pendingNodePositions;
     QSet<QString> m_pendingNodeIds;
     QSet<QString> m_pendingEdgeIds;
     QString m_pendingSelectNodeId;
