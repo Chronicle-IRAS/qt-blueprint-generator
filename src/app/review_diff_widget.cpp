@@ -10,6 +10,7 @@
 #include <QInputMethodEvent>
 #include <QItemSelection>
 #include <QItemSelectionModel>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMimeData>
 #include <QPainter>
@@ -138,6 +139,20 @@ QString ReviewCodeEdit::sourceText() const
     for (const auto &[pos, character] : m_literals)
         if (pos >= 0 && pos < text.size() && text.at(pos) == '\n') text[pos] = character;
     return text;
+}
+
+void ReviewCodeEdit::keyPressEvent(QKeyEvent *event)
+{
+    // Qt's default Enter can reformat an empty paragraph as a separate
+    // replacement of its boundary. Keep each newline a single text edit.
+    if (!isReadOnly() && event->matches(QKeySequence::InsertParagraphSeparator)
+        && textCursor().block().length() == 1) {
+        insertPlainText(QStringLiteral("\n"));
+        ensureCursorVisible();
+        event->accept();
+        return;
+    }
+    QPlainTextEdit::keyPressEvent(event);
 }
 
 QMimeData *ReviewCodeEdit::createMimeDataFromSelection() const
