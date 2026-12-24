@@ -1,7 +1,7 @@
 #pragma once
 #include <QWidget>
 #include <QJsonObject>
-#include <QHash>
+#include <QMap>
 #include <QStringList>
 #include "workspace/workspace_file_policy.h"
 class QLabel;
@@ -42,8 +42,11 @@ private:
     QStringList m_lineEndings;
     QStringList m_cleanLineEndings;
     QString m_observedText;
-    struct RemovedLineEndings { qsizetype index = 0; QStringList styles; };
-    QHash<QByteArray, RemovedLineEndings> m_removedLineEndings;
+    struct LineEndingChange { qsizetype index; QStringList before, after; };
+    QMap<int, LineEndingChange> m_lineEndingChanges;
+    int m_undoSteps = 0;
+    int m_selectionStart = 0, m_selectionEnd = 0;
+    bool m_newCommand = false;
     bool m_trackingEdits = false;
     bool m_readOnly = false;
     QJsonObject m_manifest;
