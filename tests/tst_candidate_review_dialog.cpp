@@ -392,6 +392,47 @@ private slots:
         QCOMPARE(positions("currentEditor"), QList<int>({0, 2}));
         QCOMPARE(positions("candidateEditor"), QList<int>({0, 2, 6}));
     }
+    void repeatedEnterPreservesLiteralBoundaries_data()
+    {
+        QTest::addColumn<QChar>("literal");
+        QTest::newRow("paragraph-separator") << QChar(0x2029);
+        QTest::newRow("frame-start") << QChar(0xfdd0);
+        QTest::newRow("frame-end") << QChar(0xfdd1);
+    }
+    void repeatedEnterPreservesLiteralBoundaries()
+    {
+        QFETCH(QChar, literal);
+        const auto original = QStringLiteral("a") + literal + "b";
+        ReviewCodeEdit editor;
+        for (auto key : {Qt::Key_Return, Qt::Key_Enter}) {
+            for (auto modifier : {Qt::NoModifier, Qt::ShiftModifier, Qt::KeypadModifier}) {
+                // Insert before the literal, replace its neighbour, or replace the literal itself.
+                for (auto range : {qMakePair(1, 1), qMakePair(0, 1), qMakePair(1, 2)}) {
+                    editor.setSourceText(original);
+                    auto cursor = editor.textCursor();
+                    cursor.setPosition(range.first);
+                    cursor.setPosition(range.second, QTextCursor::KeepAnchor);
+                    editor.setTextCursor(cursor);
+                    auto once = original;
+                    once.replace(range.first, range.second - range.first, "\n");
+                    auto twice = once;
+                    twice.insert(range.first + 1, '\n');
+                    QTest::keyClick(&editor, key, modifier);
+                    QCOMPARE(editor.sourceText(), once);
+                    QTest::keyClick(&editor, key, modifier);
+                    QCOMPARE(editor.sourceText(), twice);
+                    editor.undo();
+                    QCOMPARE(editor.sourceText(), once);
+                    editor.undo();
+                    QCOMPARE(editor.sourceText(), original);
+                    editor.redo();
+                    QCOMPARE(editor.sourceText(), once);
+                    editor.redo();
+                    QCOMPARE(editor.sourceText(), twice);
+                }
+            }
+        }
+    }
     void copySelectionPreservesSourceCharacters_data()
     {
         QTest::addColumn<QString>("selection");

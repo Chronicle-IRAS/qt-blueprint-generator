@@ -11,6 +11,7 @@
 
 class QEvent;
 class QInputMethodEvent;
+class QKeyEvent;
 class QMimeData;
 class QTextBlock;
 class QLabel;
@@ -36,6 +37,7 @@ public:
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
     QMimeData *createMimeDataFromSelection() const override;
     void insertFromMimeData(const QMimeData *data) override;
     void inputMethodEvent(QInputMethodEvent *event) override;
