@@ -9,7 +9,7 @@
 #include <QTranslator>
 #include <QVector>
 
-#include "blueprint/blueprint_document.h"
+#include "blueprint/blueprint_project_store.h"
 #include "app/blueprint_v2_history.h"
 #include "app/blueprint_v2_layout.h"
 #include "app/generation_controller.h"
@@ -297,8 +297,7 @@ private:
     void invalidateExternalCodeContext();
 
     BlueprintDocument m_document;
-    BlueprintDocument m_savedDocument;
-    QHash<QString, QPointF> m_savedLayout;
+    BlueprintProject m_savedProject;
     QString m_projectDirectory;
     bool m_replacingProject = false;
     QMenu *m_fileMenu = nullptr;

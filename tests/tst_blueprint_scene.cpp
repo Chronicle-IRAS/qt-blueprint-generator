@@ -234,6 +234,7 @@ private slots:
     void explicitConnectionSelectionPreservesDirection();
     void edgeShowsDirectedLabelAndUsesPortAnchors();
     void portDragShowsPreviewAndCreatesUndoableEdge();
+    void portDragKeepsBothAnchorsThroughMovesEditsAndUndo();
     void invalidAndCancelledPortDragsDoNotMutateDocument();
     void portDragPreservesDecisionLabelsAndConnectAction();
     void editingPortsUpdatesIncidentEdgeAnchorsAndUndo();
@@ -525,6 +526,56 @@ void BlueprintSceneTest::portDragShowsPreviewAndCreatesUndoableEdge()
     QCOMPARE(scene.edgeItem(document.edges.constFirst().id)->path().pointAtPercent(1.0),
              targetItem->inputAnchor());
     QVERIFY(scene.edgeItem(document.edges.constFirst().id)->path().pointAtPercent(1.0) != oldEnd);
+}
+
+void BlueprintSceneTest::portDragKeepsBothAnchorsThroughMovesEditsAndUndo()
+{
+    BlueprintDocument document;
+    auto source = node("source", "Source");
+    auto target = node("target", "Target");
+    source.outputs = {{"result", "bool", {}}, {"other", "bool", {}}};
+    target.inputs = {{"value", "bool", {}}, {"detail", "bool", {}}};
+    document.nodes = {source, target};
+    BlueprintScene scene(&document);
+    QGraphicsView view(&scene);
+    view.resize(900, 540);
+    view.show();
+    QApplication::processEvents();
+
+    dragPort(&view, scene.nodeItem(source.id)->outputAnchor(1), scene.nodeItem(target.id)->inputAnchor(1));
+    QCOMPARE(document.edges.size(), 1);
+    const auto edgeId = document.edges.first().id;
+    const auto checkAnchors = [&](int output, int input) {
+        auto *edge = scene.edgeItem(edgeId);
+        QVERIFY(edge);
+        QCOMPARE(edge->path().pointAtPercent(0), scene.nodeItem(source.id)->outputAnchor(output));
+        QCOMPARE(edge->path().currentPosition(), scene.nodeItem(target.id)->inputAnchor(input));
+    };
+    checkAnchors(1, 1);
+    auto *history = scene.undoStack();
+    history->undo();
+    QVERIFY(document.edges.isEmpty());
+    history->redo();
+    checkAnchors(1, 1);
+    QVERIFY(scene.moveNode(source.id, {-20, 100}));
+    QVERIFY(scene.moveNode(target.id, {300, 120}));
+    checkAnchors(1, 1);
+    auto reduced = target;
+    reduced.inputs.removeLast();
+    QVERIFY(scene.editNode(target.id, reduced));
+    checkAnchors(1, 0);
+    history->undo();
+    checkAnchors(1, 1);
+    QVERIFY(scene.deleteNode(source.id));
+    history->undo();
+    checkAnchors(1, 1);
+    QVERIFY(scene.deleteEdge(edgeId));
+    history->undo();
+    checkAnchors(1, 1);
+    history->redo();
+    QVERIFY(scene.connectNodes(source.id, target.id));
+    QCOMPARE(document.edges.first().id, edgeId);
+    checkAnchors(0, 0);
 }
 
 void BlueprintSceneTest::invalidAndCancelledPortDragsDoNotMutateDocument()

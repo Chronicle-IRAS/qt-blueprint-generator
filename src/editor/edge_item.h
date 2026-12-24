@@ -6,6 +6,7 @@
 #include <QString>
 
 class NodeItem;
+struct BlueprintEdgeAnchors;
 class QPainter;
 class QStyleOptionGraphicsItem;
 class QWidget;
@@ -14,7 +15,7 @@ class EdgeItem final : public QGraphicsPathItem
 {
 public:
     EdgeItem(QString edgeId, QString sourceId, QString targetId, NodeItem *source, NodeItem *target,
-             QString label = {}, QGraphicsItem *parent = nullptr);
+             const BlueprintEdgeAnchors &anchors, QString label = {}, QGraphicsItem *parent = nullptr);
 
     QString edgeId() const;
     QString sourceId() const;
@@ -22,7 +23,7 @@ public:
     QString label() const;
     QPointF labelPosition() const;
     QPolygonF arrowPolygon() const;
-    void updatePath();
+    void updatePath(const BlueprintEdgeAnchors &anchors);
 
     QRectF boundingRect() const override;
     QPainterPath shape() const override;

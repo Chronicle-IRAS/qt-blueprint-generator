@@ -1,5 +1,6 @@
 #include "editor/edge_item.h"
 
+#include "blueprint/blueprint_project_store.h"
 #include "editor/node_item.h"
 #include "ui/theme.h"
 
@@ -53,7 +54,7 @@ QRectF labelRectFor(const QPointF &center)
 } // namespace
 
 EdgeItem::EdgeItem(QString edgeId, QString sourceId, QString targetId, NodeItem *source, NodeItem *target,
-                   QString label, QGraphicsItem *parent)
+                   const BlueprintEdgeAnchors &anchors, QString label, QGraphicsItem *parent)
     : QGraphicsPathItem(parent)
     , m_edgeId(std::move(edgeId))
     , m_sourceId(std::move(sourceId))
@@ -66,7 +67,7 @@ EdgeItem::EdgeItem(QString edgeId, QString sourceId, QString targetId, NodeItem 
     setFlag(ItemIsSelectable, true);
     setToolTip(m_label);
     setZValue(-1.0);
-    updatePath();
+    updatePath(anchors);
 }
 
 QString EdgeItem::edgeId() const
@@ -99,14 +100,14 @@ QPolygonF EdgeItem::arrowPolygon() const
     return arrowPolygonForPath(path());
 }
 
-void EdgeItem::updatePath()
+void EdgeItem::updatePath(const BlueprintEdgeAnchors &anchors)
 {
     if (!m_source || !m_target) {
         return;
     }
 
-    const QPointF source = m_source->outputAnchor();
-    const QPointF target = m_target->inputAnchor();
+    const QPointF source = m_source->outputAnchor(anchors.outputIndex);
+    const QPointF target = m_target->inputAnchor(anchors.inputIndex);
     QPainterPath newPath(source);
     const qreal controlOffset = qMax<qreal>(60.0, qAbs(target.x() - source.x()) / 2.0);
     newPath.cubicTo(source + QPointF(controlOffset, 0.0), target - QPointF(controlOffset, 0.0), target);

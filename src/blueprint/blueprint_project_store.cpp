@@ -102,8 +102,9 @@ QString semanticHash(const BlueprintDocument &document)
                                                        QCryptographicHash::Sha256).toHex());
 }
 
-QByteArray serializeLayout(const BlueprintDocument &document, const QHash<QString, QPointF> &layout)
+QByteArray serializeLayout(const BlueprintProject &project)
 {
+    const auto &[document, layout, edgeAnchors] = project;
     QJsonArray positions;
     // Document order gives stable output regardless of QHash iteration order.
     for (const BlueprintNode &node : document.nodes) {
@@ -111,12 +112,20 @@ QByteArray serializeLayout(const BlueprintDocument &document, const QHash<QStrin
         if (entry == layout.cend()) continue;
         positions.append(QJsonObject{{"nodeId", node.id}, {"x", entry->x()}, {"y", entry->y()}});
     }
-    return QJsonDocument(QJsonObject{{"schemaVersion", 1}, {"blueprintSha256", semanticHash(document)},
-                                    {"positions", positions}}).toJson(QJsonDocument::Indented);
+    QJsonObject root{{"schemaVersion", 1}, {"blueprintSha256", semanticHash(document)},
+                     {"positions", positions}};
+    QJsonArray anchors;
+    for (const auto &edge : document.edges) {
+        const auto rows = edgeAnchors.value(edge.id);
+        if (rows == BlueprintEdgeAnchors{}) continue;
+        anchors.append(QJsonObject{{"edgeId", edge.id}, {"outputIndex", rows.outputIndex},
+                                   {"inputIndex", rows.inputIndex}});
+    }
+    if (!anchors.isEmpty()) root.insert("edgeAnchors", anchors);
+    return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
-bool parseLayout(const QByteArray &bytes, const BlueprintDocument &document,
-                 QHash<QString, QPointF> &layout, QString *error)
+bool parseLayout(const QByteArray &bytes, BlueprintProject &project, QString *error)
 {
     QJsonParseError parse;
     const QJsonDocument json = QJsonDocument::fromJson(bytes, &parse);
@@ -127,11 +136,10 @@ bool parseLayout(const QByteArray &bytes, const BlueprintDocument &document,
     if (!version.isDouble() || version.toDouble() != 1.0)
         return fail(error, QStringLiteral("layout.json.schemaVersion must be supported version 1"));
     if (!root.value("blueprintSha256").isString()
-        || root.value("blueprintSha256").toString() != semanticHash(document))
+        || root.value("blueprintSha256").toString() != semanticHash(project.document))
         return fail(error, QStringLiteral("layout.json does not match blueprint.json; the project may contain an interrupted save"));
     if (!root.value("positions").isArray())
         return fail(error, QStringLiteral("layout.json.positions must be an array"));
-    QHash<QString, QPointF> parsed;
     for (const QJsonValue &value : root.value("positions").toArray()) {
         if (!value.isObject())
             return fail(error, QStringLiteral("Each layout position must be an object"));
@@ -140,13 +148,22 @@ bool parseLayout(const QByteArray &bytes, const BlueprintDocument &document,
             || !position.value("y").isDouble())
             return fail(error, QStringLiteral("Layout position requires a string nodeId and numeric x/y"));
         const QString id = position.value("nodeId").toString();
-        if (parsed.contains(id))
+        if (project.layout.contains(id))
             return fail(error, QStringLiteral("Duplicate layout node ID: %1").arg(id));
-        parsed.insert(id, QPointF(position.value("x").toDouble(), position.value("y").toDouble()));
+        project.layout.insert(id, QPointF(position.value("x").toDouble(), position.value("y").toDouble()));
     }
-    if (!BlueprintProjectStore::validate(document, parsed, error)) return false;
-    layout = std::move(parsed);
-    return true;
+    const auto anchors = root.value("edgeAnchors");
+    if (!anchors.isUndefined() && !anchors.isArray())
+        return fail(error, QStringLiteral("layout.json.edgeAnchors must be an array"));
+    for (const auto &value : anchors.toArray()) {
+        const auto entry = value.toObject();
+        const QString id = entry.value("edgeId").toString();
+        if (id.isEmpty() || project.edgeAnchors.contains(id))
+            return fail(error, QStringLiteral("Layout anchors require unique nonempty edge IDs"));
+        project.edgeAnchors.insert(id, {entry.value("outputIndex").toInt(-1),
+                                        entry.value("inputIndex").toInt(-1)});
+    }
+    return BlueprintProjectStore::validate(project, error);
 }
 
 bool stage(QSaveFile &file, const QByteArray &bytes, QString *error)
@@ -167,32 +184,43 @@ bool restoreLayout(const QString &directory, const std::optional<QByteArray> &be
 }
 }
 
-bool BlueprintProjectStore::validate(const BlueprintDocument &document,
-                                    const QHash<QString, QPointF> &layout, QString *error)
+bool BlueprintProjectStore::validate(const BlueprintProject &project, QString *error)
 {
+    const auto &[document, layout, edgeAnchors] = project;
     if (error) error->clear();
     if (document.schemaVersion != BlueprintDocument::CurrentSchemaVersion)
         return fail(error, QStringLiteral("Unsupported blueprint schema version"));
-    QSet<QString> nodeIds;
+    QHash<QString, const BlueprintNode *> nodes;
     for (const BlueprintNode &node : document.nodes) {
-        if (node.id.isEmpty() || node.id != node.id.trimmed() || nodeIds.contains(node.id))
+        if (node.id.isEmpty() || node.id != node.id.trimmed() || nodes.contains(node.id))
             return fail(error, QStringLiteral("Blueprint node IDs must be nonempty, unpadded and unique: %1").arg(node.id));
         switch (node.type) {
         case NodeType::Start: case NodeType::End: case NodeType::UiPage:
         case NodeType::LogicModule: case NodeType::Decision: case NodeType::ExternalCode: break;
         default: return fail(error, QStringLiteral("Unknown blueprint node type: %1").arg(node.id));
         }
-        nodeIds.insert(node.id);
+        nodes.insert(node.id, &node);
     }
     QSet<QString> edgeIds;
     for (const BlueprintEdge &edge : document.edges) {
+        const auto *source = nodes.value(edge.source);
+        const auto *target = nodes.value(edge.target);
         if (edge.id.isEmpty() || edge.id != edge.id.trimmed() || edgeIds.contains(edge.id)
-            || !nodeIds.contains(edge.source) || !nodeIds.contains(edge.target))
+            || !source || !target)
             return fail(error, QStringLiteral("Blueprint edges require unique unpadded IDs and existing endpoints: %1").arg(edge.id));
+        // Nodes with no declared ports still draw one implicit anchor on each side.
+        const auto rows = edgeAnchors.value(edge.id);
+        if (rows.outputIndex < 0 || rows.outputIndex >= qMax<qsizetype>(1, source->outputs.size())
+            || rows.inputIndex < 0 || rows.inputIndex >= qMax<qsizetype>(1, target->inputs.size()))
+            return fail(error, QStringLiteral("Invalid layout port index for edge: %1").arg(edge.id));
         edgeIds.insert(edge.id);
     }
+    for (auto it = edgeAnchors.cbegin(); it != edgeAnchors.cend(); ++it) {
+        if (!edgeIds.contains(it.key()))
+            return fail(error, QStringLiteral("Unknown layout edge ID: %1").arg(it.key()));
+    }
     for (auto entry = layout.cbegin(); entry != layout.cend(); ++entry) {
-        if (!nodeIds.contains(entry.key()) || !std::isfinite(entry->x()) || !std::isfinite(entry->y()))
+        if (!nodes.contains(entry.key()) || !std::isfinite(entry->x()) || !std::isfinite(entry->y()))
             return fail(error, QStringLiteral("Layout positions require known node IDs and finite coordinates: %1").arg(entry.key()));
     }
     return true;
@@ -214,18 +242,17 @@ std::optional<BlueprintProject> BlueprintProjectStore::load(const QString &direc
     if (!document || !validate(*document, {}, error)) return std::nullopt;
     if (!readOptional(QDir(directory).filePath("layout.json"), MaximumLayoutBytes, sidecar, error))
         return std::nullopt;
-    BlueprintProject project{std::move(*document), {}};
-    if (sidecar && !parseLayout(*sidecar, project.document, project.layout, error)) return std::nullopt;
+    BlueprintProject project{std::move(*document), {}, {}};
+    if (sidecar && !parseLayout(*sidecar, project, error)) return std::nullopt;
     return project;
 }
 
-bool BlueprintProjectStore::save(const QString &directory, const BlueprintDocument &document,
-                                const QHash<QString, QPointF> &layout, QString *error)
+bool BlueprintProjectStore::save(const QString &directory, const BlueprintProject &project, QString *error)
 {
     if (error) error->clear();
-    if (!validate(document, layout, error) || !checkDirectory(directory, true, error)) return false;
-    const QByteArray semantic = BlueprintSerializer::toJson(document);
-    const QByteArray sidecar = serializeLayout(document, layout);
+    if (!validate(project, error) || !checkDirectory(directory, true, error)) return false;
+    const QByteArray semantic = BlueprintSerializer::toJson(project.document);
+    const QByteArray sidecar = serializeLayout(project);
     if (semantic.size() > MaximumBlueprintBytes || sidecar.size() > MaximumLayoutBytes)
         return fail(error, QStringLiteral("Blueprint project exceeds the file size limit"));
     const QDir root(directory);

@@ -160,6 +160,19 @@ void BlueprintProjectStoreTest::malformedLayout_data()
     QTest::newRow("mismatched-hash") << QJsonDocument(object).toJson();
     object = layout(source); object["positions"] = QJsonObject{};
     QTest::newRow("wrong-positions-type") << QJsonDocument(object).toJson();
+    const QJsonObject anchor{{"edgeId", "edge-1"}, {"outputIndex", 0}, {"inputIndex", 0}};
+    for (const auto &entry : QVector<QPair<QString, QJsonValue>>{
+             {"wrong-anchor-type", QJsonObject{}},
+             {"duplicate-anchor", QJsonArray{anchor, anchor}},
+             {"unknown-edge", QJsonArray{QJsonObject{{"edgeId", "unknown"}, {"outputIndex", 0}, {"inputIndex", 0}}}},
+             {"missing-input", QJsonArray{QJsonObject{{"edgeId", "edge-1"}, {"outputIndex", 0}}}},
+             {"invalid-output", QJsonArray{QJsonObject{{"edgeId", "edge-1"}, {"outputIndex", 1}, {"inputIndex", 0}}}},
+             {"fractional-input", QJsonArray{QJsonObject{{"edgeId", "edge-1"}, {"outputIndex", 0}, {"inputIndex", 0.5}}}},
+         }) {
+        object = layout(source);
+        object["edgeAnchors"] = entry.second;
+        QTest::newRow(qPrintable(entry.first)) << QJsonDocument(object).toJson();
+    }
     for (const auto &entry : QVector<QPair<QString, QJsonArray>>{
              {"duplicate", {QJsonObject{{"nodeId", "node-1"}, {"x", 1}, {"y", 2}},
                             QJsonObject{{"nodeId", "node-1"}, {"x", 3}, {"y", 4}}}},

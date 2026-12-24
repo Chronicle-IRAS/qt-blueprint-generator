@@ -1,5 +1,6 @@
 #include "app/main_window.h"
 #include "editor/blueprint_scene.h"
+#include "editor/edge_item.h"
 #include "editor/node_item.h"
 #include "ai/ai_client.h"
 #include "app/candidate_review_dialog.h"
@@ -152,6 +153,50 @@ private slots:
         QVERIFY(!reopened.isModified());
         QCOMPARE(reopened.scene()->undoStack()->count(), 0);
         QVERIFY(reopened.scene()->edgeItem(expected.edges.first().id));
+    }
+    void nonDefaultPortAnchorsRoundTripAsLayoutOnly()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        MainWindow window;
+        auto *scene = window.scene();
+        BlueprintNode source, target;
+        source.id = "source";
+        target.id = "target";
+        source.type = target.type = NodeType::LogicModule;
+        source.outputs = {{"first", "bool", {}}, {"second", "bool", {}}};
+        target.inputs = {{"value", "bool", {}}, {"detail", "bool", {}}};
+        QVERIFY(scene->addNode(source, {-240, 0}));
+        QVERIFY(scene->addNode(target, {40, 0}));
+        QVERIFY(scene->connectNodes(source.id, target.id));
+        QVERIFY(window.saveProjectAs(directory.path()));
+        const auto semantic = readFile(directory.filePath("blueprint.json"));
+        QVERIFY(!readFile(directory.filePath("layout.json")).contains("edgeAnchors"));
+        const auto edgeId = window.document().edges.first().id;
+        QVERIFY(scene->deleteEdge(edgeId));
+        window.show();
+        QCoreApplication::processEvents();
+        auto *view = window.graphicsView();
+        const auto start = view->mapFromScene(scene->nodeItem(source.id)->outputAnchor(1));
+        const auto end = view->mapFromScene(scene->nodeItem(target.id)->inputAnchor(0));
+        QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(view->viewport(), end, 20);
+        QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, end);
+        QCOMPARE(window.document().edges.size(), 1);
+        QCOMPARE(window.document().edges.first().id, edgeId);
+        QVERIFY(window.isModified());
+        QVERIFY(window.saveProject());
+        QVERIFY(!window.isModified());
+        QCOMPARE(readFile(directory.filePath("blueprint.json")), semantic);
+        QVERIFY(readFile(directory.filePath("layout.json")).contains("edgeAnchors"));
+        MainWindow reopened;
+        QVERIFY(reopened.openProject(directory.path()));
+        auto *loaded = reopened.scene();
+        QVERIFY(loaded->edgeItem(edgeId));
+        const auto path = loaded->edgeItem(edgeId)->path();
+        QCOMPARE(path.pointAtPercent(0), loaded->nodeItem(source.id)->outputAnchor(1));
+        QCOMPARE(path.currentPosition(), loaded->nodeItem(target.id)->inputAnchor(0));
+        QVERIFY(!reopened.isModified());
     }
     void dirtyTracksSavedContentAcrossUndoRedoAndDirectMoves()
     {

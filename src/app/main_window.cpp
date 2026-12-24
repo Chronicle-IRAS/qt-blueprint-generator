@@ -1965,7 +1965,7 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
     if(!alreadyConfirmed){
         if(!confirmProjectTransition()||serial!=m_v2LoadSerial||!m_workspaceBrowser->requestCanDiscardChanges()||serial!=m_v2LoadSerial){emit v2LoadFinished(false);return;}
     }
-    if(!m_v2Mode&&isModified()){const QScopedValueRollback<bool> replacing(m_replacingProject,true);QString error;if(!m_scene->resetDocument(m_savedDocument,m_savedLayout,&error)){emit v2LoadFinished(false);return;}}
+    if(!m_v2Mode&&isModified()){const QScopedValueRollback<bool> replacing(m_replacingProject,true);QString error;if(!m_scene->resetProject(m_savedProject,&error)){emit v2LoadFinished(false);return;}}
     resetProjectGenerationContext();m_scene->cancelConnection();
     cancelV2Catalog();
     ++m_v2InteractionEpoch;
@@ -2251,9 +2251,9 @@ void MainWindow::createV2Project(const QString &directory,
     m_pendingV2Registry = registry;
     // A confirmed discard only covers the state visible when Create was dispatched.
     m_createOriginUnchanged = [this, epoch = m_projectEpoch, interaction = m_v2InteractionEpoch,
-                               document = m_document, layout = m_scene->layoutSnapshot()] {
+                               project = m_scene->projectSnapshot()] {
         return epoch == m_projectEpoch && interaction == m_v2InteractionEpoch
-            && document == m_document && layout == m_scene->layoutSnapshot();
+            && project == m_scene->projectSnapshot();
     };
     m_v2Operation = QStringLiteral("create");
     updateModePermissions();
@@ -2433,7 +2433,7 @@ bool MainWindow::openProject(const QString &directory)
         }
     }
     const QScopedValueRollback<bool> replacing(m_replacingProject, true);
-    if (!m_scene->resetDocument(project->document, project->layout, &error)) {
+    if (!m_scene->resetProject(*project, &error)) {
         QMessageBox::critical(this, tr("Cannot open blueprint project"), error);
         return false;
     }
@@ -2512,7 +2512,7 @@ bool MainWindow::saveProjectAs(const QString &directory)
     // A reader completion can switch projects while the confirmation runs its event loop.
     if (m_v2Mode || m_projectEpoch != epoch) return false;
     QString error;
-    if (!BlueprintProjectStore::save(directory, m_document, m_scene->layoutSnapshot(), &error)) {
+    if (!BlueprintProjectStore::save(directory, m_scene->projectSnapshot(), &error)) {
         QMessageBox::critical(this, tr("Cannot save blueprint project"), error);
         return false;
     }
@@ -2529,13 +2529,12 @@ bool MainWindow::isModified() const
     if (m_v2Mode) {
         return isV2SemanticModified() || isV2LayoutModified();
     }
-    return m_document != m_savedDocument || m_scene->layoutSnapshot() != m_savedLayout;
+    return !(m_scene->projectSnapshot() == m_savedProject);
 }
 
 void MainWindow::markProjectSaved()
 {
-    m_savedDocument = m_document;
-    m_savedLayout = m_scene->layoutSnapshot();
+    m_savedProject = m_scene->projectSnapshot();
     m_scene->undoStack()->setClean();
     updateProjectTitle();
 }

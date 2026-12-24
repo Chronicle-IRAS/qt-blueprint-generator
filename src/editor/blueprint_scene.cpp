@@ -1,5 +1,4 @@
 #include "editor/blueprint_scene.h"
-#include "blueprint/blueprint_project_store.h"
 
 #include "editor/edge_item.h"
 #include "editor/node_item.h"
@@ -153,7 +152,7 @@ bool BlueprintScene::deleteNode(const QString &nodeId)
     for (qsizetype edgeIndex = 0; edgeIndex < m_document->edges.size(); ++edgeIndex) {
         const BlueprintEdge &edge = m_document->edges.at(edgeIndex);
         if (edge.source == nodeId || edge.target == nodeId) {
-            edges.append({edge, edgeIndex});
+            edges.append({edge, edgeIndex, m_edgeAnchors.value(edge.id)});
         }
     }
     const QPointF position = nodePosition(nodeId);
@@ -176,9 +175,10 @@ bool BlueprintScene::deleteEdge(const QString &edgeId)
         return false;
     }
     const BlueprintEdge edge = m_document->edges.at(index);
+    const auto anchors = m_edgeAnchors.value(edgeId);
     m_undoStack.push(new SceneCommand(
         tr("Delete edge"), [this, edgeId] { removeEdgeDirect(edgeId); },
-        [this, edge, index] { addEdgeDirect(edge, index); }));
+        [this, edge, index, anchors] { addEdgeDirect(edge, index, anchors); }));
     return true;
 }
 
@@ -231,6 +231,12 @@ bool BlueprintScene::moveNode(const QString &nodeId, const QPointF &position)
 
 bool BlueprintScene::connectNodes(const QString &sourceId, const QString &targetId, const QString &label)
 {
+    return connectWithAnchors(sourceId, targetId, label, {});
+}
+
+bool BlueprintScene::connectWithAnchors(const QString &sourceId, const QString &targetId,
+                                        const QString &label, BlueprintEdgeAnchors anchors)
+{
     if (!m_representable || sourceId.isEmpty() || targetId.isEmpty() || sourceId == targetId
         || sourceId != sourceId.trimmed() || targetId != targetId.trimmed() || !hasNode(sourceId)
         || !hasNode(targetId)) {
@@ -243,7 +249,7 @@ bool BlueprintScene::connectNodes(const QString &sourceId, const QString &target
     edge.label = label;
     const qsizetype index = m_document->edges.size();
     m_undoStack.push(new SceneCommand(tr("Connect nodes"),
-                                      [this, edge, index] { addEdgeDirect(edge, index); },
+                                      [this, edge, index, anchors] { addEdgeDirect(edge, index, anchors); },
                                       [this, id = edge.id] { removeEdgeDirect(id); }));
     return true;
 }
@@ -331,9 +337,24 @@ bool BlueprintScene::editNode(const QString &nodeId, const BlueprintNode &update
     if (old == updated) {
         return false;
     }
+    // A removed port falls back to the default row. Undo restores the exact previous row.
+    QHash<QString, BlueprintEdgeAnchors> before, after;
+    if (updated.outputs.size() < old.outputs.size() || updated.inputs.size() < old.inputs.size()) {
+        for (const auto &edge : m_document->edges) {
+            const auto original = m_edgeAnchors.value(edge.id);
+            auto adjusted = original;
+            if (edge.source == nodeId && adjusted.outputIndex >= updated.outputs.size())
+                adjusted.outputIndex = 0;
+            if (edge.target == nodeId && adjusted.inputIndex >= updated.inputs.size())
+                adjusted.inputIndex = 0;
+            if (adjusted == original) continue;
+            before.insert(edge.id, original);
+            after.insert(edge.id, adjusted);
+        }
+    }
     m_undoStack.push(new SceneCommand(
-        tr("Edit node"), [this, nodeId, updated] { setNodeDirect(nodeId, updated); },
-        [this, nodeId, old] { setNodeDirect(nodeId, old); }));
+        tr("Edit node"), [this, nodeId, updated, after] { setNodeDirect(nodeId, updated, after); },
+        [this, nodeId, old, before] { setNodeDirect(nodeId, old, before); }));
     return true;
 }
 
@@ -362,11 +383,20 @@ QHash<QString, QPointF> BlueprintScene::layoutSnapshot() const
     return m_layout;
 }
 
+BlueprintProject BlueprintScene::projectSnapshot() const
+{
+    return {*m_document, m_layout, m_edgeAnchors};
+}
+
 bool BlueprintScene::resetDocument(const BlueprintDocument &document, const QHash<QString, QPointF> &layout,
                                    QString *errorMessage)
 {
-    if (!BlueprintProjectStore::validate(document, layout, errorMessage)) return false;
-    const BlueprintDocument replacement = document;
+    return resetProject({document, layout, {}}, errorMessage);
+}
+
+bool BlueprintScene::resetProject(const BlueprintProject &project, QString *errorMessage)
+{
+    if (!BlueprintProjectStore::validate(project, errorMessage)) return false;
     {
         const QSignalBlocker blocker(this);
         cancelConnection();
@@ -376,13 +406,15 @@ bool BlueprintScene::resetDocument(const BlueprintDocument &document, const QHas
         m_nodes.clear();
         m_edges.clear();
         m_layout.clear();
-        *m_document = replacement;
+        m_edgeAnchors.clear();
+        *m_document = project.document;
         m_representable = true;
         for (qsizetype index = 0; index < m_document->nodes.size(); ++index) {
             const BlueprintNode &node = m_document->nodes.at(index);
-            createNodeItem(node, layout.value(node.id, QPointF(index * 240.0, 0.0)));
+            createNodeItem(node, project.layout.value(node.id, QPointF(index * 240.0, 0.0)));
         }
-        for (const BlueprintEdge &edge : m_document->edges) createEdgeItem(edge);
+        for (const BlueprintEdge &edge : m_document->edges)
+            createEdgeItem(edge, project.edgeAnchors.value(edge.id));
         m_undoStack.setClean();
     }
     notifySemanticChanged();
@@ -520,10 +552,11 @@ void BlueprintScene::createNodeItem(const BlueprintNode &node, const QPointF &po
     item->setPos(position);
 }
 
-void BlueprintScene::createEdgeItem(const BlueprintEdge &edge)
+void BlueprintScene::createEdgeItem(const BlueprintEdge &edge, BlueprintEdgeAnchors anchors)
 {
     auto *item = new EdgeItem(edge.id, edge.source, edge.target, nodeItem(edge.source), nodeItem(edge.target),
-                              edge.label);
+                              anchors, edge.label);
+    if (!(anchors == BlueprintEdgeAnchors{})) m_edgeAnchors.insert(edge.id, anchors);
     addItem(item);
     m_edges.insert(edge.id, item);
 }
@@ -556,7 +589,7 @@ void BlueprintScene::removeNodeDirect(const QString &nodeId, QVector<IndexedEdge
     for (qsizetype edgePosition = 0; edgePosition < m_document->edges.size(); ++edgePosition) {
         const BlueprintEdge &edge = m_document->edges.at(edgePosition);
         if (edge.source == nodeId || edge.target == nodeId) {
-            localEdges.append({edge, edgePosition});
+            localEdges.append({edge, edgePosition, m_edgeAnchors.value(edge.id)});
         }
     }
     for (qsizetype edgePosition = localEdges.size() - 1; edgePosition >= 0; --edgePosition) {
@@ -579,18 +612,18 @@ void BlueprintScene::removeNodeDirect(const QString &nodeId, QVector<IndexedEdge
 void BlueprintScene::restoreEdgesDirect(const QVector<IndexedEdge> &edges)
 {
     for (const IndexedEdge &indexedEdge : edges) {
-        addEdgeDirect(indexedEdge.edge, indexedEdge.index);
+        addEdgeDirect(indexedEdge.edge, indexedEdge.index, indexedEdge.anchors);
     }
 }
 
-void BlueprintScene::addEdgeDirect(const BlueprintEdge &edge, qsizetype index)
+void BlueprintScene::addEdgeDirect(const BlueprintEdge &edge, qsizetype index, BlueprintEdgeAnchors anchors)
 {
     if (!m_representable || edge.id.isEmpty() || edge.id != edge.id.trimmed() || m_edges.contains(edge.id)
         || !hasNode(edge.source) || !hasNode(edge.target)) {
         return;
     }
     m_document->edges.insert(index, edge);
-    createEdgeItem(edge);
+    createEdgeItem(edge, anchors);
 }
 
 void BlueprintScene::removeEdgeDirect(const QString &edgeId)
@@ -600,6 +633,7 @@ void BlueprintScene::removeEdgeDirect(const QString &edgeId)
         return;
     }
     EdgeItem *item = m_edges.take(edgeId);
+    m_edgeAnchors.remove(edgeId);
     if (item) {
         removeItem(item);
         delete item;
@@ -618,11 +652,18 @@ void BlueprintScene::setNodePositionDirect(const QString &nodeId, const QPointF 
     updateEdgesForNode(nodeId);
 }
 
-void BlueprintScene::setNodeDirect(const QString &nodeId, const BlueprintNode &node)
+void BlueprintScene::setNodeDirect(const QString &nodeId, const BlueprintNode &node,
+                                   const QHash<QString, BlueprintEdgeAnchors> &changedAnchors)
 {
     const qsizetype index = nodeIndex(nodeId);
     if (index < 0 || node.id != nodeId) {
         return;
+    }
+    if (nodeId == m_portDragSource || (m_hoveredInputNode && m_hoveredInputNode->nodeId() == nodeId))
+        cancelPortDrag();
+    for (auto it = changedAnchors.cbegin(); it != changedAnchors.cend(); ++it) {
+        if (it.value() == BlueprintEdgeAnchors{}) m_edgeAnchors.remove(it.key());
+        else m_edgeAnchors.insert(it.key(), it.value());
     }
     m_document->nodes[index] = node;
     if (NodeItem *item = nodeItem(nodeId)) {
@@ -637,7 +678,7 @@ void BlueprintScene::updateEdgesForNode(const QString &nodeId)
     for (const BlueprintEdge &edge : m_document->edges) {
         if (edge.source == nodeId || edge.target == nodeId) {
             if (EdgeItem *item = edgeItem(edge.id)) {
-                item->updatePath();
+                item->updatePath(m_edgeAnchors.value(edge.id));
             }
         }
     }
@@ -721,9 +762,10 @@ void BlueprintScene::finishPortDrag(const QPointF &scenePosition)
     const QString sourceId = m_portDragSource;
     const QString targetId = m_hoveredInputNode ? m_hoveredInputNode->nodeId() : QString();
     const QString label = m_dragConnectionLabel;
+    const BlueprintEdgeAnchors anchors{m_portDragOutput, m_hoveredInputPort};
     cancelPortDrag();
     if (!targetId.isEmpty()) {
-        connectNodes(sourceId, targetId, label);
+        connectWithAnchors(sourceId, targetId, label, anchors);
     }
 }
 

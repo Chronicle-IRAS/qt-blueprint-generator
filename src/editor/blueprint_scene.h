@@ -6,7 +6,7 @@
 
 #include <functional>
 
-#include "blueprint/blueprint_document.h"
+#include "blueprint/blueprint_project_store.h"
 
 class EdgeItem;
 class NodeItem;
@@ -46,6 +46,8 @@ public:
     EdgeItem *edgeItem(const QString &edgeId) const;
     QPointF nodePosition(const QString &nodeId) const;
     QHash<QString, QPointF> layoutSnapshot() const;
+    BlueprintProject projectSnapshot() const;
+    bool resetProject(const BlueprintProject &project, QString *errorMessage = nullptr);
     bool resetDocument(const BlueprintDocument &document,
                        const QHash<QString, QPointF> &layout = {},
                        QString *errorMessage = nullptr);
@@ -70,6 +72,7 @@ private:
     struct IndexedEdge {
         BlueprintEdge edge;
         qsizetype index = 0;
+        BlueprintEdgeAnchors anchors;
     };
 
     bool hasNode(const QString &nodeId) const;
@@ -77,14 +80,17 @@ private:
     qsizetype edgeIndex(const QString &edgeId) const;
     QString nextEdgeId() const;
     void createNodeItem(const BlueprintNode &node, const QPointF &position);
-    void createEdgeItem(const BlueprintEdge &edge);
+    bool connectWithAnchors(const QString &sourceId, const QString &targetId, const QString &label,
+                            BlueprintEdgeAnchors anchors);
+    void createEdgeItem(const BlueprintEdge &edge, BlueprintEdgeAnchors anchors = {});
     void addNodeDirect(const BlueprintNode &node, qsizetype index, const QPointF &position);
     void removeNodeDirect(const QString &nodeId, QVector<IndexedEdge> *removedEdges = nullptr);
     void restoreEdgesDirect(const QVector<IndexedEdge> &edges);
-    void addEdgeDirect(const BlueprintEdge &edge, qsizetype index);
+    void addEdgeDirect(const BlueprintEdge &edge, qsizetype index, BlueprintEdgeAnchors anchors);
     void removeEdgeDirect(const QString &edgeId);
     void setNodePositionDirect(const QString &nodeId, const QPointF &position);
-    void setNodeDirect(const QString &nodeId, const BlueprintNode &node);
+    void setNodeDirect(const QString &nodeId, const BlueprintNode &node,
+                       const QHash<QString, BlueprintEdgeAnchors> &changedAnchors);
     void updateEdgesForNode(const QString &nodeId);
     void handleItemPositionChanged(const QString &nodeId);
     void handleItemMoveFinished(const QString &nodeId, const QPointF &before, const QPointF &after);
@@ -107,6 +113,7 @@ private:
     QHash<QString, NodeItem *> m_nodes;
     QHash<QString, EdgeItem *> m_edges;
     QHash<QString, QPointF> m_layout;
+    QHash<QString, BlueprintEdgeAnchors> m_edgeAnchors;
     QString m_connectionSource;
     QString m_connectionLabel;
     QString m_dragConnectionLabel;
