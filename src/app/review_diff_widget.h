@@ -2,6 +2,7 @@
 
 #include "app/review_diff_model.h"
 
+#include <QHash>
 #include <QMap>
 #include <QPlainTextEdit>
 #include <QVector>
@@ -9,6 +10,9 @@
 #include <utility>
 
 class QEvent;
+class QInputMethodEvent;
+class QMimeData;
+class QTextBlock;
 class QLabel;
 class QPaintEvent;
 class QResizeEvent;
@@ -20,9 +24,15 @@ class ReviewCodeEdit : public QPlainTextEdit
 public:
     explicit ReviewCodeEdit(QWidget *parent = nullptr);
     int lineNumberAreaWidth() const;
+    void setSourceText(const QString &text);
+    QString sourceText() const;
+    // One-based LF line, or zero for a continuation of the same source line.
+    int lineNumberForBlock(const QTextBlock &block) const;
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void insertFromMimeData(const QMimeData *data) override;
+    void inputMethodEvent(QInputMethodEvent *event) override;
     void changeEvent(QEvent *event) override;
 
 private:
@@ -32,8 +42,18 @@ private:
     void updateLineNumberAreaWidth(int newBlockCount = 0);
     void updateLineNumberArea(const QRect &rect, int dy);
     void updateLineNumberAreaGeometry();
+    static QVector<int> literalPositions(QString text, int start);
+    void trackEdit(int start, int removed, int added);
 
     LineNumberArea *m_lineNumberArea = nullptr;
+    // QTextDocument represents LF and U+2029 identically. Only literal
+    // separators need extra state to preserve source bytes and line numbers.
+    QVector<int> m_literals;
+    QVector<int> m_pending;
+    QHash<int, QVector<int>> m_redo;
+    QHash<int, QVector<int>> m_removed;
+    int m_undoSteps = 0;
+    QPair<int, int> m_inputRange{-1, 0}; // Start and replaced length during input method events.
 };
 
 class ReviewDiffWidget : public QWidget

@@ -25,6 +25,7 @@
 #include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTextBlock>
+#include <QTextCursor>
 #include <QTextDocument>
 #include <QVBoxLayout>
 
@@ -32,15 +33,6 @@
 #include <utility>
 
 namespace {
-QString sourceText(const QPlainTextEdit *editor)
-{
-    // Keep source characters such as NBSP and U+2028; only Qt's structural
-    // paragraph boundaries use the existing LF draft convention.
-    QString text = editor->document()->toRawText();
-    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
-    return text;
-}
-
 QString formatLineRange(int firstLine, int lastLine)
 {
     if (firstLine <= 0 || lastLine <= 0) {
@@ -851,33 +843,29 @@ struct CandidateReviewDialog::Impl {
     void diff()
     {
         const auto &colors = EditorTheme::colors();
-        const ReviewDiffResult result = computeReviewDiff(sourceText(current), sourceText(candidate));
+        const ReviewDiffResult result = computeReviewDiff(current->sourceText(), candidate->sourceText());
         QList<QTextEdit::ExtraSelection> leftSelections;
         QList<QTextEdit::ExtraSelection> rightSelections;
-        const int leftMaxBlock = current->document()->blockCount() - 1;
-        const int rightMaxBlock = candidate->document()->blockCount() - 1;
-
-        for (const ReviewDiffRow &r : result.rows) {
-            if (r.leftLine.has_value()
-                && (r.kind == ReviewDiffRowKind::Removed || r.kind == ReviewDiffRowKind::Modified)
-                && leftMaxBlock >= 0) {
-                const int blockIdx = std::clamp(*r.leftLine - 1, 0, leftMaxBlock);
-                QTextEdit::ExtraSelection s;
-                s.cursor = QTextCursor(current->document()->findBlockByNumber(blockIdx));
-                s.format.setBackground(colors.diffRemoved);
-                s.format.setProperty(QTextFormat::FullWidthSelection, true);
-                leftSelections.append(s);
+        // The diff counts LF-delimited source lines. Each literal U+2029
+        // occupies another Qt block within that same line.
+        auto markLine = [](QTextBlock &block, const QString &text, bool changed,
+                           const QColor &color, QList<QTextEdit::ExtraSelection> &selections) {
+            const auto blocks = text.count(QChar::ParagraphSeparator) + 1;
+            for (qsizetype i = 0; i < blocks && block.isValid(); ++i, block = block.next()) {
+                if (!changed) continue;
+                QTextEdit::ExtraSelection selection;
+                selection.cursor = QTextCursor(block);
+                selection.format.setBackground(color);
+                selection.format.setProperty(QTextFormat::FullWidthSelection, true);
+                selections.append(selection);
             }
-            if (r.rightLine.has_value()
-                && (r.kind == ReviewDiffRowKind::Added || r.kind == ReviewDiffRowKind::Modified)
-                && rightMaxBlock >= 0) {
-                const int blockIdx = std::clamp(*r.rightLine - 1, 0, rightMaxBlock);
-                QTextEdit::ExtraSelection s;
-                s.cursor = QTextCursor(candidate->document()->findBlockByNumber(blockIdx));
-                s.format.setBackground(colors.diffAdded);
-                s.format.setProperty(QTextFormat::FullWidthSelection, true);
-                rightSelections.append(s);
-            }
+        };
+        QTextBlock left = current->document()->begin();
+        QTextBlock right = candidate->document()->begin();
+        for (const ReviewDiffRow &row : result.rows) {
+            const bool changed = row.kind != ReviewDiffRowKind::Context;
+            if (row.leftLine) markLine(left, row.leftText, changed, colors.diffRemoved, leftSelections);
+            if (row.rightLine) markLine(right, row.rightText, changed, colors.diffAdded, rightSelections);
         }
 
         current->setExtraSelections(leftSelections);
@@ -979,7 +967,7 @@ struct CandidateReviewDialog::Impl {
             reviewDiffView->selectCandidateLines(nextStart, nextEnd);
         }
 
-        current->setPlainText(f.leftText);
+        current->setSourceText(f.leftText);
         diff();
         updateAnchorLabel();
     }
@@ -1012,8 +1000,8 @@ struct CandidateReviewDialog::Impl {
                     setStatus(Status::PreviewError, error);
                 }
             }
-            current->setPlainText(f.preview ? QString::fromUtf8(f.preview->currentContent.value_or(QByteArray())) : QString());
-            candidate->setPlainText(f.draft);
+            current->setSourceText(f.preview ? QString::fromUtf8(f.preview->currentContent.value_or(QByteArray())) : QString());
+            candidate->setSourceText(f.draft);
             diff();
             update();
             return;
@@ -1065,7 +1053,7 @@ struct CandidateReviewDialog::Impl {
             draftCache.insert(key, f.draft);
         }
 
-        candidate->setPlainText(f.draft);
+        candidate->setSourceText(f.draft);
         applyReviewDiffForSelectedFile(false);
         update();
     }
@@ -1446,7 +1434,7 @@ struct CandidateReviewDialog::Impl {
             refreshCanApply();
             applyReviewDiffForSelectedFile(true);
         } else {
-            current->setPlainText(QString::fromUtf8(preview->currentContent.value_or(QByteArray())));
+            current->setSourceText(QString::fromUtf8(preview->currentContent.value_or(QByteArray())));
             diff();
         }
         setStatus(Status::Refreshed);
@@ -1673,7 +1661,7 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     connect(d->list, &QListWidget::currentRowChanged, this, [this](int row) { d->select(row); });
     connect(d->candidate, &QPlainTextEdit::textChanged, this, [this] {
         if (d->row >= 0 && d->row < d->files.size()) {
-            d->files[d->row].draft = sourceText(d->candidate);
+            d->files[d->row].draft = d->candidate->sourceText();
         }
         d->diff();
     });
@@ -1913,7 +1901,7 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     connect(d->list, &QListWidget::currentRowChanged, this, [this](int row) { d->select(row); });
     connect(d->candidate, &QPlainTextEdit::textChanged, this, [this] {
         if (d->row >= 0 && d->row < d->files.size()) {
-            const QString text = sourceText(d->candidate);
+            const QString text = d->candidate->sourceText();
             d->files[d->row].draft = text;
             d->draftCache.insert(d->draftKey(d->generation, d->files[d->row].path), text);
         }

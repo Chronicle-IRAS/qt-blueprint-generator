@@ -6,19 +6,24 @@
 #include <QFont>
 #include <QFontMetrics>
 #include <QHeaderView>
+#include <QInputMethodEvent>
 #include <QItemSelection>
 #include <QItemSelectionModel>
 #include <QLabel>
+#include <QMimeData>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QResizeEvent>
+#include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTextBlock>
+#include <QTextDocument>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace {
 constexpr int kColLeftLine = 0;
@@ -68,8 +73,104 @@ ReviewCodeEdit::ReviewCodeEdit(QWidget *parent)
             this, &ReviewCodeEdit::updateLineNumberAreaWidth);
     connect(this, &QPlainTextEdit::updateRequest,
             this, &ReviewCodeEdit::updateLineNumberArea);
+    connect(document(), &QTextDocument::contentsChange, this, &ReviewCodeEdit::trackEdit);
+    connect(document(), &QTextDocument::undoCommandAdded, this, [this] { m_redo.clear(); });
 
     updateLineNumberAreaWidth(0);
+}
+
+void ReviewCodeEdit::setSourceText(const QString &text)
+{
+    m_literals.clear();
+    m_pending.clear();
+    m_removed.clear();
+    m_redo.clear();
+    setPlainText(text);
+    m_undoSteps = document()->availableUndoSteps();
+    m_literals = literalPositions(text, 0);
+    m_lineNumberArea->update();
+}
+
+QString ReviewCodeEdit::sourceText() const
+{
+    QString text = document()->toRawText();
+    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    for (int pos : m_literals)
+        if (pos >= 0 && pos < text.size() && text.at(pos) == '\n') text[pos] = QChar::ParagraphSeparator;
+    return text;
+}
+
+void ReviewCodeEdit::insertFromMimeData(const QMimeData *data)
+{
+    const auto text = data->text();
+    // A drop may finish its edit block after this call returns. Let trackEdit
+    // consume the positions when the document reports the completed insert.
+    m_pending = literalPositions(text, textCursor().selectionStart());
+    // A document fragment can also mark the adjacent paragraph as
+    // replaced. Plain text keeps both the edit and its undo range exact.
+    if (!text.isEmpty() && (!m_pending.isEmpty() || !m_literals.isEmpty()))
+        insertPlainText(text);
+    else
+        QPlainTextEdit::insertFromMimeData(data);
+}
+
+void ReviewCodeEdit::inputMethodEvent(QInputMethodEvent *event)
+{
+    const auto cursor = textCursor();
+    const int start = cursor.selectionStart() + event->replacementStart();
+    const int removed = cursor.selectionEnd() - cursor.selectionStart() + event->replacementLength();
+    QScopedValueRollback replacing(m_inputRange, qMakePair(start, removed));
+    QScopedValueRollback pending(m_pending, literalPositions(event->commitString(), start));
+    QPlainTextEdit::inputMethodEvent(event);
+}
+
+QVector<int> ReviewCodeEdit::literalPositions(QString text, int start)
+{
+    QVector<int> positions;
+    if (!text.contains(QChar::ParagraphSeparator)) return positions;
+    text.replace("\r\n", "\n"); // One document position per CRLF.
+    for (auto pos = text.indexOf(QChar::ParagraphSeparator); pos >= 0;
+         pos = text.indexOf(QChar::ParagraphSeparator, pos + 1))
+        positions.append(start + static_cast<int>(pos));
+    return positions;
+}
+
+void ReviewCodeEdit::trackEdit(int start, int removed, int added)
+{
+    const int previousSteps = std::exchange(m_undoSteps, document()->availableUndoSteps());
+    if (m_literals.isEmpty() && m_removed.isEmpty() && m_redo.isEmpty() && m_pending.isEmpty()) return;
+    // Preedit and commit can notify the entire block. Use the input
+    // method's replacement range and the document's actual length delta.
+    if (m_inputRange.first >= 0) {
+        start = m_inputRange.first;
+        added += m_inputRange.second - removed;
+        removed = m_inputRange.second;
+    }
+    QVector<int> literals;
+    literals.reserve(m_literals.size());
+    for (int pos : std::as_const(m_literals)) {
+        if (pos < start) literals.append(pos);
+        else if (pos >= start + removed) literals.append(pos + added - removed);
+        else if (m_undoSteps > previousSteps) m_removed[m_undoSteps].append(pos);
+        else if (m_undoSteps < previousSteps) m_redo[previousSteps].append(pos);
+    }
+    // Keep only the separators removed by each undoable edit. A new
+    // command discards the redo branch along with Qt's own redo stack.
+    if (m_undoSteps < previousSteps) literals.append(m_removed.take(previousSteps));
+    else if (m_undoSteps > previousSteps) literals.append(m_redo.take(m_undoSteps));
+    if (added) literals.append(std::exchange(m_pending, {}));
+    if (literals.size() != m_literals.size()) m_lineNumberArea->update();
+    if (!std::is_sorted(literals.cbegin(), literals.cend()))
+        std::sort(literals.begin(), literals.end());
+    m_literals = std::move(literals);
+}
+
+int ReviewCodeEdit::lineNumberForBlock(const QTextBlock &block) const
+{
+    if (!block.isValid()) return 0;
+    const auto end = std::lower_bound(m_literals.cbegin(), m_literals.cend(), block.position());
+    if (end != m_literals.cbegin() && *(end - 1) == block.position() - 1) return 0;
+    return block.blockNumber() + 1 - static_cast<int>(end - m_literals.cbegin());
 }
 
 int ReviewCodeEdit::lineNumberAreaWidth() const
@@ -141,22 +242,21 @@ void ReviewCodeEdit::paintLineNumberArea(QPaintEvent *event)
     painter.setPen(c.textMuted);
 
     QTextBlock block = firstVisibleBlock();
-    int blockNumber = block.blockNumber();
     qreal top = blockBoundingGeometry(block).translated(contentOffset()).top();
     qreal bottom = top + blockBoundingRect(block).height();
     const int textHeight = fontMetrics().height();
     const int textWidth = std::max(0, m_lineNumberArea->width() - EditorTheme::SpaceMedium);
 
     while (block.isValid() && top <= event->rect().bottom()) {
-        if (block.isVisible() && bottom >= event->rect().top()) {
-            const QString number = QString::number(blockNumber + 1);
+        const int line = lineNumberForBlock(block);
+        if (line && block.isVisible() && bottom >= event->rect().top()) {
+            const QString number = QString::number(line);
             painter.drawText(0, qRound(top), textWidth, textHeight,
                              Qt::AlignRight | Qt::AlignVCenter, number);
         }
         block = block.next();
         top = bottom;
         bottom = top + blockBoundingRect(block).height();
-        ++blockNumber;
     }
 }
 

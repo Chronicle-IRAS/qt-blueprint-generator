@@ -1,18 +1,25 @@
 #include "app/candidate_review_dialog.h"
+#include "app/review_diff_widget.h"
 #include "generation/project_scaffolder.h"
 
 #include <QFile>
 #include <QAbstractButton>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QInputMethodEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QListWidget>
 #include <QLabel>
 #include <QTranslator>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTemporaryDir>
+#include <QTextBlock>
 #include <QTextCursor>
+#include <QTextDocument>
 #include <QTimer>
 #include <QtTest>
 
@@ -199,8 +206,10 @@ private slots:
         QTest::addColumn<bool>("acceptEdited");
         QTest::newRow("nbsp-edited") << QChar(0x00a0) << true;
         QTest::newRow("line-separator-edited") << QChar(0x2028) << true;
+        QTest::newRow("paragraph-separator-edited") << QChar(0x2029) << true;
         QTest::newRow("nbsp-original") << QChar(0x00a0) << false;
         QTest::newRow("line-separator-original") << QChar(0x2028) << false;
+        QTest::newRow("paragraph-separator-original") << QChar(0x2029) << false;
     }
     void keyboardEditPreservesUnicodeAndOriginalCandidate()
     {
@@ -234,12 +243,151 @@ private slots:
         QCOMPARE(state(dir.path(), secondPath), QString("pending"));
         QCOMPARE(read(dir.path() + "/candidates/review/logic/" + path), original);
     }
+    void reviewDraftKeepsParagraphSeparatorsAcrossUndoAndFileSwitch()
+    {
+        QTemporaryDir dir;
+        auto result = candidate();
+        const auto original = QStringLiteral("\u2029\none\u2029two\u2028\u00a0\nthree\u2029");
+        result.files[0].content = original;
+        QVERIFY(ProjectScaffolder::create(blueprint(), dir.path()));
+        QVERIFY(GenerationService::persistCandidate(dir.path(), "review", result, "fake", "prompt"));
+        const auto session = ReviewStore::openInitial(dir.path(), "review", result, "identity");
+        QVERIFY(session);
+        CandidateReviewDialog::ReviewIntegration review;
+        review.session = *session;
+        CandidateReviewDialog dialog(blueprint(), dir.path(), review);
+        auto *editor = dialog.findChild<QPlainTextEdit *>("candidateEditor");
+        auto *files = dialog.findChild<QListWidget *>("candidateFiles");
+        auto *accept = dialog.findChild<QPushButton *>("editAcceptCandidateButton");
+        QVERIFY(editor && files && accept);
+        QCOMPARE(files->currentRow(), 0);
+        const auto label = files->item(0)->text();
+        QVERIFY(label.contains(path));
+        QVERIFY(!editor->document()->isModified());
+        QVERIFY(!editor->document()->isUndoAvailable());
+
+        editor->selectAll();
+        editor->insertPlainText("replacement");
+        editor->undo();
+        QCOMPARE(files->item(0)->text(), label);
+        QVERIFY(!editor->document()->isModified());
+
+        // A new paragraph next to a literal U+2029 must still become a real LF.
+        auto cursor = editor->textCursor();
+        cursor.setPosition(1);
+        cursor.insertBlock();
+        files->setCurrentRow(1);
+        files->setCurrentRow(0);
+        // An input method can report the entire block as changed during preedit.
+        editor->moveCursor(QTextCursor::Start);
+        QInputMethodEvent preedit(QStringLiteral("ni"), {});
+        QApplication::sendEvent(editor, &preedit);
+        QInputMethodEvent commit;
+        commit.setCommitString(QStringLiteral("\u4f60"));
+        QApplication::sendEvent(editor, &commit);
+        // New U+2028 characters on either side of a U+2029 stay distinct.
+        editor->insertPlainText(QStringLiteral("\u2028"));
+        editor->moveCursor(QTextCursor::End);
+        editor->insertPlainText(QStringLiteral("\u2028//x"));
+        QVERIFY(accept->isEnabled());
+        accept->click();
+        auto expected = original;
+        expected.insert(1, '\n');
+        expected.prepend(QStringLiteral("\u4f60\u2028"));
+        expected.append(QStringLiteral("\u2028//x"));
+        QCOMPARE(read(currentPath(dir.path())), expected.toUtf8());
+        QCOMPARE(read(dir.path() + "/candidates/review/logic/" + path), original.toUtf8());
+    }
+    void insertedParagraphSeparatorSurvivesUndoRedoAndFileSwitch_data()
+    {
+        QTest::addColumn<bool>("inputMethod");
+        QTest::newRow("plain-text-mime") << false;
+        QTest::newRow("input-method") << true;
+    }
+    void insertedParagraphSeparatorSurvivesUndoRedoAndFileSwitch()
+    {
+        QFETCH(bool, inputMethod);
+        QTemporaryDir dir;
+        QVERIFY(prepare(dir.path()));
+        CandidateReviewDialog dialog(blueprint(), dir.path(), "review", candidate());
+        auto *editor = dialog.findChild<QPlainTextEdit *>("candidateEditor");
+        auto *files = dialog.findChild<QListWidget *>("candidateFiles");
+        auto *accept = dialog.findChild<QPushButton *>("editAcceptCandidateButton");
+        QVERIFY(editor && files && accept);
+        const auto inserted = QStringLiteral("x\u2029y\n");
+        if (inputMethod) {
+            QInputMethodEvent event;
+            event.setCommitString(inserted);
+            QApplication::sendEvent(editor, &event);
+        } else {
+            // Exercise plain-text MIME insertion without touching the system clipboard.
+            QMimeData mime;
+            mime.setText(inserted);
+            const QPoint point = editor->cursorRect().center();
+            QDragEnterEvent enter(point, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(editor->viewport(), &enter);
+            QDropEvent drop(point, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(editor->viewport(), &drop);
+            QVERIFY(drop.isAccepted());
+        }
+        editor->undo();
+        QCOMPARE(editor->toPlainText(), candidate().files.first().content);
+        editor->redo();
+        files->setCurrentRow(1);
+        files->setCurrentRow(0);
+        editor->moveCursor(QTextCursor::End);
+        editor->insertPlainText("//x");
+        accept->click();
+        const auto original = candidate().files.first().content.toUtf8();
+        QCOMPARE(read(currentPath(dir.path())), inserted.toUtf8() + original + "//x");
+        QCOMPARE(read(dir.path() + "/candidates/review/logic/" + path), original);
+    }
+    void diffHighlightsSourceLineAfterParagraphSeparator()
+    {
+        QTemporaryDir dir;
+        auto result = candidate();
+        result.files[0].content = QStringLiteral("a\u2029b\nnew");
+        QVERIFY(ProjectScaffolder::create(blueprint(), dir.path()));
+        QVERIFY(GenerationService::persistCandidate(dir.path(), "review", result, "fake", "prompt"));
+        QVERIFY(write(currentPath(dir.path()), QStringLiteral("a\u2029b\nold").toUtf8()));
+        CandidateReviewDialog dialog(blueprint(), dir.path(), "review", result);
+        for (const char *name : {"currentEditor", "candidateEditor"}) {
+            auto *editor = dialog.findChild<ReviewCodeEdit *>(name);
+            QVERIFY(editor);
+            QCOMPARE(editor->extraSelections().size(), 1);
+            QCOMPARE(editor->extraSelections().first().cursor.position(), 4);
+            auto block = editor->document()->begin();
+            QCOMPARE(editor->lineNumberForBlock(block), 1);
+            QCOMPARE(editor->lineNumberForBlock(block.next()), 0);
+            QCOMPARE(editor->lineNumberForBlock(block.next().next()), 2);
+        }
+    }
+    void diffHighlightsEveryBlockOfChangedSourceLine()
+    {
+        QTemporaryDir dir;
+        auto result = candidate();
+        result.files[0].content = QStringLiteral("a\u2029new\u2029text\nsame");
+        QVERIFY(ProjectScaffolder::create(blueprint(), dir.path()));
+        QVERIFY(GenerationService::persistCandidate(dir.path(), "review", result, "fake", "prompt"));
+        QVERIFY(write(currentPath(dir.path()), QStringLiteral("a\u2029old\nsame").toUtf8()));
+        CandidateReviewDialog dialog(blueprint(), dir.path(), "review", result);
+        const auto positions = [&dialog](const char *name) {
+            QList<int> starts;
+            if (auto *editor = dialog.findChild<QPlainTextEdit *>(name)) {
+                for (const auto &item : editor->extraSelections()) starts.append(item.cursor.position());
+            }
+            return starts;
+        };
+        QCOMPARE(positions("currentEditor"), QList<int>({0, 2}));
+        QCOMPARE(positions("candidateEditor"), QList<int>({0, 2, 6}));
+    }
     void diffHighlightsUnicodeDifferences_data()
     {
         QTest::addColumn<QChar>("character");
         QTest::addColumn<QChar>("replacement");
         QTest::newRow("nbsp-versus-space") << QChar(0x00a0) << QChar(' ');
         QTest::newRow("line-separator-versus-newline") << QChar(0x2028) << QChar('\n');
+        QTest::newRow("paragraph-separator-versus-newline") << QChar(0x2029) << QChar('\n');
     }
     void diffHighlightsUnicodeDifferences()
     {
