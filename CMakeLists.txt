@@ -65,6 +65,7 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/blueprint_v2_layout.h
     src/app/blueprint_v2_edit_dialog.cpp
     src/app/blueprint_v2_edit_dialog.h
+    src/app/plain_line_breaks.h
     src/app/external_code_dialog.cpp
     src/app/external_code_dialog.h
     src/app/workspace_browser_widget.cpp

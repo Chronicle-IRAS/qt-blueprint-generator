@@ -1,4 +1,5 @@
 #include "app/review_diff_widget.h"
+#include "app/plain_line_breaks.h"
 #include "ui/theme.h"
 
 #include <QAbstractItemView>
@@ -68,6 +69,7 @@ ReviewCodeEdit::ReviewCodeEdit(QWidget *parent)
     , m_lineNumberArea(new LineNumberArea(this))
 {
     setFont(EditorTheme::codeFont());
+    new PlainLineBreaks(this);
 
     connect(this, &QPlainTextEdit::blockCountChanged,
             this, &ReviewCodeEdit::updateLineNumberAreaWidth);
