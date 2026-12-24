@@ -20,6 +20,8 @@
 #include <QTextDocument>
 #include <QTreeView>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <utility>
 
 namespace {
 QString sourceText(const QPlainTextEdit *editor)
@@ -72,6 +74,17 @@ WorkspaceBrowserWidget::WorkspaceBrowserWidget(QWidget *parent) : QWidget(parent
     connect(m_refresh, &QPushButton::clicked, this, &WorkspaceBrowserWidget::refresh);
     connect(m_save, &QPushButton::clicked, this, &WorkspaceBrowserWidget::saveCurrentFile);
     connect(m_preview->document(), &QTextDocument::modificationChanged, this, [this] { retranslateUi(); });
+    // contentsChange runs after the cursor collapses and before selectionChanged.
+    connect(m_preview, &QPlainTextEdit::selectionChanged, this, [this] {
+        const auto cursor = m_preview->textCursor();
+        m_selectionStart = cursor.selectionStart();
+        m_selectionEnd = cursor.selectionEnd();
+    });
+    connect(m_preview->document(), &QTextDocument::undoCommandAdded, this, [this] {
+        // A new command after undo discards the old redo branch.
+        m_newCommand = true;
+        m_lineEndingChanges.erase(m_lineEndingChanges.upperBound(m_undoSteps), m_lineEndingChanges.end());
+    });
     connect(m_preview->document(), &QTextDocument::contentsChange,
             this, &WorkspaceBrowserWidget::trackTextChange);
     connect(m_tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &index) {
@@ -99,7 +112,8 @@ bool WorkspaceBrowserWidget::refresh()
     m_currentPath.clear(); m_root.clear(); m_manifest = {}; m_diskHash.clear(); m_cleanText.clear();
     m_rootIdentity.clear(); m_fileIdentity.clear();
     m_lineEndings.clear(); m_cleanLineEndings.clear(); m_observedText.clear(); m_saveError.clear();
-    m_removedLineEndings.clear();
+    m_lineEndingChanges.clear();
+    m_undoSteps = 0;
     m_status = Status::Missing;
     if (WorkspaceFilePolicy::rootPath(m_workspace, m_root)) {
         m_rootIdentity = WorkspaceFilePolicy::entryIdentity(m_root);
@@ -144,7 +158,8 @@ void WorkspaceBrowserWidget::openFile(const QString &relative)
     m_currentPath = relative; m_cleanText.clear(); m_diskHash.clear(); m_hadBom = false;
     m_fileIdentity.clear();
     m_lineEndings.clear(); m_cleanLineEndings.clear(); m_observedText.clear();
-    m_removedLineEndings.clear();
+    m_lineEndingChanges.clear();
+    m_undoSteps = 0;
     m_saveError.clear(); m_status = Status::Unsafe; m_kind = WorkspaceFilePolicy::Kind::UnknownProtected;
     QString absolute;
     if (!WorkspaceFilePolicy::internal(relative) && WorkspaceFilePolicy::resolve(m_workspace, m_root, relative, absolute)) {
@@ -212,36 +227,57 @@ void WorkspaceBrowserWidget::trackTextChange(int position, int charsRemoved, int
 {
     if (!m_trackingEdits) return;
     const QString current = sourceText(m_preview);
-    if (current == m_observedText) return;
-    // A literal separator and Enter both appear as LF. For insertions and
-    // deletions the actual edit position disambiguates adjacent line endings.
-    const qsizetype commonSize = qMin(current.size(), m_observedText.size());
-    qsizetype prefix = qMin<qsizetype>(position, commonSize);
-    if (charsRemoved && charsAdded) {
-        while (prefix < commonSize && current.at(prefix) == m_observedText.at(prefix)) ++prefix;
+    const auto *document = m_preview->document();
+    const int previous = std::exchange(m_undoSteps, document->availableUndoSteps());
+    const int step = qMax(previous, m_undoSteps);
+    // Literal separators and Enter look identical in the document. Track the
+    // affected line endings per Qt command, including a selected replacement.
+    if (!document->isUndoRedoEnabled()) {
+        // clear() and setPlainText() reset the document outside the undo stack.
+        m_lineEndingChanges.clear();
+        m_lineEndings = QStringList(current.count('\n'), QStringLiteral("\n"));
+    } else if (m_newCommand && m_undoSteps > previous) {
+        auto oldText = QStringView(m_observedText).mid(position, charsRemoved);
+        auto newText = QStringView(current).mid(position, charsAdded);
+        // IME updates can report an entire block, and formatting an empty
+        // paragraph can report a no-op replacement without a selection.
+        const int selection = m_selectionEnd - m_selectionStart;
+        const int inserted = selection + charsAdded - charsRemoved;
+        if (selection > 0 && position <= m_selectionStart
+            && position + charsRemoved >= m_selectionEnd && inserted >= 0) {
+            position = m_selectionStart;
+            oldText = QStringView(m_observedText).mid(position, selection);
+            newText = QStringView(current).mid(position, inserted);
+        } else {
+            while (!oldText.isEmpty() && !newText.isEmpty() && oldText.front() == newText.front()) {
+                oldText.slice(1); newText.slice(1); ++position;
+            }
+            while (!oldText.isEmpty() && !newText.isEmpty() && oldText.back() == newText.back()) {
+                oldText.chop(1); newText.chop(1);
+            }
+        }
+        const auto removed = oldText.count('\n'), added = newText.count('\n');
+        if (removed || added) {
+            const auto index = QStringView(m_observedText).left(position).count('\n');
+            const auto before = m_lineEndings.mid(index, removed);
+            const QStringList after(added, added ? insertedLineEnding(m_lineEndings, index) : QString());
+            if (before != after) m_lineEndingChanges.insert(step, {index, before, after});
+        }
     }
-    qsizetype suffix = 0;
-    while (suffix < commonSize - prefix
-           && current.at(current.size() - 1 - suffix)
-                  == m_observedText.at(m_observedText.size() - 1 - suffix)) ++suffix;
-    const qsizetype index = m_observedText.left(prefix).count('\n');
-    const qsizetype removed = m_observedText.mid(prefix, m_observedText.size() - prefix - suffix).count('\n');
-    const qsizetype added = current.mid(prefix, current.size() - prefix - suffix).count('\n');
-    QStringList removedStyles;
-    for (qsizetype i = 0; i < removed; ++i) removedStyles.append(m_lineEndings.at(index + i));
-    const auto style = added ? insertedLineEnding(m_lineEndings, index) : QString();
-    for (qsizetype i = 0; i < removed; ++i) m_lineEndings.removeAt(index);
-    for (qsizetype i = 0; i < added; ++i) m_lineEndings.insert(index + i, style);
-    if (added) {
-        const auto it = m_removedLineEndings.constFind(QCryptographicHash::hash(m_observedText.toUtf8(), QCryptographicHash::Sha256));
-        if (it != m_removedLineEndings.cend() && it->index == index && it->styles.size() == added)
-            for (qsizetype i = 0; i < added; ++i) m_lineEndings[index + i] = it->styles.at(i);
+    m_newCommand = false;
+    const auto change = m_lineEndingChanges.constFind(step);
+    if (previous != m_undoSteps && change != m_lineEndingChanges.cend()) {
+        const bool undo = m_undoSteps < previous;
+        const auto &from = undo ? change->after : change->before;
+        const auto &to = undo ? change->before : change->after;
+        m_lineEndings.remove(change->index, from.size());
+        if (!to.isEmpty()) {
+            m_lineEndings.insert(change->index, to.size(), QString());
+            std::copy(to.cbegin(), to.cend(), m_lineEndings.begin() + change->index);
+        }
     }
-    if (current == m_cleanText) {
-        m_lineEndings = m_cleanLineEndings;
+    if (current == m_cleanText && m_lineEndings == m_cleanLineEndings)
         m_preview->document()->setModified(false);
-    }
-    if (removed) m_removedLineEndings.insert(QCryptographicHash::hash(current.toUtf8(), QCryptographicHash::Sha256), {index, removedStyles});
     m_observedText = current;
     if (m_status == Status::SaveTooLarge) {
         m_status = current.isEmpty() ? Status::EmptyFile : Status::Selected;
@@ -254,7 +290,8 @@ void WorkspaceBrowserWidget::discardChanges()
     m_preview->setPlainText(m_cleanText);
     m_lineEndings = m_cleanLineEndings;
     m_observedText = m_cleanText;
-    m_removedLineEndings.clear();
+    m_lineEndingChanges.clear();
+    m_undoSteps = 0;
     m_trackingEdits = true;
     m_preview->document()->setModified(false);
     m_status = m_cleanText.isEmpty() ? Status::EmptyFile : Status::Selected;
@@ -297,7 +334,6 @@ bool WorkspaceBrowserWidget::reloadCurrentFile()
     const QString cleanText = m_cleanText;
     const QStringList lineEndings = m_lineEndings;
     const QStringList cleanLineEndings = m_cleanLineEndings;
-    const auto removedLineEndings = m_removedLineEndings;
     const QByteArray diskHash = m_diskHash;
     const QString fileIdentity = m_fileIdentity;
     const bool hadBom = m_hadBom;
@@ -313,7 +349,6 @@ bool WorkspaceBrowserWidget::reloadCurrentFile()
     m_lineEndings = lineEndings;
     m_cleanLineEndings = cleanLineEndings;
     m_observedText = localText;
-    m_removedLineEndings = removedLineEndings;
     m_diskHash = diskHash;
     m_fileIdentity = fileIdentity;
     m_hadBom = hadBom;
