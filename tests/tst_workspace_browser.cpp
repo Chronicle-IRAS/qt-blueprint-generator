@@ -151,6 +151,31 @@ private slots:
         QFile file(source); QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), QByteArray("headtail"));
     }
+    void newLineBesideUnicodeSeparatorUsesLineEnding_data()
+    {
+        QTest::addColumn<ushort>("codePoint");
+        QTest::newRow("paragraph-separator") << ushort(0x2029);
+        QTest::newRow("noncharacter-fdd0") << ushort(0xfdd0);
+        QTest::newRow("noncharacter-fdd1") << ushort(0xfdd1);
+    }
+    void newLineBesideUnicodeSeparatorUsesLineEnding()
+    {
+        QFETCH(ushort, codePoint);
+        QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
+        const QString source = dir.path() + "/generated-project/src/unicode.cpp";
+        const QByteArray original = (QStringLiteral("auto s = \"head") + QChar(codePoint)
+            + QStringLiteral("tail\";\r\n")).toUtf8();
+        QVERIFY(write(source, original));
+        WorkspaceBrowserWidget widget; widget.setWorkspacePath(dir.path()); widget.show();
+        widget.openFile("src/unicode.cpp");
+        auto *editor = preview(widget);
+        QVERIFY(!editor->isReadOnly());
+        editor->moveCursor(QTextCursor::Start);
+        QTest::keyClick(editor, Qt::Key_Return);
+        QVERIFY(widget.saveCurrentFile());
+        QFile file(source); QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), "\r\n" + original);
+    }
     void unicodeDraftAndDiscardPreserveSourceBytes()
     {
         QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
