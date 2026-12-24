@@ -846,11 +846,10 @@ struct CandidateReviewDialog::Impl {
         const ReviewDiffResult result = computeReviewDiff(current->sourceText(), candidate->sourceText());
         QList<QTextEdit::ExtraSelection> leftSelections;
         QList<QTextEdit::ExtraSelection> rightSelections;
-        // The diff counts LF-delimited source lines. Each literal U+2029
-        // occupies another Qt block within that same line.
+        // Each LF-delimited source line can span several Qt blocks.
         auto markLine = [](QTextBlock &block, const QString &text, bool changed,
                            const QColor &color, QList<QTextEdit::ExtraSelection> &selections) {
-            const auto blocks = text.count(QChar::ParagraphSeparator) + 1;
+            const auto blocks = 1 + std::count_if(text.cbegin(), text.cend(), ReviewCodeEdit::isLiteralBoundary);
             for (qsizetype i = 0; i < blocks && block.isValid(); ++i, block = block.next()) {
                 if (!changed) continue;
                 QTextEdit::ExtraSelection selection;
