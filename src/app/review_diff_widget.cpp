@@ -135,9 +135,22 @@ QString ReviewCodeEdit::sourceText() const
 {
     QString text = document()->toRawText();
     text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
-    for (int pos : m_literals)
-        if (pos >= 0 && pos < text.size() && text.at(pos) == '\n') text[pos] = QChar::ParagraphSeparator;
+    for (const auto &[pos, character] : m_literals)
+        if (pos >= 0 && pos < text.size() && text.at(pos) == '\n') text[pos] = character;
     return text;
+}
+
+QMimeData *ReviewCodeEdit::createMimeDataFromSelection() const
+{
+    auto *data = new QMimeData;
+    const auto cursor = textCursor();
+    if (cursor.hasSelection()) {
+        // sourceText restores literal characters in document coordinates,
+        // with a single LF at each original CRLF.
+        const int start = cursor.selectionStart();
+        data->setText(sourceText().mid(start, cursor.selectionEnd() - start));
+    }
+    return data;
 }
 
 void ReviewCodeEdit::insertFromMimeData(const QMimeData *data)
@@ -164,15 +177,23 @@ void ReviewCodeEdit::inputMethodEvent(QInputMethodEvent *event)
     QPlainTextEdit::inputMethodEvent(event);
 }
 
-QVector<int> ReviewCodeEdit::literalPositions(QString text, int start)
+QVector<ReviewCodeEdit::Literal> ReviewCodeEdit::literalPositions(const QString &text, int start)
 {
-    QVector<int> positions;
-    if (!text.contains(QChar::ParagraphSeparator)) return positions;
-    text.replace("\r\n", "\n"); // One document position per CRLF.
-    for (auto pos = text.indexOf(QChar::ParagraphSeparator); pos >= 0;
-         pos = text.indexOf(QChar::ParagraphSeparator, pos + 1))
-        positions.append(start + static_cast<int>(pos));
+    QVector<Literal> positions;
+    int position = start;
+    for (qsizetype i = 0; i < text.size(); ++i, ++position) {
+        const QChar c = text.at(i);
+        if (isLiteralBoundary(c)) positions.append({position, c});
+        else if (c == '\r' && i + 1 < text.size() && text.at(i + 1) == '\n') ++i;
+    }
     return positions;
+}
+
+qsizetype ReviewCodeEdit::literalIndex(int position) const
+{
+    const auto it = std::lower_bound(m_literals.cbegin(), m_literals.cend(), position,
+        [](const Literal &literal, int pos) { return literal.position < pos; });
+    return it - m_literals.cbegin();
 }
 
 void ReviewCodeEdit::trackEdit(int start, int removed, int added)
@@ -186,31 +207,35 @@ void ReviewCodeEdit::trackEdit(int start, int removed, int added)
         added += m_inputRange.second - removed;
         removed = m_inputRange.second;
     }
-    QVector<int> literals;
-    literals.reserve(m_literals.size());
-    for (int pos : std::as_const(m_literals)) {
-        if (pos < start) literals.append(pos);
-        else if (pos >= start + removed) literals.append(pos + added - removed);
-        else if (m_undoSteps > previousSteps) m_removed[m_undoSteps].append(pos);
-        else if (m_undoSteps < previousSteps) m_redo[previousSteps].append(pos);
+    // Keep only the affected literals in the undo history. Editing after the
+    // last one requires no copying or sorting of the existing positions.
+    const auto first = literalIndex(start);
+    const auto count = removed ? literalIndex(start + removed) - first : 0;
+    if (count) {
+        if (m_undoSteps > previousSteps) m_removed[m_undoSteps].append(m_literals.sliced(first, count));
+        else if (m_undoSteps < previousSteps) m_redo[previousSteps].append(m_literals.sliced(first, count));
+        m_literals.remove(first, count);
     }
-    // Keep only the separators removed by each undoable edit. A new
-    // command discards the redo branch along with Qt's own redo stack.
-    if (m_undoSteps < previousSteps) literals.append(m_removed.take(previousSteps));
-    else if (m_undoSteps > previousSteps) literals.append(m_redo.take(m_undoSteps));
-    if (added) literals.append(std::exchange(m_pending, {}));
-    if (literals.size() != m_literals.size()) m_lineNumberArea->update();
-    if (!std::is_sorted(literals.cbegin(), literals.cend()))
-        std::sort(literals.begin(), literals.end());
-    m_literals = std::move(literals);
+    if (added != removed) {
+        for (auto i = first; i < m_literals.size(); ++i) m_literals[i].position += added - removed;
+    }
+    QVector<Literal> inserted;
+    if (m_undoSteps < previousSteps) inserted = m_removed.take(previousSteps);
+    else if (m_undoSteps > previousSteps) inserted = m_redo.take(m_undoSteps);
+    if (added && !m_pending.isEmpty()) inserted = std::exchange(m_pending, {});
+    if (!inserted.isEmpty()) {
+        m_literals.insert(first, inserted.size(), Literal{});
+        std::copy(inserted.cbegin(), inserted.cend(), m_literals.begin() + first);
+    }
+    if (count || !inserted.isEmpty()) m_lineNumberArea->update();
 }
 
 int ReviewCodeEdit::lineNumberForBlock(const QTextBlock &block) const
 {
     if (!block.isValid()) return 0;
-    const auto end = std::lower_bound(m_literals.cbegin(), m_literals.cend(), block.position());
-    if (end != m_literals.cbegin() && *(end - 1) == block.position() - 1) return 0;
-    return block.blockNumber() + 1 - static_cast<int>(end - m_literals.cbegin());
+    const auto index = literalIndex(block.position());
+    if (index && m_literals.at(index - 1).position == block.position() - 1) return 0;
+    return block.blockNumber() + 1 - static_cast<int>(index);
 }
 
 int ReviewCodeEdit::lineNumberAreaWidth() const

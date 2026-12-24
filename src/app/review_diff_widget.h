@@ -27,11 +27,17 @@ public:
     int lineNumberAreaWidth() const;
     void setSourceText(const QString &text);
     QString sourceText() const;
+    // Qt imports these literal source characters as additional paragraph blocks.
+    static bool isLiteralBoundary(QChar c)
+    {
+        return c == QChar::ParagraphSeparator || c.unicode() == 0xfdd0 || c.unicode() == 0xfdd1;
+    }
     // One-based LF line, or zero for a continuation of the same source line.
     int lineNumberForBlock(const QTextBlock &block) const;
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    QMimeData *createMimeDataFromSelection() const override;
     void insertFromMimeData(const QMimeData *data) override;
     void inputMethodEvent(QInputMethodEvent *event) override;
     void changeEvent(QEvent *event) override;
@@ -43,16 +49,20 @@ private:
     void updateLineNumberAreaWidth(int newBlockCount = 0);
     void updateLineNumberArea(const QRect &rect, int dy);
     void updateLineNumberAreaGeometry();
-    static QVector<int> literalPositions(QString text, int start);
+    struct Literal {
+        int position;
+        QChar character;
+    };
+    static QVector<Literal> literalPositions(const QString &text, int start);
+    qsizetype literalIndex(int position) const;
     void trackEdit(int start, int removed, int added);
 
     LineNumberArea *m_lineNumberArea = nullptr;
-    // QTextDocument represents LF and U+2029 identically. Only literal
-    // separators need extra state to preserve source bytes and line numbers.
-    QVector<int> m_literals;
-    QVector<int> m_pending;
-    QHash<int, QVector<int>> m_redo;
-    QHash<int, QVector<int>> m_removed;
+    // Sorted by document position. Ordinary newlines need no extra state.
+    QVector<Literal> m_literals;
+    QVector<Literal> m_pending;
+    QHash<int, QVector<Literal>> m_redo;
+    QHash<int, QVector<Literal>> m_removed;
     int m_undoSteps = 0;
     QPair<int, int> m_inputRange{-1, 0}; // Start and replaced length during input method events.
 };
