@@ -31,7 +31,7 @@ struct BlueprintV2DeletePlan
     QJsonArray edits;
     QVector<BlueprintV2IncidentEdgeInfo> incidentEdges;
     QStringList deletedNodeIds;
-    QStringList standaloneEdgeIds;
+    QVector<BlueprintV2IncidentEdgeInfo> standaloneEdges;
 };
 
 namespace BlueprintV2CanvasHelpers {
@@ -354,15 +354,15 @@ inline BlueprintV2DeletePlan buildDeletePlan(const QJsonObject &readResult,
         if (edgeId.isEmpty() || removedEdgeIds.contains(edgeId) || incidentEdgeIdSet.contains(edgeId)) {
             continue;
         }
-        const bool existsInDoc = std::any_of(remainingEdges.cbegin(), remainingEdges.cend(),
-                                             [&](const BlueprintV2IncidentEdgeInfo &edge) {
-                                                 return edge.edgeId == edgeId;
-                                             });
-        if (!existsInDoc) {
+        const auto selected = std::find_if(remainingEdges.cbegin(), remainingEdges.cend(),
+                                           [&](const BlueprintV2IncidentEdgeInfo &edge) {
+                                               return edge.edgeId == edgeId;
+                                           });
+        if (selected == remainingEdges.cend()) {
             continue;
         }
         removedEdgeIds.insert(edgeId);
-        plan.standaloneEdgeIds.append(edgeId);
+        plan.standaloneEdges.append(*selected);
         plan.edits.append(makeRemoveEdgeEdit(edgeId));
     }
 
