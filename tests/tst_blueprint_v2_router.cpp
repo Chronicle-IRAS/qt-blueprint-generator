@@ -192,6 +192,41 @@ private slots:
         QVERIFY(qAbs(shifted[1].x() - path[1].x()) >= 12);
     }
 
+    void occupiedHorizontalLaneOnDetour()
+    {
+        auto r = makeRequest({0, 0, 200, 100}, {600, 0, 200, 100});
+        r.obstacles << QRectF(300, 0, 200, 100);
+        const auto path = route(r);
+        QCOMPARE(path.size(), 6);
+        // Only the long run past the card is taken; the bends beside it are free.
+        r.occupied << QLineF(path[2], path[3]);
+        checkRoute(r);
+        const auto shifted = route(r);
+        QCOMPARE(shifted.size(), 6);
+        QVERIFY(qAbs(shifted[2].y() - path[2].y()) >= 12);
+    }
+
+    void crowdedHorizontalDetourUsesNearbyGap()
+    {
+        auto r = makeRequest({0, 0, 200, 100}, {600, 0, 200, 100});
+        r.obstacles << QRectF(300, 0, 200, 100);
+        const auto first = route(r);
+        QCOMPARE(first.size(), 6);
+        r.occupied << QLineF(first[2], first[3]);
+        const auto second = route(r);
+        QCOMPARE(second.size(), 6);
+        r.occupied << QLineF(second[2], second[3]);
+
+        // The gap between the two occupied lanes can fit a third stroke.
+        checkRoute(r);
+        const auto third = route(r);
+        QCOMPARE(third.size(), 6);
+        const qreal y = third[2].y();
+        QVERIFY(qAbs(y - first[2].y()) >= 6);
+        QVERIFY(qAbs(y - second[2].y()) >= 6);
+        QVERIFY(qAbs(y - first[2].y()) <= 12);
+    }
+
     void parallelLanes()
     {
         auto r = makeRequest({0, 0, 200, 100}, {0, 240, 200, 100});
