@@ -21,6 +21,8 @@ using namespace WorkspaceIo;
 
 namespace {
 
+// Summaries share the UTF-8 byte budget of their enclosing JSON: the response
+// at generation time and the complete review metadata on both write and read.
 constexpr qint64 kMaxMetadataBytes = 4 * 1024 * 1024;
 constexpr qint64 kMaxFileBytes = 256 * 1024;
 constexpr qint64 kMaxTotalSnapshotBytes = 1024 * 1024;
@@ -29,7 +31,6 @@ constexpr int kMaxVersionsPerLineage = 64;
 constexpr int kMaxLineages = 16;
 constexpr int kMaxComments = 512;
 constexpr qint64 kMaxCommentBytes = 64 * 1024;
-constexpr qint64 kMaxSummaryBytes = 64 * 1024;
 constexpr qint64 kMaxSourceIdentityBytes = 512;
 
 const QRegularExpression kSha256("\\A[a-f0-9]{64}\\z");
@@ -227,7 +228,6 @@ std::optional<Store> parseStore(const QString &nodeId, const QByteArray &bytes, 
             version.summary = versionObject.value("summary").toString();
             version.submissionId = versionObject.value("submissionId").toString();
             if (!safeId(version.generationId) || !versionObject.value("summary").isString()
-                || version.summary.size() > kMaxSummaryBytes
                 || !versionObject.value("submissionId").isString() || !validToken(version.submissionId)) {
                 fail(error, QStringLiteral("Malformed review version")); return std::nullopt;
             }

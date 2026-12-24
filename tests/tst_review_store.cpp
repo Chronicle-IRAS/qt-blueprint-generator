@@ -267,6 +267,41 @@ private slots:
                  WorkspaceIo::sha256(originalContent));
     }
 
+    void longSummariesSurviveReloadAndRegeneration()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        // Persistence revalidates the complete UTF-8 response, including the summary.
+        auto first = result(QString::fromUtf8(originalContent));
+        first.summary = QString(65537, QLatin1Char('s'));
+        QVERIFY(persist(dir.path(), "first", first));
+        QString error;
+        QVERIFY2(ReviewStore::openInitial(dir.path(), "first", first, "identity", &error),
+                 qPrintable(error));
+        auto session = ReviewStore::loadLatest(dir.path(), nodeId, &error);
+        QVERIFY2(session, qPrintable(error));
+        QCOMPARE(session->versions.first().summary, first.summary);
+        QVERIFY2(ReviewStore::saveComment(dir.path(), *session, anchorFor(*session),
+                                          "keep this comment", {}, &error), qPrintable(error));
+        QVERIFY2(ReviewStore::submit(dir.path(), *session, &error), qPrintable(error));
+
+        auto second = result(QStringLiteral("// revised\n"));
+        second.summary = QString(65537, QChar(0x4e00));
+        QVERIFY(persist(dir.path(), "second", second));
+        QVERIFY2(ReviewStore::appendVersion(dir.path(), *session, "second", second, &error),
+                 qPrintable(error));
+        const auto metadata = readFile(metadataPath(dir.path()));
+        const auto reloaded = ReviewStore::loadLatest(dir.path(), nodeId, &error);
+        QVERIFY2(reloaded, qPrintable(error));
+        QCOMPARE(reloaded->versions.size(), 2);
+        QCOMPARE(reloaded->versions.first().summary, first.summary);
+        QCOMPARE(reloaded->versions.last().summary, second.summary);
+        QCOMPARE(reloaded->comments.size(), 1);
+        QCOMPARE(reloaded->comments.first().text, QStringLiteral("keep this comment"));
+        QCOMPARE(readFile(candidateFile(dir.path(), "first")), originalContent);
+        QCOMPARE(readFile(metadataPath(dir.path())), metadata);
+    }
+
     void openInitialDerivesFromManifestNotResult()
     {
         QTemporaryDir dir;

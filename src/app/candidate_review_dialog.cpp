@@ -11,6 +11,7 @@
 #include <QEvent>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
@@ -28,6 +29,7 @@
 #include <QStyle>
 #include <QTabWidget>
 #include <QTextBlock>
+#include <QTextCursor>
 #include <QTextDocument>
 #include <QVBoxLayout>
 
@@ -35,15 +37,6 @@
 #include <utility>
 
 namespace {
-QString sourceText(const QPlainTextEdit *editor)
-{
-    // Keep source characters such as NBSP and U+2028; only Qt's structural
-    // paragraph boundaries use the existing LF draft convention.
-    QString text = editor->document()->toRawText();
-    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
-    return text;
-}
-
 QString formatLineRange(int firstLine, int lastLine)
 {
     if (firstLine <= 0 || lastLine <= 0) {
@@ -897,7 +890,7 @@ struct CandidateReviewDialog::Impl {
     {
         // Keep blockCountChanged and updateRequest flowing to the line numbers.
         const QScopedValueRollback<bool> loading(loadingCandidate, true);
-        candidate->setPlainText(text);
+        candidate->setSourceText(text);
     }
 
     void candidateEdited()
@@ -905,11 +898,11 @@ struct CandidateReviewDialog::Impl {
         if (loadingCandidate) return;
         if (row >= 0 && row < files.size()) {
             auto &file = files[row];
-            file.draft = sourceText(candidate);
+            file.draft = candidate->sourceText();
             const DraftKey key{generation, file.path};
-            // QTextDocument represents CRLF and paragraph separators as LF.
+            // The draft uses LF for CRLF and CR, preserving literal U+2029.
             auto original = file.originalCandidateText;
-            original.replace("\r\n", "\n").replace('\r', '\n').replace(QChar::ParagraphSeparator, '\n');
+            original.replace("\r\n", "\n").replace('\r', '\n');
             if (file.draft == original) codeDrafts.remove(key);
             else codeDrafts.insert(key, file.draft);
             updateFileLabel(row);
@@ -1004,33 +997,29 @@ struct CandidateReviewDialog::Impl {
     void diff()
     {
         const auto &colors = EditorTheme::colors();
-        const ReviewDiffResult result = computeReviewDiff(sourceText(current), sourceText(candidate));
+        const ReviewDiffResult result = computeReviewDiff(current->sourceText(), candidate->sourceText());
         QList<QTextEdit::ExtraSelection> leftSelections;
         QList<QTextEdit::ExtraSelection> rightSelections;
-        const int leftMaxBlock = current->document()->blockCount() - 1;
-        const int rightMaxBlock = candidate->document()->blockCount() - 1;
-
-        for (const ReviewDiffRow &r : result.rows) {
-            if (r.leftLine.has_value()
-                && (r.kind == ReviewDiffRowKind::Removed || r.kind == ReviewDiffRowKind::Modified)
-                && leftMaxBlock >= 0) {
-                const int blockIdx = std::clamp(*r.leftLine - 1, 0, leftMaxBlock);
-                QTextEdit::ExtraSelection s;
-                s.cursor = QTextCursor(current->document()->findBlockByNumber(blockIdx));
-                s.format.setBackground(colors.diffRemoved);
-                s.format.setProperty(QTextFormat::FullWidthSelection, true);
-                leftSelections.append(s);
+        // The diff counts LF-delimited source lines. Each literal U+2029
+        // occupies another Qt block within that same line.
+        auto markLine = [](QTextBlock &block, const QString &text, bool changed,
+                           const QColor &color, QList<QTextEdit::ExtraSelection> &selections) {
+            const auto blocks = text.count(QChar::ParagraphSeparator) + 1;
+            for (qsizetype i = 0; i < blocks && block.isValid(); ++i, block = block.next()) {
+                if (!changed) continue;
+                QTextEdit::ExtraSelection selection;
+                selection.cursor = QTextCursor(block);
+                selection.format.setBackground(color);
+                selection.format.setProperty(QTextFormat::FullWidthSelection, true);
+                selections.append(selection);
             }
-            if (r.rightLine.has_value()
-                && (r.kind == ReviewDiffRowKind::Added || r.kind == ReviewDiffRowKind::Modified)
-                && rightMaxBlock >= 0) {
-                const int blockIdx = std::clamp(*r.rightLine - 1, 0, rightMaxBlock);
-                QTextEdit::ExtraSelection s;
-                s.cursor = QTextCursor(candidate->document()->findBlockByNumber(blockIdx));
-                s.format.setBackground(colors.diffAdded);
-                s.format.setProperty(QTextFormat::FullWidthSelection, true);
-                rightSelections.append(s);
-            }
+        };
+        QTextBlock left = current->document()->begin();
+        QTextBlock right = candidate->document()->begin();
+        for (const ReviewDiffRow &row : result.rows) {
+            const bool changed = row.kind != ReviewDiffRowKind::Context;
+            if (row.leftLine) markLine(left, row.leftText, changed, colors.diffRemoved, leftSelections);
+            if (row.rightLine) markLine(right, row.rightText, changed, colors.diffAdded, rightSelections);
         }
 
         current->setExtraSelections(leftSelections);
@@ -1137,7 +1126,7 @@ struct CandidateReviewDialog::Impl {
             reviewDiffView->selectCandidateLines(nextStart, nextEnd);
         }
 
-        current->setPlainText(currentText);
+        current->setSourceText(currentText);
         diff();
         updateAnchorLabel();
     }
@@ -1187,7 +1176,7 @@ struct CandidateReviewDialog::Impl {
         auto &f = files[row];
         if (!reviewEnabled) {
             if (!f.preview && !f.finished) loadPreview(f, Status::PreviewError);
-            current->setPlainText(currentFileText(f));
+            current->setSourceText(currentFileText(f));
             setCandidateText(f.draft);
             diff();
             update();
@@ -1619,7 +1608,7 @@ struct CandidateReviewDialog::Impl {
         if (reviewEnabled) {
             applyReviewDiffForSelectedFile(true);
         } else {
-            current->setPlainText(currentFileText(file));
+            current->setSourceText(currentFileText(file));
             diff();
         }
         setStatus(Status::Refreshed);
@@ -1765,7 +1754,7 @@ struct CandidateReviewDialog::Impl {
             refreshCanApply();
             applyReviewDiffForSelectedFile(true);
         } else {
-            current->setPlainText(currentFileText(file));
+            current->setSourceText(currentFileText(file));
             diff();
         }
         setStatus(accepted ? Status::Accepted : Status::Rejected);
