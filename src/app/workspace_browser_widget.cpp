@@ -14,6 +14,7 @@
 #include <QSaveFile>
 #include <QSplitter>
 #include <QStandardItemModel>
+#include <QStyle>
 #include <QStringDecoder>
 #include <QTextDocument>
 #include <QTreeView>
@@ -27,6 +28,17 @@ QString sourceText(const QPlainTextEdit *editor)
     QString text = editor->document()->toRawText();
     text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
     return text;
+}
+
+QString insertedLineEnding(const QStringList &endings, qsizetype index)
+{
+    // A literal U+2029 or frame delimiter is file content, not a newline style.
+    auto isNewline = [](const QString &s) { return s == "\n" || s == "\r\n" || s == "\r"; };
+    for (qsizetype i = index; i < endings.size(); ++i)
+        if (isNewline(endings.at(i))) return endings.at(i);
+    for (qsizetype i = index; i > 0; --i)
+        if (isNewline(endings.at(i - 1))) return endings.at(i - 1);
+    return QStringLiteral("\n");
 }
 }
 
@@ -58,7 +70,8 @@ WorkspaceBrowserWidget::WorkspaceBrowserWidget(QWidget *parent) : QWidget(parent
     connect(m_refresh, &QPushButton::clicked, this, &WorkspaceBrowserWidget::refresh);
     connect(m_save, &QPushButton::clicked, this, &WorkspaceBrowserWidget::saveCurrentFile);
     connect(m_preview->document(), &QTextDocument::modificationChanged, this, [this] { retranslateUi(); });
-    connect(m_preview, &QPlainTextEdit::textChanged, this, &WorkspaceBrowserWidget::trackTextChange);
+    connect(m_preview->document(), &QTextDocument::contentsChange,
+            this, &WorkspaceBrowserWidget::trackTextChange);
     connect(m_tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &index) {
         if (!index.data(Qt::UserRole + 2).toBool()) openFile(index.data(Qt::UserRole + 1).toString());
     });
@@ -85,16 +98,22 @@ bool WorkspaceBrowserWidget::refresh()
         m_rootIdentity = WorkspaceFilePolicy::entryIdentity(m_root);
         m_manifest = WorkspaceFilePolicy::manifest(m_workspace);
         int remaining = 2000;
-        populate(m_model->invisibleRootItem(), {}, 0, remaining);
-        m_status = remaining == 0 ? Status::Limited : m_model->rowCount() ? Status::Ready : Status::EmptyProject;
+        const bool limited = populate(m_model->invisibleRootItem(), {}, 0, remaining);
+        m_status = limited ? Status::Limited : m_model->rowCount() ? Status::Ready : Status::EmptyProject;
     }
     retranslateUi();
     return true;
 }
-void WorkspaceBrowserWidget::populate(QStandardItem *parent, const QString &relative, int depth, int &remaining)
+bool WorkspaceBrowserWidget::populate(QStandardItem *parent, const QString &relative, int depth, int &remaining)
 {
-    if (depth >= 32) { remaining = 0; return; }
     QDirIterator entries(QDir(m_root).filePath(relative), QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    // The depth limit applies to this subtree. Only visited entries consume the global budget.
+    if (depth >= 32) {
+        if (!entries.hasNext()) return false;
+        parent->setIcon(style()->standardIcon(QStyle::SP_MessageBoxWarning));
+        return true;
+    }
+    bool limited = false;
     while (remaining > 0 && entries.hasNext()) {
         entries.next(); --remaining;
         const QString path = relative.isEmpty() ? entries.fileName() : relative + '/' + entries.fileName();
@@ -104,9 +123,10 @@ void WorkspaceBrowserWidget::populate(QStandardItem *parent, const QString &rela
         if (!info.isDir() && !info.isFile()) continue;
         auto *item = new QStandardItem(info.fileName()); item->setEditable(false);
         item->setData(path, Qt::UserRole + 1); item->setData(info.isDir(), Qt::UserRole + 2); parent->appendRow(item);
-        if (info.isDir()) populate(item, path, depth + 1, remaining);
+        if (info.isDir() && populate(item, path, depth + 1, remaining)) limited = true;
     }
     parent->sortChildren(0);
+    return limited || entries.hasNext();
 }
 void WorkspaceBrowserWidget::openFile(const QString &relative)
 {
@@ -176,19 +196,25 @@ bool WorkspaceBrowserWidget::hasUnsavedChanges() const
 void WorkspaceBrowserWidget::setReadOnly(bool readOnly)
 {
     m_readOnly = readOnly;
-    m_preview->setReadOnly(readOnly || m_kind != WorkspaceFilePolicy::Kind::OrdinaryFutureEditable);
+    m_preview->setReadOnly(readOnly || !m_trackingEdits
+                           || m_kind != WorkspaceFilePolicy::Kind::OrdinaryFutureEditable);
     retranslateUi();
 }
 QString WorkspaceBrowserWidget::workspacePath() const { return m_workspace; }
-void WorkspaceBrowserWidget::trackTextChange()
+void WorkspaceBrowserWidget::trackTextChange(int position, int charsRemoved, int charsAdded)
 {
     if (!m_trackingEdits) return;
     const QString current = sourceText(m_preview);
-    qsizetype prefix = 0;
-    while (prefix < qMin(current.size(), m_observedText.size())
-           && current.at(prefix) == m_observedText.at(prefix)) ++prefix;
+    if (current == m_observedText) return;
+    // A literal separator and Enter both appear as LF. For insertions and
+    // deletions the actual edit position disambiguates adjacent line endings.
+    const qsizetype commonSize = qMin(current.size(), m_observedText.size());
+    qsizetype prefix = qMin<qsizetype>(position, commonSize);
+    if (charsRemoved && charsAdded) {
+        while (prefix < commonSize && current.at(prefix) == m_observedText.at(prefix)) ++prefix;
+    }
     qsizetype suffix = 0;
-    while (suffix < qMin(current.size(), m_observedText.size()) - prefix
+    while (suffix < commonSize - prefix
            && current.at(current.size() - 1 - suffix)
                   == m_observedText.at(m_observedText.size() - 1 - suffix)) ++suffix;
     const qsizetype index = m_observedText.left(prefix).count('\n');
@@ -196,9 +222,7 @@ void WorkspaceBrowserWidget::trackTextChange()
     const qsizetype added = current.mid(prefix, current.size() - prefix - suffix).count('\n');
     QStringList removedStyles;
     for (qsizetype i = 0; i < removed; ++i) removedStyles.append(m_lineEndings.at(index + i));
-    QString style = QStringLiteral("\n");
-    if (!m_lineEndings.isEmpty())
-        style = m_lineEndings.at(qMin(index, m_lineEndings.size() - 1));
+    const auto style = added ? insertedLineEnding(m_lineEndings, index) : QString();
     for (qsizetype i = 0; i < removed; ++i) m_lineEndings.removeAt(index);
     for (qsizetype i = 0; i < added; ++i) m_lineEndings.insert(index + i, style);
     if (added) {
@@ -212,6 +236,10 @@ void WorkspaceBrowserWidget::trackTextChange()
     }
     if (removed) m_removedLineEndings.insert(QCryptographicHash::hash(current.toUtf8(), QCryptographicHash::Sha256), {index, removedStyles});
     m_observedText = current;
+    if (m_status == Status::SaveTooLarge) {
+        m_status = current.isEmpty() ? Status::EmptyFile : Status::Selected;
+        retranslateUi();
+    }
 }
 void WorkspaceBrowserWidget::discardChanges()
 {
@@ -316,6 +344,12 @@ bool WorkspaceBrowserWidget::saveCurrentFile()
     }
     QByteArray bytes = text.toUtf8();
     if (m_hadBom) bytes.prepend(QByteArray::fromHex("efbbbf"));
+    // The next open and conflict check must be able to read the exact bytes we write.
+    if (bytes.size() > WorkspaceFilePolicy::PreviewLimit) {
+        m_status = Status::SaveTooLarge;
+        retranslateUi();
+        return false;
+    }
     QSaveFile target(absolute);
     if (!target.open(QIODevice::WriteOnly) || target.write(bytes) != bytes.size() || !target.commit()) {
         m_status = Status::SaveFailed; m_saveError = target.errorString(); retranslateUi(); return false;
@@ -350,6 +384,9 @@ void WorkspaceBrowserWidget::retranslateUi()
     case Status::ReadError: status = tr("Cannot read this file."); break;
     case Status::Unsupported: status = tr("Preview is not supported for this file type or encoding. UTF-8 text is required."); break;
     case Status::TooLarge: status = tr("File is too large to preview (limit: 1 MiB)."); break;
+    case Status::SaveTooLarge:
+        status = tr("This draft exceeds 1 MiB in UTF-8. Shorten it or copy it to another editor. The file on disk is unchanged.");
+        break;
     case Status::EmptyFile: status = !m_readOnly && m_kind == WorkspaceFilePolicy::Kind::OrdinaryFutureEditable ? tr("Empty file. Editable.") : tr("Empty file. Read-only."); break;
     case Status::SaveFailed: status = tr("Save failed: %1").arg(m_saveError); break;
     case Status::ReloadFailed: status = tr("Reload failed; local edits were kept."); break;
@@ -363,7 +400,7 @@ void WorkspaceBrowserWidget::retranslateUi()
         }
         break;
     }
-    if (hasUnsavedChanges() && m_status != Status::SaveFailed && m_status != Status::DiskChanged)
+    if (hasUnsavedChanges() && m_status != Status::SaveFailed && m_status != Status::SaveTooLarge && m_status != Status::DiskChanged)
         status += tr(" Modified.");
     m_statusLabel->setText(status);
 }
