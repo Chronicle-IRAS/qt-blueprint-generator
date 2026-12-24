@@ -1,17 +1,17 @@
 # 通用插件蓝图平台架构（Draft）
 
-P0.3 当前实现见 [Plugin Descriptor Contracts](plugin-descriptor-contracts.md)：纯数据声明、独立可信锁、依赖/版本/所有权/双向目标支持校验及 P0.2 上下文装配。P1.1 增加[最小内存 Registry](../../tools/schema-contracts/README.md#minimal-plugin-registry)，复用 P0.3 原子登记/注销可信声明、发现/查询及验证；不执行插件，不实现 Host、Graph IR 或 GUI 接入。
+桌面编辑器通过一次性 Node 子进程读写 Blueprint v2 工程，并为单个 Qt Widgets Unit 编译线性流程。画布可以用可信声明添加节点、连接静态端口和修改允许编辑的属性。缺少插件时仍可查看未知节点与诊断。
 
-P1.2A/P1.2B1 已分别提供独立 TS 的 [v2 只读解析](../../tools/schema-contracts/README.md#read-only-blueprint-document-reader)与[未修改原文的保留式存储](../../tools/schema-contracts/README.md#preserving-blueprint-document-store)。P1.2C 将 Reader 接入 Qt 查看，P1.2D 将 B2 受限编辑与 B1 安全保存接入桌面；布局保留及下述 B2 范围以外的编辑仍是规划。保存接受结构合法但语义有误的文档并返回诊断，不授予生成能力，不改变现行 Qt ProjectStore 或生成工作区。
+[Plugin Descriptor Contracts](plugin-descriptor-contracts.md) 规定声明及可信锁的校验规则。[内存 Registry](../../tools/schema-contracts/README.md#minimal-plugin-registry) 管理声明、依赖和版本。登记声明不会安装或执行插件。
 
-P1.2B2 增加独立的[受限编辑 API](../../tools/schema-contracts/README.md#restricted-blueprint-document-edits)，只开放工程名、可信已知节点的既有声明标量属性和静态端口显示名。原文中未替换的范围保持 UTF-8 字节，UnknownNode 内部数据仍只读；保存复用 B1 并验证原文哈希及 Registry 快照。P1.2D 仅接入这些受限操作，不是通用编辑器；布局和生成仍待后续实现。
+[Reader](../../tools/schema-contracts/README.md#read-only-blueprint-document-reader) 读取原文并返回诊断。[编辑器](../../tools/schema-contracts/README.md#restricted-blueprint-document-edits) 复核修改目标，保留未编辑部分的原始字节。[Store](../../tools/schema-contracts/README.md#preserving-blueprint-document-store) 核对磁盘版本、写入独立工程目录并重新读取验证。结构合法的文档即使有语义错误也可以保存，生成前还需编译通过。
 
-P1.2C 增加 Qt 桌面的 v2 查看：一次性 Node 子进程通过标准输入/输出复用 TS Reader/Registry，界面展示已知/未知节点、端口、连接、属性和诊断。P1.2D 扩展独立版本的 load/preview/save 操作，Qt 仅根据 TS 的目标描述建立表单，所有编辑和写入仍由 B2/B1 复核；只有安全独立目录可保存。默认零插件，可显式选择独立可信声明数据；不执行插件。v2 生成、构建导出、身份及关系编辑仍关闭，保留 Schema 1 兼容路径；不是完整 Sidecar/Plugin Host。使用见[查看指南](../project-usage-guide.md#510-只读查看-blueprint-v2)与[受限编辑](../project-usage-guide.md#511-blueprint-v2-受限编辑与保存)。
+操作步骤见[打开工程](../project-usage-guide.md#510-打开-blueprint-v2)、[编辑与保存](../project-usage-guide.md#511-blueprint-v2-属性编辑与保存)、[生成候选](../project-usage-guide.md#825-blueprint-v2-生成)和[逐行审阅](../project-usage-guide.md#826-行级审阅与-ai-返工)。
 
-状态：Draft。本文描述长期 Architecture B；已实现子集以上方阶段说明为准。
-蓝图 Schema v2、Plugin API v1、插件 manifest、通信和多 Unit 产物元数据均未冻结；当前只实现上述声明校验、查看与受限编辑子集，不能据此执行插件或生成多 Unit 工程。
+本文保留长期架构草案和历史阶段编号。
+蓝图 Schema v2、Plugin API v1、插件清单、通信和多 Unit 产物元数据仍未冻结。可执行插件宿主、多 Unit 工程生成与嵌入式目标尚未开放。
 字段约定见[蓝图 Schema v2](blueprint-schema-v2.md)，插件边界见[Plugin API v1](plugin-api-v1.md)。
-P0.1 已增加 [Blueprint v2 机器结构 Schema、离线 fixtures 和 TS/Ajv/Vitest 工具](../../schemas/README.md)。P0.2 增加独立只读 TS 语义校验，基于可信纯数据上下文检查通用引用、Unit、端口、锁与 Bridge 策略，见[实际 API](../../tools/schema-contracts/README.md)。P0.2 本身不是 Registry 或 PluginHost；后续 P1.1/P1.2C 分别提供 Registry 和 Qt 只读接入，新 Core IR 仍未实现，现有 C++ 可写模型保持 Schema 1。
+结构定义见 [JSON Schema、离线 fixtures 与测试命令](../../schemas/README.md)。[TypeScript 工具](../../tools/schema-contracts/README.md) 负责结构与语义校验、CoreGraphIR 规范化、Unit 投影和 Qt 目标转换。Qt 桌面负责候选审阅、构建和导出。
 
 ## 目标与当前基线
 
@@ -24,16 +24,16 @@ Qt Target Plugin 是目标生成能力，负责 `org.blueprint.qt/widgets` 工�
 未来 Embedded Target Plugin 通过受支持的芯片、SDK、工具链适配器生成目标工程。
 毕业验收要求首个受支持目标真实交叉编译成功，不要求烧录或硬件运行。
 
-现有 C++17 / Qt 6 可写后端保留固定六类节点和蓝图 Schema 1；v2 只读视图使用独立 TS 读取结果。
-`blueprint.json` 与 `layout.json` 分开保存，当前 IR 是语义数据，不携带画布坐标。
+`main` 保留 Schema 1 的固定节点编辑器。`feature/p2e-productization` 的桌面入口只接受 Schema 2 文档。两个分支都通过 TypeScript 工具处理 v2 文档。
+Schema 1 使用 `blueprint.json` 与 `layout.json` 分开保存语义和布局。v2 的画布布局也独立保存。两条路径都不把坐标写入语义 IR。
 PR #50 已合入 `main`（`843138c`）；Runtime v2 的一个 LogicModule + 一个末端 UiPage 真实验收已完成。
 原始 AI C++ 未修改即被接受并首次完整构建通过，原工程和 Export 工程实际传值、显示并正常退出。
 范围及回归、中断事实见[最新实现进度](../implementation-progress.md)，不能外推为任意图、插件或嵌入式支持。
 
 | 当前代码依据 | 已有职责 | Draft 演进边界 |
 | --- | --- | --- |
-| [BlueprintDocument](../../src/blueprint/blueprint_document.h) / [Serializer](../../src/blueprint/blueprint_serializer.cpp) | Schema 1、固定 NodeType | 新模型另建读取器，不改旧 type/target 含义 |
-| [ProjectStore](../../src/blueprint/blueprint_project_store.h) / [IrCompiler](../../src/generation/ir_compiler.h) | 分离布局、确定性语义 IR | 新 Draft CoreGraphIR → UnitCoreIR → TargetIR，不改现行编译器 |
+| [BlueprintDocument](../../src/blueprint/blueprint_document.h) / [Serializer](../../src/blueprint/blueprint_serializer.cpp) | Schema 1、固定 NodeType | v2 使用独立的 [Reader](../../tools/schema-contracts/blueprint-document-reader.ts) |
+| [ProjectStore](../../src/blueprint/blueprint_project_store.h) / [IrCompiler](../../src/generation/ir_compiler.h) | 分离布局、确定性语义 IR | v2 由[编译器](../../tools/schema-contracts/blueprint-compile.ts)串联 CoreGraphIR、UnitCoreIR 和 TargetIR |
 | [GenerationController](../../src/app/generation_controller.h) | 快照、取消、旧版/运行时动作 | 扩展 Unit、插件和驱动上下文，而非冒称已有 |
 | [GenerationService](../../src/generation/generation_service.h) / [CandidateStore](../../src/generation/candidate_store.cpp) | 校验、写候选、预览与 Accept | 由可信服务保留写入和接受授权 |
 | [Scaffolder](../../src/generation/project_scaffolder.h) / [RuntimeAssembler](../../src/generation/runtime_assembler.h) | 旧版产物、线性 Runtime v2 | 只适配可表示的 Qt 语义 |
@@ -60,7 +60,7 @@ Qt Unit 独立工程         Embedded Unit 独立工程
        +----- 显式 typed Channel / Bridge（仅设计） -----+
 ```
 
-图中的 Registry 目前实现 TS 声明数据管理；P1.2C 将 v2 Reader/Registry 接入 Qt 只读查看，保留式存储和受限编辑仍为独立 TS API。可编辑的插件节点、插件宿主和 Embedded 路径仍未实现。
+图中的 Registry 只管理声明数据。桌面端通过 Reader、项目操作和编译请求使用这些声明。图中的长期运行服务、可执行插件与 Embedded 路径仍属规划。
 插件输出诊断、IR 或候选计划，可信服务复验后执行允许的文件事务。
 平台层校验身份、引用、Unit 边界和类型；插件只补充其节点与目标的语义约束。
 目标插件不能放宽宿主的路径、受保护文件、版本或人工确认规则。
@@ -97,7 +97,7 @@ Bridge 是将两端目标表示映射到 wireSchema 的能力，不能成为绕�
 | 方案 | 收益 | 代价及进入条件 |
 | --- | --- | --- |
 | C++/Qt 现有后端 | 复用已验证编译、候选和 UI 路径 | 继续维护，不迁移现有模块 |
-| TypeScript/Node 新核心 | 优先评估核心服务、protocol、NodeRegistry、IRCompiler、AIProvider | P0.1 结构工具及 P0.2 独立语义校验已采用；服务及进程边界尚未实现 |
+| TypeScript/Node 核心 | Registry、文档操作和目标编译 | 已通过一次性子进程接入 Qt，常驻服务仍待评估 |
 | Cordis | 可评估依赖、扩展与生命周期生态 | 仍是候选，未成为宿主；需先验证 API、部署、取消和异常处理 |
 | 按具体 SDK/tool 混合语言 | 需求成立时可评估 Python 等 | 不预设 Python Worker，不新增无具体收益的运行时 |
 
@@ -140,7 +140,7 @@ RPC 不传 API key、完整环境或任意绝对输出路径；凭据留在已�
 | Snapshot | 未来驱动绑定拟复用现有 Importer 的显式选择、复制与哈希复验 | 只在明确重新导入时替换已追踪路径集合 |
 | Reference | 未来新增受控引用、可移植导出与哈希契约 | 原路径或字节变化使上下文失效，不能静默采用 |
 
-当前 Importer 服务于 Schema 1 的 ExternalCode，已有 import manifest 保持不变。
+Importer 为 Schema 1 的 ExternalCode 提供导入能力，已有 import manifest 保持不变。P2E 的 Schema 2 桌面入口不提供这条旧路径。
 它尚不是插件驱动系统，Runtime Phase 1 也不执行 ExternalCode；Reference 模式未实现。
 首个 Embedded 验收应记录具体芯片/SDK/工具链、完整交叉编译日志和目标产物；不是只有空骨架或宿主 smoke。
 烧录与硬件运行可后续规划，不是本毕业范围的完成条件。
@@ -164,8 +164,8 @@ v2 → LegacyQt 只接受现有线性流程和直接前驱同名同声明类型�
 
 ## 分阶段收敛与完成依据
 
-1. Draft 契约：P0.1 已实现机器结构 Schema 与离线 fixtures；P0.2 实现通用只读语义校验，P0.3 实现最小 manifest/NodeDefinition/type/version 描述契约。动态 ID/未知原字节保存、IR/迁移仍待实现，不冻结未经验证的协议。
-2. 最小 Registry：P1.1 已实现纯数据的原子注册/注销、精确查询、依赖复验、零插件启动及缺失插件诊断；不修改输入蓝图。后续的可信节点编辑、GUI 缺失插件占位和持久化须单独实现，不预建大型框架。
+1. Draft 契约已包含结构和语义校验、声明校验、保留式编辑与分层 IR。通用迁移和动态端口仍需验证。
+2. Registry 已支持纯数据登记、注销、精确查询、依赖复验、零插件启动和缺失插件诊断。Qt 可编辑可信节点，缺失插件时保留未知节点数据。
 3. Qt Target：通过严格适配复用当前 Qt 后端，保留 legacy 与 Runtime v2 回归证据。
 4. Embedded Target：首个受支持适配器真实交叉编译完整工程；Qt GUI 仍是产品主体。
 5. 多 Unit：独立生成/构建/导出；Channel 先验证契约，通信另立实现与验收范围。
