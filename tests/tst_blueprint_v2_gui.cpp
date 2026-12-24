@@ -499,7 +499,8 @@ private slots:
        QJsonObject{{"property", "name"}, {"valueLiteral", R"("A\u0020B")"}},
        QJsonObject{{"property", "enabled"}, {"valueLiteral", "false"}},
        QJsonObject{{"property", "count"}, {"valueLiteral", "-0"}},
-       QJsonObject{{"property", "note"}, {"valueLiteral", "null"}}
+       QJsonObject{{"property", "note"}, {"valueLiteral", "null"}},
+       QJsonObject{{"property", "description"}, {"valueLiteral", R"("10 kg\r\nnext\u2028line")"}}
    };
    const QJsonObject node{{"sourceIndex", 2}, {"properties", properties}};
    const QJsonObject targets{{"projectName", "Demo"}, {"nodes", QJsonArray{node}}};
@@ -515,6 +516,19 @@ private slots:
    QCOMPARE(count->text(), QString("-0"));
    QVERIFY(note->isHidden());
    QVERIFY(dialog.edits().isEmpty());
+
+   auto *description = dialog.findChild<QPlainTextEdit *>("v2DescriptionEdit");
+   QVERIFY(description);
+   // Changing only a space to NBSP must count as an edit, even across line breaks.
+   for (const auto &value : {QStringLiteral("10\u00a0kg\nnext\u2028line"), QStringLiteral("20\u00a0kg\nnext\u2028line")}) {
+       description->setPlainText(value);
+       const auto delta = dialog.deltaEdits();
+       QCOMPARE(delta.size(), 1);
+       const auto literal = delta.first().toObject()["valueLiteral"].toString().toUtf8();
+       QCOMPARE(QJsonDocument::fromJson("[" + literal + "]").array(), QJsonArray{value});
+   }
+   description->setPlainText(QStringLiteral("10 kg\nnext\u2028line"));
+   QVERIFY(dialog.deltaEdits().isEmpty()); // Restore the original CRLF literal.
 
    text->setText(QStringLiteral("温度 \"A\" \\ B\nline"));
    enabled->click();
@@ -660,11 +674,19 @@ private slots:
    configure(w);{Answers answers({QMessageBox::DestructiveRole});w.openV2Project(project.path());QTRY_COMPARE_WITH_TIMEOUT(loaded.size(),2,20000);}QVERIFY(!w.isModified());QVERIFY(w.windowTitle().contains("committed without reply"));editProjectName(w,"after inspection");QVERIFY(w.saveProject());QTRY_VERIFY_WITH_TIMEOUT(!w.isModified(),30000);
  }
  void selectedNodeIdentityAndDiagnosticsFollowAcceptedPreview() {
-   QTemporaryDir project,trust;auto doc=blueprint();auto nodes=doc["nodes"].toArray();auto first=nodes[0].toObject();first["properties"]=QJsonObject{{"label",17}};nodes[0]=first;nodes.append(first);doc["nodes"]=nodes;const auto original=QJsonDocument(doc).toJson();write(project.filePath("blueprint.json"),original);MainWindow w;configure(w);QSignalSpy loaded(&w,&MainWindow::v2LoadFinished);w.openV2Project(project.path(),bundle(trust));QTRY_COMPARE_WITH_TIMEOUT(loaded.size(),1,20000);QVERIFY(w.findChild<QPlainTextEdit *>("v2Diagnostics")->toPlainText().contains("NODE_PROPERTIES"));
+   QTemporaryDir project,trust;auto doc=blueprint();auto nodes=doc["nodes"].toArray();auto first=nodes[0].toObject();first["properties"]=QJsonObject{{"label",17}};nodes[0]=first;nodes.append(first);doc["nodes"]=nodes;const auto original=QJsonDocument(doc).toJson();write(project.filePath("blueprint.json"),original);MainWindow w;configure(w);QSignalSpy loaded(&w,&MainWindow::v2LoadFinished);w.openV2Project(project.path(),bundle(trust));QTRY_COMPARE_WITH_TIMEOUT(loaded.size(),1,20000);
+   auto *diagnostics = w.findChild<QPlainTextEdit *>("v2Diagnostics");
+   QVERIFY(diagnostics);
+   const auto before = diagnostics->toPlainText();
+   QCOMPARE(before.count("NODE_PROPERTIES"), 2);
+   QVERIFY(before.contains("/nodes/0/properties") && before.contains("/nodes/3/properties"));
    auto *view=w.findChild<QGraphicsView *>("v2GraphicsView");for(auto *item:view->scene()->items())if(item->data(0).isValid())item->setSelected(item->data(0).toInt()==0);
    QTimer::singleShot(0,&w,[&]{auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");QVERIFY(dialog->findChild<QLineEdit *>("v2Property_0"));for(auto *item:view->scene()->items())if(item->data(0).isValid())item->setSelected(item->data(0).toInt()==3);dialog->findChild<QComboBox *>("v2PropertyType_0")->setCurrentIndex(0);dialog->findChild<QLineEdit *>("v2Property_0")->setText("repaired first");dialog->findChild<QPushButton *>("v2ApplyPreviewButton")->click();});w.findChild<QPushButton *>("v2EditValuesButton")->click();QVERIFY(w.isModified());QCOMPARE(read(project.filePath("blueprint.json")),original);
    QVERIFY(!w.findChild<QPlainTextEdit *>("v2Properties")->toPlainText().contains("sourceIndex"));
    w.findChild<QCheckBox *>("v2DeveloperInfo")->click();
+   const auto remaining = diagnostics->toPlainText();
+   QCOMPARE(remaining.count("NODE_PROPERTIES"), 1);
+   QVERIFY(!remaining.contains("/nodes/0/properties") && remaining.contains("/nodes/3/properties"));
    auto snapshot=w.findChild<QPlainTextEdit *>("v2Properties")->toPlainText();QVERIFY(snapshot.contains("17"));QVERIFY(snapshot.contains("sourceIndex\": 3"));QVERIFY(w.saveProject());QTRY_VERIFY_WITH_TIMEOUT(!w.isModified(),30000);auto after=QJsonDocument::fromJson(read(project.filePath("blueprint.json"))).object()["nodes"].toArray();QCOMPARE(after[0].toObject()["properties"].toObject()["label"].toString(),QString("repaired first"));QCOMPARE(after[3].toObject()["properties"].toObject()["label"].toInt(),17);
  }
  void chineseEditFormAndPolicyPermissions() {

@@ -64,6 +64,11 @@ WorkspaceBrowserWidget::WorkspaceBrowserWidget(QWidget *parent) : QWidget(parent
     });
     retranslateUi();
 }
+void WorkspaceBrowserWidget::setManagedWorkspace(const QString &workspace)
+{
+    m_managedWorkspace = workspace;
+    if (m_status == Status::Missing) retranslateUi();
+}
 bool WorkspaceBrowserWidget::setWorkspacePath(const QString &workspace)
 {
     if (workspace == m_workspace) return true;
@@ -225,9 +230,13 @@ void WorkspaceBrowserWidget::discardChanges()
     m_status = m_cleanText.isEmpty() ? Status::EmptyFile : Status::Selected;
     retranslateUi();
 }
-bool WorkspaceBrowserWidget::requestCanDiscardChanges()
+bool WorkspaceBrowserWidget::requestCanDiscardChanges(std::function<void()> *deferredDiscard)
 {
+    if (deferredDiscard) *deferredDiscard = {};
     if (!hasUnsavedChanges()) return true;
+    const auto revision = m_preview->document()->revision();
+    const auto workspace = m_workspace;
+    const auto file = m_currentPath;
     QMessageBox box(QMessageBox::Question, tr("Unsaved changes"),
                     tr("Save changes to %1?").arg(m_currentPath), QMessageBox::NoButton, this);
     auto *save = box.addButton(tr("Save"), QMessageBox::AcceptRole);
@@ -235,7 +244,20 @@ bool WorkspaceBrowserWidget::requestCanDiscardChanges()
     box.addButton(tr("Cancel"), QMessageBox::RejectRole);
     box.exec();
     if (box.clickedButton() == save) return saveCurrentFile();
-    if (box.clickedButton() == discard) { discardChanges(); return true; }
+    if (box.clickedButton() == discard) {
+        if (deferredDiscard) {
+            // A failed load leaves the document and undo history intact. Newer
+            // edits still go through the usual transition prompt on acceptance.
+            *deferredDiscard = [this, revision, workspace, file] {
+                if (workspace == m_workspace && file == m_currentPath
+                    && revision == m_preview->document()->revision() && hasUnsavedChanges())
+                    discardChanges();
+            };
+        } else {
+            discardChanges();
+        }
+        return true;
+    }
     return false;
 }
 bool WorkspaceBrowserWidget::reloadCurrentFile()
@@ -342,7 +364,12 @@ void WorkspaceBrowserWidget::retranslateUi()
     m_path->setText(m_currentPath.isEmpty() ? tr("No file selected") : m_currentPath + (hasUnsavedChanges() ? " *" : ""));
     QString status;
     switch (m_status) {
-    case Status::Missing: status = tr("No generated-project directory. Set an existing workspace root in Build and export."); break;
+    case Status::Missing:
+        status = !m_managedWorkspace.isEmpty() && m_managedWorkspace == m_workspace
+            && (!QFileInfo::exists(m_workspace) || QDir(m_workspace).isEmpty())
+            ? tr("The workspace will be created automatically the first time you generate project files.")
+            : tr("No generated-project directory. Set an existing workspace root in Build and export.");
+        break;
     case Status::EmptyProject: status = tr("The generated-project directory is empty."); break;
     case Status::Ready: status = tr("Double-click a file to open it."); break;
     case Status::Limited: status = tr("The file tree limit was reached (2,000 entries / 32 levels)."); break;

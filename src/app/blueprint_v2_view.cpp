@@ -85,6 +85,11 @@ QString nodeName(const QJsonObject &node)
     return !label.isEmpty() ? label : node["title"].toString(BlueprintV2View::tr("Unknown node"));
 }
 
+QString cardTitle(const QJsonObject &node)
+{
+    return nodeName(node).simplified();
+}
+
 QString nodeDescription(const QJsonObject &node)
 {
     if (node["kind"] == "known") {
@@ -260,6 +265,11 @@ public:
     }
 
     void reroute();
+    void flushPendingRoutes()
+    {
+        if (m_timer.isActive()) reroute();
+    }
+
     void retranslateWarning()
     {
         m_warning->setText(BlueprintV2View::tr("A connection is blocked. Move overlapping cards apart."));
@@ -542,7 +552,7 @@ public:
         setZValue(1.0);
 
         const auto &colors = EditorTheme::colors();
-        const QString title = nodeName(node).simplified();
+        const QString title = cardTitle(node);
         const QString description = nodeDescription(node).simplified();
         const auto addLine = [&](const QString &text, qreal y, bool bold, bool right = false) {
             auto *line = new QGraphicsTextItem(this);
@@ -1121,6 +1131,12 @@ QPainterPath wirePath(const QVector<QPointF> &points)
     return path;
 }
 
+struct AssignedRoutes {
+    using Endpoint = QPair<int, int>; // Node source index and port index.
+    QHash<QPair<Endpoint, Endpoint>, QVector<QPointF>> edges;
+    QVector<QLineF> occupied;
+};
+
 class V2EdgeItem final : public QGraphicsLineItem
 {
 public:
@@ -1167,6 +1183,7 @@ public:
 
     const QString &edgeId() const { return m_edgeId; }
     bool isChannel() const { return m_isChannel; }
+    bool hasRoute() const { return !m_route.isEmpty(); }
     bool channelAt(const QPointF &scenePos) const
     {
         return m_isChannel && m_hitPath.contains(mapFromScene(scenePos));
@@ -1183,18 +1200,29 @@ public:
         update();
     }
 
-    bool updateEndpoints(const RouterCards &cards, QVector<QLineF> &occupied)
+    bool updateEndpoints(const RouterCards &cards, AssignedRoutes &routes)
     {
-        auto request = routeRequest(cards, m_sourceNode, m_sourcePortIndex, m_targetNode, m_targetPortIndex);
-        if (!m_isChannel) request.occupied = occupied;
-        const auto points = BlueprintV2Router::route(request);
+        // The document lists edges before channels. A matching channel follows
+        // its edge exactly, even when another wire took the preferred lane.
+        const auto key = qMakePair(qMakePair(m_sourceNode->sourceIndex(), m_sourcePortIndex),
+                                   qMakePair(m_targetNode->sourceIndex(), m_targetPortIndex));
+        QVector<QPointF> points;
+        if (m_isChannel && routes.edges.contains(key)) {
+            points = routes.edges.value(key);
+        } else {
+            auto request = routeRequest(cards, m_sourceNode, m_sourcePortIndex, m_targetNode, m_targetPortIndex);
+            request.occupied = routes.occupied;
+            points = BlueprintV2Router::route(request);
+            if (!m_isChannel) routes.edges.insert(key, points);
+        }
         prepareGeometryChange();
-        setLine(QLineF(request.output.anchor, request.input.anchor));
+        setLine(QLineF(m_sourceNode->portScenePos(m_sourcePortIndex), m_targetNode->portScenePos(m_targetPortIndex)));
         m_route = wirePath(points);
         m_labelRect = {};
         m_arrowPolygon.clear();
         m_hitPath = {};
         if (points.size() < 2) {
+            setSelected(false);
             update();
             return false;
         }
@@ -1210,8 +1238,8 @@ public:
         qreal longest = 0;
         for (int i = 1; i < points.size(); ++i) {
             const QLineF segment(points[i - 1], points[i]);
+            if (!m_isChannel && i > 1 && i < points.size() - 1) routes.occupied << segment;
             if (segment.dy() != 0) continue;
-            if (!m_isChannel && i > 1 && i < points.size() - 1) occupied << segment;
             if (m_labelSize.isEmpty() || segment.length() <= longest) continue;
             QRectF box(QPointF(), m_labelSize);
             box.moveCenter(segment.center());
@@ -1356,10 +1384,10 @@ void V2GraphicsScene::reroute()
         else if (auto *edge = dynamic_cast<V2EdgeItem *>(item))
             edges << edge;
     }
-    QVector<QLineF> occupied;
+    AssignedRoutes routes;
     bool blocked = false;
     for (auto *edge : edges)
-        if (!edge->updateEndpoints(cards, occupied)) blocked = true;
+        if (!edge->updateEndpoints(cards, routes)) blocked = true;
     m_warning->setVisible(blocked);
 }
 
@@ -1983,9 +2011,6 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     // Center pane: Interactive Blueprint v2 Canvas.
     auto *warning = new QLabel(this);
     warning->setObjectName(QStringLiteral("v2RoutingWarning"));
-    warning->setWordWrap(true);
-    warning->hide();
-    layout->addWidget(warning);
     m_scene = new V2GraphicsScene(this, warning);
     m_view = new V2GraphicsView(
         m_scene,
@@ -2045,19 +2070,24 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     new QShortcut(QKeySequence(Qt::Key_Escape), m_findBar, m_findClose, &QToolButton::click,
                   Qt::WidgetWithChildrenShortcut);
 
-    // Keep the hint in viewport coordinates so zooming never scales the text
-    // or moves the canvas under the pointer.
+    // Showing a routing warning must not resize the canvas under a held pointer.
+    warning->setParent(m_view->viewport());
+    auto *overlay = new QVBoxLayout(m_view->viewport());
+    overlay->setSizeConstraint(QLayout::SetNoConstraint);
+    overlay->addWidget(warning, 0, Qt::AlignTop | Qt::AlignHCenter);
     m_portDragHint = new QLabel(m_view->viewport());
     m_portDragHint->setObjectName(QStringLiteral("v2PortDragHint"));
-    m_portDragHint->setAttribute(Qt::WA_TransparentForMouseEvents);
-    m_portDragHint->setTextFormat(Qt::PlainText);
-    m_portDragHint->setWordWrap(true);
-    m_portDragHint->setAutoFillBackground(true);
-    m_portDragHint->setForegroundRole(QPalette::ToolTipText);
-    m_portDragHint->setBackgroundRole(QPalette::ToolTipBase);
-    m_portDragHint->setFrameShape(QFrame::StyledPanel);
-    m_portDragHint->setMargin(EditorTheme::SpaceSmall);
-    m_portDragHint->hide();
+    for (auto *hint : {warning, m_portDragHint}) {
+        hint->setAttribute(Qt::WA_TransparentForMouseEvents);
+        hint->setTextFormat(Qt::PlainText);
+        hint->setWordWrap(true);
+        hint->setAutoFillBackground(true);
+        hint->setForegroundRole(QPalette::ToolTipText);
+        hint->setBackgroundRole(QPalette::ToolTipBase);
+        hint->setFrameShape(QFrame::StyledPanel);
+        hint->setMargin(EditorTheme::SpaceSmall);
+        hint->hide();
+    }
 
     connect(m_view->horizontalScrollBar(), &QScrollBar::actionTriggered, this, [this](int) {
         handleUserViewportChanged();
@@ -2268,7 +2298,7 @@ QStringList BlueprintV2View::selectedEdgeIds() const
     QSet<QString> seen;
     for (QGraphicsItem *item : m_scene->selectedItems()) {
         if (auto *edge = dynamic_cast<V2EdgeItem *>(item)) {
-            if (!edge->isChannel() && !edge->edgeId().isEmpty() && !seen.contains(edge->edgeId())) {
+            if (!edge->isChannel() && edge->hasRoute() && !edge->edgeId().isEmpty() && !seen.contains(edge->edgeId())) {
                 seen.insert(edge->edgeId());
                 ids.append(edge->edgeId());
             }
@@ -2791,7 +2821,8 @@ void BlueprintV2View::refreshFindMatches()
         for (int i = 0; i < nodes.size(); ++i) {
             const auto node = nodes.at(i).toObject();
             const auto properties = node.value("data").toObject().value("properties").toObject();
-            if (properties.value("name").toString().contains(query, Qt::CaseInsensitive)
+            if (cardTitle(node).contains(query, Qt::CaseInsensitive)
+                || properties.value("name").toString().contains(query, Qt::CaseInsensitive)
                 || node.value("nodeId").toString().contains(query, Qt::CaseInsensitive)
                 || node.value("typeId").toString().contains(query, Qt::CaseInsensitive)
                 || node.value("title").toString().contains(query, Qt::CaseInsensitive)) {
@@ -2941,6 +2972,8 @@ void BlueprintV2View::requestDeleteSelection()
     if (!isTopologyEditable()) {
         return;
     }
+    // A Delete key press can arrive before the drag timer updates the selection.
+    static_cast<V2GraphicsScene *>(m_scene)->flushPendingRoutes();
     const BlueprintV2DeletePlan plan = BlueprintV2CanvasHelpers::buildDeletePlan(
         m_reply, selectedSourceIndices(), selectedEdgeIds());
     if (plan.edits.isEmpty()) {
@@ -3146,6 +3179,19 @@ void BlueprintV2View::updatePortDrag(const QPointF &scenePos)
                    ? tr("Highlighted inputs are suggestions. Esc cancels.")
                    : tr("No suggested inputs. Drop on an input to check. Esc cancels.");
     }
+    RouterCards cards;
+    for (auto *item : m_scene->items())
+        if (auto *node = dynamic_cast<V2NodeItem *>(item))
+            cards.append({node, node->mapRectToScene(node->rect())});
+    const auto request = routeRequest(cards, m_portDrag->sourceNode, m_portDrag->sourcePortIndex,
+                                      targetNode, targetPortIndex, scenePos);
+    auto path = wirePath(BlueprintV2Router::route(request));
+    if (path.isEmpty()) {
+        // A pointer inside a card has no obstacle-free path. Keep the gesture
+        // visible without relaxing the routing rules for committed connections.
+        path = wirePath({request.output.anchor, request.input.anchor});
+        if (targetNode) hint = tr("A connection is blocked. Move overlapping cards apart.");
+    }
     const QSize viewport = m_view->viewport()->size();
     const int width = std::min(320, viewport.width());
     if (m_portDragHint->text() != hint || m_portDragHint->maximumWidth() != width) {
@@ -3160,18 +3206,6 @@ void BlueprintV2View::updatePortDrag(const QPointF &scenePos)
     m_portDragHint->move(std::clamp(pointer.x() + gap, 0, std::max(0, viewport.width() - m_portDragHint->width())),
                          std::clamp(y, 0, std::max(0, bottom)));
     m_portDragHint->show();
-
-    RouterCards cards;
-    for (auto *item : m_scene->items())
-        if (auto *node = dynamic_cast<V2NodeItem *>(item))
-            cards.append({node, node->mapRectToScene(node->rect())});
-    const auto request = routeRequest(cards, m_portDrag->sourceNode, m_portDrag->sourcePortIndex,
-                                      targetNode, targetPortIndex, scenePos);
-    const auto path = wirePath(BlueprintV2Router::route(request));
-    if (targetNode && path.isEmpty()) {
-        m_portDragHint->setText(tr("A connection is blocked. Move overlapping cards apart."));
-        m_portDragHint->adjustSize();
-    }
 
     const auto &colors = EditorTheme::colors();
     // Neutral structural target-snap feedback only (solid accent vs dashed accent);
@@ -3824,8 +3858,20 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
     }
     for (const QJsonValue &value : ds) {
         const auto diagnostic = value.toObject();
-        diagnostics += diagnostic["code"].toString() + QStringLiteral(" · ")
-                       + diagnostic["message"].toString() + QLatin1Char('\n');
+        QStringList parts{diagnostic["code"].toString()};
+        auto nodeId = diagnostic["nodeId"].toString();
+        const auto portId = diagnostic["portId"].toString();
+        if (!nodeId.isEmpty()) {
+            if (!portId.isEmpty())
+                nodeId += QLatin1Char('.') + portId;
+            parts << nodeId;
+        }
+        parts << diagnostic["message"].toString();
+        // A JSON path identifies the exact occurrence even when node IDs repeat.
+        const auto path = diagnostic["path"].toString();
+        if (!path.isEmpty())
+            parts << path;
+        diagnostics += parts.join(QStringLiteral(" · ")) + QLatin1Char('\n');
     }
     diagnostics += QLatin1Char('\n') + tr("Relationships") + QLatin1Char('\n')
                    + relationships.join(QLatin1Char('\n'));

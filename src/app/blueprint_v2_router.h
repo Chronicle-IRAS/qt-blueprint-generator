@@ -19,7 +19,7 @@ struct Request {
     Port output;
     Port input;
     QVector<QRectF> obstacles; // Excludes the endpoint cards.
-    QVector<QLineF> occupied; // Previously assigned horizontal lanes.
+    QVector<QLineF> occupied; // Interior horizontal and vertical segments of earlier wires.
     qreal clearance = 16;
 };
 
