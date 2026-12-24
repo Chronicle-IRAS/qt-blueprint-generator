@@ -610,6 +610,12 @@ private slots:
        const auto literal = delta.first().toObject()["valueLiteral"].toString().toUtf8();
        QCOMPARE(QJsonDocument::fromJson("[" + literal + "]").array(), QJsonArray{value});
    }
+   // Shift+Enter is an ordinary line break here, not Qt's U+2028.
+   description->setPlainText("first");
+   description->moveCursor(QTextCursor::End);
+   QTest::keyClick(description, Qt::Key_Return, Qt::ShiftModifier);
+   QTest::keyClicks(description, "second");
+   QCOMPARE(dialog.deltaEdits().first().toObject()["valueLiteral"].toString(), QString(R"("first\nsecond")"));
    description->setPlainText(QStringLiteral("10 kg\nnext\u2028line"));
    QVERIFY(dialog.deltaEdits().isEmpty()); // Restore the original CRLF literal.
 

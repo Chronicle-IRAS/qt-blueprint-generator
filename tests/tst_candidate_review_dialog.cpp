@@ -1160,6 +1160,7 @@ private slots:
         editor->setFocus();
         editor->moveCursor(QTextCursor::End);
         QTest::keyClicks(editor, "//x");
+        QTest::keyClick(editor, Qt::Key_Return, Qt::ShiftModifier); // A line break, not U+2028.
         files->setCurrentRow(1);
         files->setCurrentRow(0);
         ReviewTranslator translator;
@@ -1170,7 +1171,7 @@ private slots:
             ? "editAcceptCandidateButton" : "acceptCandidateButton"); QVERIFY(button);
         if (!acceptEdited) answerNextQuestion(QMessageBox::Yes);
         button->click();
-        QCOMPARE(read(currentPath(dir.path())), acceptEdited ? original + "//x" : original);
+        QCOMPARE(read(currentPath(dir.path())), acceptEdited ? original + "//x\n" : original);
         QCOMPARE(state(dir.path()), QString("accepted"));
         QCOMPARE(state(dir.path(), secondPath), QString("pending"));
         QCOMPARE(read(dir.path() + "/candidates/review/logic/" + path), original);

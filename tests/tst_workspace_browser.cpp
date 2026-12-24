@@ -114,11 +114,12 @@ private slots:
         QTest::keyClick(editor, Qt::Key_Backspace);
         QVERIFY(!widget.hasUnsavedChanges());
         typeAtEnd(editor, " edit");
+        QTest::keyClick(editor, Qt::Key_Return, Qt::ShiftModifier); // A line break, not U+2028.
         QVERIFY(widget.hasUnsavedChanges());
         QVERIFY(widget.saveCurrentFile());
         QVERIFY(!widget.hasUnsavedChanges());
         QFile file(source); QVERIFY(file.open(QIODevice::ReadOnly));
-        QCOMPARE(file.readAll(), original + " edit");
+        QCOMPARE(file.readAll(), original + " edit\r"); // The new line uses the ending before it.
     }
     void unicodeSeparatorDeletion_data()
     {

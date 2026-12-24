@@ -1,4 +1,5 @@
 #include "app/workspace_browser_widget.h"
+#include "app/plain_line_breaks.h"
 #include "ui/theme.h"
 #include <QDir>
 #include <QDirIterator>
@@ -63,6 +64,7 @@ WorkspaceBrowserWidget::WorkspaceBrowserWidget(QWidget *parent) : QWidget(parent
     m_path->setTextInteractionFlags(Qt::TextSelectableByMouse); m_path->setWordWrap(true);
     m_preview = new QPlainTextEdit(previewArea); m_preview->setObjectName("workspacePreview");
     m_preview->setReadOnly(true); m_preview->setFont(EditorTheme::codeFont());
+    new PlainLineBreaks(m_preview);
     previewLayout->addWidget(m_path); previewLayout->addWidget(m_preview);
     splitter->setStretchFactor(1, 1); layout->addWidget(splitter, 1);
     m_statusLabel = new QLabel(this); m_statusLabel->setObjectName("workspaceBrowserStatus");
