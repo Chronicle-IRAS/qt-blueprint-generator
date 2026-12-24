@@ -1,6 +1,6 @@
 # Blueprint contracts, Plugin Registry and preserving documents — Draft
 
-This private, standalone TypeScript package validates Blueprint v2 offline. [The machine JSON Schema](../../schemas/blueprint-v2.schema.json) remains the sole structural authority. The current Qt application still reads Schema 1; this tool is not integrated into the GUI, CMake, generation or Runtime paths. Setup and existing test/typecheck commands are in [schemas/README](../../schemas/README.md).
+This TypeScript package validates Blueprint v2 offline. [The machine JSON Schema](../../schemas/blueprint-v2.schema.json) defines its structure. Qt uses the compiled Node CLI to read and edit documents, manage projects and compile a Qt Unit. The desktop application handles candidate review, generation, builds and export. See [schemas/README](../../schemas/README.md) for setup, tests and type checking.
 
 ## Qt Target Adapter
 
@@ -374,7 +374,7 @@ npm ci --ignore-scripts --prefix tools/schema-contracts
 npm run build:reader --prefix tools/schema-contracts
 ```
 
-The default output is the repository's `build/v2-reader`. For a different destination, pass an absolute directory after `--`. The output contains `tools/schema-contracts/blueprint-reader-cli.js`, the unchanged machine Schemas and the existing Ajv runtime dependency closure. It can be moved as a whole. It requires the supported Node 24 runtime; it does not execute TypeScript source or depend on a global TS loader. CMake uses the same local build when prerequisites exist, without downloading dependencies. The Qt Schema 1 application remains usable when reader prerequisites are absent, with an actionable error at the v2-open entry.
+The default output is the repository's `build/v2-reader`. To choose another destination, pass an absolute directory after `--`. Move the output directory as a unit. It contains `tools/schema-contracts/blueprint-reader-cli.js`, the machine schemas and the Ajv runtime dependencies. CMake invokes the local build when its prerequisites are present. The CLI requires Node 24. If the editor cannot launch the Reader, check the Node executable and the compiled bundle before opening a v2 project.
 
 The caller starts Node directly with the compiled entry, writes one JSON request to stdin and closes stdin. Stdout is reserved for one JSON reply. The pure `handleReaderRequest(input)` is separately testable:
 
@@ -393,21 +393,29 @@ Declarations and pins are independent host inputs. Qt may load a user-selected `
 
 Blueprint source is limited to 8 MiB UTF-8; stdin/reply messages to 32 MiB. Qt bounds stderr and enforces a 15-second process deadline, rejects malformed/version-mismatched/uncorrelated replies and ignores obsolete results. Missing Node, timeout, crash or invalid reply cannot replace the active project. Only the supported display data is rendered; structural and semantic decisions stay in TS. This process is not an OS sandbox or a general Plugin Host.
 
-Successful version1 reading does not authorize saving. The v2 canvas remains structurally read-only; the restricted form and saving introduced in P1.2D use the version2 operations rather than turning `semanticValid` into permission. See [the viewing guide](../../doc/project-usage-guide.md#510-只读查看-blueprint-v2) and [restricted GUI editing](../../doc/project-usage-guide.md#511-blueprint-v2-受限编辑与保存).
+Reading through protocol version 1 grants no write access. Qt sends document and project requests through version 2. The editor can add or remove nodes and edges when the project and registry allow those edits. See [opening a project](../../doc/project-usage-guide.md#510-打开-blueprint-v2) and [editing and saving](../../doc/project-usage-guide.md#511-blueprint-v2-属性编辑与保存).
 
-## Qt restricted document operations (Draft transport version 2)
+## Qt document, project and compile operations (Draft transport version 2)
 
-P1.2D adds `handleBlueprintDocumentRequest(input)` in `blueprint-document-protocol.ts`. The same compiled CLI awaits one versioned request and emits one correlated reply; it is not a persistent Host or network RPC service. Transport version2 is independent of Blueprint schemaVersion2 and generation manifest versions. Existing version1 read requests and `handleReaderRequest()` remain compatible.
+The compiled CLI accepts one request and emits one correlated reply. Transport version 2 is independent of the Blueprint schema and generation manifest versions. The version 1 read operation and `handleReaderRequest()` remain available.
 
-All requests carry `protocolVersion: 2`, `requestId`, `operation` and the independent `{descriptors,trustedLocks}` Registry input. Only these document operations are available:
+Each request carries `protocolVersion: 2`, `requestId`, `operation` and an independent `registry` containing `descriptors` and `trustedLocks`. The CLI dispatches to [document operations](blueprint-document-protocol.ts), [project operations](blueprint-project.ts) or the [compiler](blueprint-compile.ts).
 
 | Operation | Payload | Authority |
 | --- | --- | --- |
-| `load` | Absolute standalone `directory` | Existing Store load supplies the exact source/hash. Policy-rejected but structurally readable sources can remain displayed read-only, with no writable baseline. |
-| `preview` | Original baseline `sourceText`, complete canonical `edits` batch | Existing B2 preparation; updates Reader data and diagnostics without file writes. |
-| `save` | `directory`, original baseline `sourceText`, `expectedSha256`, complete canonical `edits` | Existing B2 save, then B1 controlled overwrite and re-read; no alternate transaction or path policy. |
+| `load` | Absolute project `directory` | Loads the exact source and hash. A readable project may open without a writable baseline. |
+| `preview` | Original `sourceText`, complete `edits` batch | Validates the edits and returns the updated document and diagnostics in memory. |
+| `save` | `directory`, original `sourceText`, `expectedSha256`, complete `edits` batch | Checks the disk version, writes the edits and verifies the stored document. |
+| `catalog` | Registry inputs only | Lists available node definitions from the supplied registry. |
+| `create` | Absolute `directory`, `projectId`, `projectName`, `targetId` | Creates a project in an empty directory. |
+| `save-as` | Absolute destination `directory`, `sourceText` | Saves the supplied document to an empty directory and verifies it. |
+| `compile` | `sourceText`, `expectedSha256` | Checks the source hash and compiles in memory. It does not write files or start a build. |
 
-The envelope repeats version/requestId/operation and `canGenerate:false`. `result` carries the existing load/preparation/save result, including failure codes and `writeState`; `readResult` and `editTargets` provide display data and form hints when available. `writable` and `readOnlyReason` distinguish file-policy eligibility from document structure or semantic validity. Only a Store `loaded` result establishes a save baseline, and only `saved` with `writeState: "verified"` advances it.
+Replies echo the protocol version, request ID and operation. The Reader, editor and store report `canGenerate: false`. Document replies include `result` and, when available, `readResult`, `editTargets`, `writable` and `readOnlyReason`. A writable baseline requires a successful store load or a verified write. A successful read alone cannot authorize a save or code generation.
+
+Qt requests a compact snapshot by setting the optional top-level `readResultRef` field to `"/readResult"` on `load`, `preview`, `save`, `create` and `save-as`. When the same snapshot appears in both places, the CLI sends it once at the top level and sets `result.readResultRef` to `"/readResult"`. The only supported reference is this exact string. The receiver rejects an unknown reference, a missing snapshot, a conflicting inline copy or a reply containing both forms. Without the request field the CLI keeps the original inline form for replies that fit the transport limit. If the inline reply exceeds the limit, it tries the compact form before returning an error. The in-process TypeScript API continues to return the actual snapshot.
+
+The 8 MiB source limit and the 32 MiB reply limit apply independently. The reply budget includes the final newline. Oversized replies return `REPLY_TOO_LARGE`. Data that cannot be serialized for Qt, including replies nested deeper than 1,024 containers, returns `REPLY_SERIALIZATION_FAILED`. Both errors keep the operation and request ID. For a write with an uncertain result, check the destination and reload before retrying.
 
 Project-name and port-name edits keep B2's ordinary string values. Node-property edits use `valueLiteral`, a JSON scalar literal string at the transport boundary, so Qt number serialization cannot silently convert `-0` to `0`. The adapter decodes that single literal and passes the resulting finite scalar to B2; it never reconstructs the document. For example:
 
@@ -423,8 +431,8 @@ await handleBlueprintDocumentRequest({
 });
 ```
 
-Shared B2 target eligibility supplies the form's available fields; submitting them is not an authorization token. Each preview/save reconstructs the explicit Registry and revalidates the edits. KnownNode with an invalid original property can still be offered a repair; UnknownNode internals, undeclared/nested properties and identity/connection fields remain unavailable. Multiple changes to one target replace its pending edit; save still uses the original disk source/hash, not an intermediate preview's source.
+The form offers eligible scalar fields. Every preview and save reconstructs the registry and checks the edits again. A known node with an invalid property may be repaired. Unknown node internals, plugin locks, nested properties and port identities remain read-only. The canvas uses separate edits to add or remove nodes and edges. Save uses the original disk source and hash, even after several previews.
 
 Qt serializes saving within the active document. While a save runs, another save, preview, configuration change, project switch or close is refused. Proven pre-dispatch failures mean not-written: retain the draft and allow an explicit retry after correcting the runtime configuration. A lost/crashed/timed-out writer or malformed reply after dispatch has an uncertain commit outcome: retain the draft and old baseline, do not auto-retry, and require explicit reload/inspection. A returned `committed-unverified` likewise does not mean the old file is intact. Store `not-written` failures retain the existing ordinary failure guarantees; no rollback may overwrite another writer. Cross-process/path-replacement/crash limits in **Actual write guarantees** remain unchanged.
 
-No v2 GUI SaveAs, new-project creation, layout persistence, dynamic ports, plugin execution or generation is added. Runtime bundling continues to stage the existing production TS dependency closure and schemas without new packages or build-time downloads.
+Qt persists the layout separately, including node positions, viewport center and zoom. For the supported single-Unit Qt flow, see [generation](../../doc/project-usage-guide.md#825-blueprint-v2-生成) and [candidate review](../../doc/project-usage-guide.md#826-行级审阅与-ai-返工). The CLI does not execute plugins, generate candidate files or run the C++ build.
