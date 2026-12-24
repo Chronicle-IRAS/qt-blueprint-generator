@@ -195,12 +195,10 @@ Read-only snapshot
         <message><source>%1 edges selected: %2</source><translation>已选择 %1 条连线：%2</translation></message>
         <message><source>Select a node to inspect its full properties and port snapshot.</source><translation>选择节点以查看完整属性和端口快照。</translation></message>
         <message><source>Confirm Node Deletion</source><translation>确认删除节点</translation></message>
-        <message numerus="yes">
-            <source>Deleting %n selected node(s) will also remove %1 connected edge(s):</source>
-            <translation>
-                <numerusform>删除选中的 %n 个节点还会移除以下 %1 条关联边：</numerusform>
-            </translation>
-        </message>
+        <message><source>Cancel</source><translation>取消</translation></message>
+        <message><source>Delete the selected nodes (%1) and all listed edges (%2)?</source><translation>确定删除选中的 %1 个节点和下列 %2 条连线吗？</translation></message>
+        <message><source>Connected to selected nodes (%1)</source><translation>与选中节点相连（%1 条）</translation></message>
+        <message><source>Selected separately (%1)</source><translation>单独选中的连线（%1 条）</translation></message>
         <message><source>Delete</source><translation>删除</translation></message>
         <message><source>Delete Selected</source><translation>删除选中项</translation></message>
         <message><source>Delete Node</source><translation>删除节点</translation></message>
@@ -750,6 +748,7 @@ Read-only snapshot
         <message><source>Cannot read this file.</source><translation>无法读取此文件。</translation></message>
         <message><source>Preview is not supported for this file type or encoding. UTF-8 text is required.</source><translation>不支持预览此文件类型或编码。仅支持 UTF-8 文本。</translation></message>
         <message><source>File is too large to preview (limit: 1 MiB).</source><translation>文件过大，无法预览（上限：1 MiB）。</translation></message>
+        <message><source>This draft exceeds 1 MiB in UTF-8. Shorten it or copy it to another editor. The file on disk is unchanged.</source><translation>草稿按 UTF-8 编码后超过 1 MiB。请精简内容或复制到其他编辑器。磁盘文件保持不变。</translation></message>
         <message><source>Empty file. Editable.</source><translation>空文件。可编辑。</translation></message>
         <message><source>Empty file. Read-only.</source><translation>空文件。只读。</translation></message>
         <message><source>Save failed: %1</source><translation>保存失败：%1</translation></message>

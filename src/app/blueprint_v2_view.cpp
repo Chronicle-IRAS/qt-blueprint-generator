@@ -1663,6 +1663,8 @@ protected:
     void keyPressEvent(QKeyEvent *event) override
     {
         if (event->key() == Qt::Key_Escape) {
+            releaseSpace();
+            endPan();
             if (m_cancelPortDragCallback) {
                 m_cancelPortDragCallback();
             }
@@ -1733,10 +1735,7 @@ protected:
     void keyReleaseEvent(QKeyEvent *event) override
     {
         if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
-            m_spaceHeld = false;
-            if (!m_panArmed) {
-                viewport()->unsetCursor();
-            }
+            releaseSpace();
             event->accept();
             return;
         }
@@ -1745,7 +1744,7 @@ protected:
 
     void focusOutEvent(QFocusEvent *event) override
     {
-        m_spaceHeld = false;
+        releaseSpace();
         endPan();
         if (m_cancelPortDragCallback) {
             m_cancelPortDragCallback();
@@ -1781,6 +1780,14 @@ private:
             return false;
         }
         return !isInteractiveCanvasItem(scene()->itemAt(mapToScene(viewportPosition), transform()));
+    }
+
+    void releaseSpace()
+    {
+        if (m_spaceHeld && !m_panArmed) {
+            viewport()->unsetCursor();
+        }
+        m_spaceHeld = false;
     }
 
     void endPan()
@@ -2980,28 +2987,36 @@ void BlueprintV2View::requestDeleteSelection()
         return;
     }
 
-    if (!plan.incidentEdges.isEmpty()) {
+    const auto edgeCount = plan.incidentEdges.size() + plan.standaloneEdges.size();
+    if (!plan.deletedNodeIds.isEmpty() && edgeCount > 0) {
         QStringList edgeLines;
-        edgeLines.reserve(plan.incidentEdges.size());
-        for (const BlueprintV2IncidentEdgeInfo &edge : plan.incidentEdges) {
-            edgeLines.append(QStringLiteral("• %1 (%2.%3 → %4.%5)")
-                                 .arg(edge.edgeId,
-                                      edge.sourceNodeId, edge.sourcePortId,
-                                      edge.targetNodeId, edge.targetPortId));
-        }
+        const auto appendGroup = [&](const QString &heading, const QVector<BlueprintV2IncidentEdgeInfo> &edges) {
+            if (edges.isEmpty()) {
+                return;
+            }
+            edgeLines.append(heading.arg(edges.size()));
+            for (const auto &edge : edges) {
+                edgeLines.append(QStringLiteral("• %1 (%2.%3 → %4.%5)")
+                                     .arg(edge.edgeId, edge.sourceNodeId, edge.sourcePortId,
+                                          edge.targetNodeId, edge.targetPortId));
+            }
+        };
+        appendGroup(tr("Connected to selected nodes (%1)"), plan.incidentEdges);
+        appendGroup(tr("Selected separately (%1)"), plan.standaloneEdges);
 
         QMessageBox box(QMessageBox::Warning,
                         tr("Confirm Node Deletion"),
-                        tr("Deleting %n selected node(s) will also remove %1 connected edge(s):",
-                           nullptr, plan.deletedNodeIds.size())
-                            .arg(plan.incidentEdges.size()),
+                        tr("Delete the selected nodes (%1) and all listed edges (%2)?")
+                            .arg(plan.deletedNodeIds.size()).arg(edgeCount),
                         QMessageBox::NoButton,
                         this);
         box.setObjectName(QStringLiteral("v2DeleteIncidentEdgesDialog"));
+        box.setTextFormat(Qt::PlainText);
         box.setInformativeText(edgeLines.join(QLatin1Char('\n')));
         QPushButton *deleteButton = box.addButton(tr("Delete"), QMessageBox::AcceptRole);
         deleteButton->setObjectName(QStringLiteral("v2ConfirmDeleteButton"));
         QPushButton *cancelButton = box.addButton(QMessageBox::Cancel);
+        cancelButton->setText(tr("Cancel"));
         box.setDefaultButton(cancelButton);
         box.exec();
         if (box.clickedButton() != deleteButton) {

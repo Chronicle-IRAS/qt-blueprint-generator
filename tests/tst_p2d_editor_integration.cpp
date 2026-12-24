@@ -982,20 +982,33 @@ private slots:
             nameProp->setText(QStringLiteral("ExtraV2"));
             return true;
         }));
-        // Tx4: remove "extra" + its incident edge as ONE grouped transaction
-        QVERIFY(applyTopology(w, QJsonArray{QJsonObject{
-            {QStringLiteral("kind"), QStringLiteral("remove-node")},
-            {QStringLiteral("nodeId"), QStringLiteral("extra")},
-            {QStringLiteral("edgeIds"), QJsonArray{QStringLiteral("extra-data")}}
-        }}));
+        // Tx4: remove a node, its incident edge and an independently selected edge together.
+        const QString beforeDelete = w.v2AcceptedSourceText();
+        selectSourceIndex(w, 4);
+        auto *canvas = w.v2View()->graphicsView();
+        for (auto *item : canvas->scene()->items()) {
+            if (item->data(1).toString() == QStringLiteral("flow-start")
+                && item->flags().testFlag(QGraphicsItem::ItemIsSelectable))
+                item->setSelected(true);
+        }
+        QCOMPARE(w.v2View()->selectedEdgeIds(), QStringList{QStringLiteral("flow-start")});
+        QSignalSpy previewed(&w, &MainWindow::v2PreviewFinished);
+        {
+            PromptDriver confirm({QMessageBox::AcceptRole});
+            QTest::keyClick(canvas, Qt::Key_Delete);
+            QCOMPARE(confirm.seen, 1);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(previewed.size(), 1, 25000);
+        QVERIFY(previewed.first().first().toBool());
         QVERIFY(!w.v2AcceptedSourceText().contains(QStringLiteral("\"extra\"")));
+        QVERIFY(!w.v2AcceptedSourceText().contains(QStringLiteral("\"extra-data\"")));
+        QVERIFY(!w.v2AcceptedSourceText().contains(QStringLiteral("\"flow-start\"")));
         QVERIFY(w.canUndoV2());
         QVERIFY(!w.canRedoV2());
 
-        // Single undo reverts grouped Tx4 (restoring both node "extra" with "ExtraV2" AND edge "extra-data").
+        // A single undo restores the exact document, including both deleted edges.
         emit w.v2View()->undoRequested();
-        QVERIFY(w.v2AcceptedSourceText().contains(QStringLiteral("\"ExtraV2\"")));
-        QVERIFY(w.v2AcceptedSourceText().contains(QStringLiteral("\"extra-data\"")));
+        QCOMPARE(w.v2AcceptedSourceText(), beforeDelete);
         QVERIFY(w.canRedoV2());
 
         // Undo Tx3, Tx2, Tx1 back to initial saved state -> clean & re-compiles!

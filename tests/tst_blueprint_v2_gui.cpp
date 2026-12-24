@@ -370,11 +370,94 @@ class BlueprintV2GuiTest : public QObject {
  Q_OBJECT
  QTemporaryDir settingsDir;
 private slots:
+ void readerLoadsAndPreviewsLargeEditableLabel() {
+   const QDir example(fixture("../../../examples/blueprint-v2-readonly"));
+   const auto registry = QJsonDocument::fromJson(read(example.filePath("trusted-declarations.json"))).object();
+   auto source = read(example.filePath("blueprint.json"));
+   const QByteArray label(6 * 1024 * 1024, 'x');
+   source.replace(QStringLiteral("温度").toUtf8(), label);
+   QVERIFY(source.size() > label.size() && source.size() < 8 * 1024 * 1024);
+   QTemporaryDir project;
+   QVERIFY(project.isValid());
+   write(project.filePath("blueprint.json"), source);
+   BlueprintV2Reader reader;
+   reader.setConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY));
+   QSignalSpy done(&reader, &BlueprintV2Reader::finished);
+   reader.load(project.path(), registry);
+   QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 20000);
+   {
+     const auto loaded = done.takeFirst();
+     QVERIFY2(loaded[1].toString().isEmpty(), qPrintable(loaded[1].toString()));
+     const auto reply = loaded[0].toJsonObject();
+     QCOMPARE(reply["result"].toObject()["status"].toString(), QStringLiteral("loaded"));
+     QCOMPARE(reply["result"].toObject()["readResultRef"].toString(), QStringLiteral("/readResult"));
+     QVERIFY(reply["writable"].toBool());
+     QVERIFY(reply["readResult"].toObject()["sourceText"].toString().toUtf8() == source);
+     const auto targets = reply["editTargets"].toObject()["nodes"].toArray();
+     QVERIFY(!targets.isEmpty());
+     const auto properties = targets.first().toObject()["properties"].toArray();
+     QVERIFY(!properties.isEmpty());
+     QCOMPARE(properties.first().toObject()["valueLiteral"].toString().size(), label.size() + 2);
+   }
+   reader.preview(QString::fromUtf8(source), {QJsonObject{{"kind","project-name"},{"value","large preview"}}}, registry);
+   QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 20000);
+   const auto prepared = done.takeFirst();
+   QVERIFY2(prepared[1].toString().isEmpty(), qPrintable(prepared[1].toString()));
+   const auto reply = prepared[0].toJsonObject();
+   QCOMPARE(reply["result"].toObject()["status"].toString(), QStringLiteral("prepared"));
+   QCOMPARE(reply["readResult"].toObject()["document"].toObject()["projectName"].toString(), QStringLiteral("large preview"));
+   QVERIFY(read(project.filePath("blueprint.json")) == source);
+ }
+ void readerReportsDeepExtensionAsCorrelatedFailure() {
+   QTemporaryDir project;
+   QVERIFY(project.isValid());
+   auto source = QJsonDocument(blueprint()).toJson(QJsonDocument::Compact);
+   source.chop(1);
+   source += ",\"extensions\":{\"deep\":" + QByteArray(10000, '[') + "{\"value\":\"original\"}" + QByteArray(10000, ']') + "}}";
+   write(project.filePath("blueprint.json"), source);
+   BlueprintV2Reader reader;
+   reader.setConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY));
+   QSignalSpy done(&reader, &BlueprintV2Reader::finished);
+   reader.load(project.path(), {{"descriptors", QJsonArray()}, {"trustedLocks", QJsonArray()}});
+   QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 20000);
+   const auto args = done.takeFirst();
+   QVERIFY2(args[1].toString().isEmpty(), qPrintable(args[1].toString()));
+   QCOMPARE(args[2].value<BlueprintV2TransportOutcome>(), BlueprintV2TransportOutcome::Reply);
+   const auto result = args[0].toJsonObject()["result"].toObject();
+   QCOMPARE(result["status"].toString(), QStringLiteral("failed"));
+   QCOMPARE(result["code"].toString(), QStringLiteral("REPLY_SERIALIZATION_FAILED"));
+   QCOMPARE(result["writeState"].toString(), QStringLiteral("not-written"));
+   QVERIFY(read(project.filePath("blueprint.json")) == source);
+ }
+ void readerAcceptsLegacyMatchingSnapshots() {
+   QTemporaryDir project, runtime;
+   QVERIFY(project.isValid() && runtime.isValid());
+   write(project.filePath("blueprint.json"), read(fixture("blueprint.json")));
+   const QJsonObject registry{{"descriptors", QJsonArray()}, {"trustedLocks", QJsonArray()}};
+   BlueprintV2Reader reader;
+   reader.setConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY));
+   QSignalSpy done(&reader, &BlueprintV2Reader::finished);
+   reader.load(project.path(), registry);
+   QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 20000);
+   const auto base = done.takeFirst()[0].toJsonObject();
+   QCOMPARE(base["result"].toObject()["status"].toString(), QStringLiteral("loaded"));
+   QCOMPARE(base["result"].toObject()["readResultRef"].toString(), QStringLiteral("/readResult"));
+   const auto script = runtime.filePath("legacy.cjs");
+   write(script, malformedSuccessScript(base, {}));
+   reader.setConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), script);
+   reader.load(project.path(), registry);
+   QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 4000);
+   const auto legacy = done.takeFirst();
+   QVERIFY2(legacy[1].toString().isEmpty(), qPrintable(legacy[1].toString()));
+   QCOMPARE(legacy[0].toJsonObject()["result"].toObject()["readResult"].toObject(), base["readResult"].toObject());
+ }
  void malformedOperationSuccessIsRejected_data() {
    QTest::addColumn<QString>("operation");QTest::addColumn<QByteArray>("mutation");
    const QList<QPair<QByteArray,QByteArray>> variants{
      {"rejected-snapshot","reply.readResult={status:'rejected',sourceText:'',diagnostics:[],canGenerate:false};reply.result.readResult=reply.readResult;delete reply.editTargets;"},
      {"missing-wrapped-snapshot","delete reply.result.readResult;"},
+     {"wrong-snapshot-reference","delete reply.result.readResult;reply.result.readResultRef='/other';"},
+     {"ambiguous-snapshot-reference","reply.result.readResultRef='/readResult';"},
      {"inconsistent-wrapped-snapshot","reply.result.readResult.document.projectName='different';"},
      {"missing-metadata","delete reply.editTargets;"}};
    for(const QString operation:{"load","preview","save"})for(const auto &variant:variants)QTest::newRow(qPrintable(operation+"-"+variant.first))<<operation<<variant.second;

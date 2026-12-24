@@ -344,7 +344,7 @@ public:
             m_done = true;
             m_timer.stop();
             m_objectName = box->objectName();
-            m_info = box->informativeText();
+            m_info = box->text() + QLatin1Char('\n') + box->informativeText();
             if (m_accept) {
                 if (auto *confirmBtn = box->findChild<QPushButton *>(QStringLiteral("v2ConfirmDeleteButton"))) {
                     confirmBtn->click();
@@ -2092,6 +2092,107 @@ private slots:
         QCOMPARE(isolatedEdits.at(0).toObject().value(QStringLiteral("kind")).toString(), QStringLiteral("remove-node"));
         QCOMPARE(isolatedEdits.at(0).toObject().value(QStringLiteral("nodeId")).toString(), QStringLiteral("isolated"));
         QCOMPARE(isolatedEdits.at(0).toObject().value(QStringLiteral("edgeIds")).toArray(), QJsonArray{});
+    }
+
+    void mixedDeletionConfirmsExactlyTheRequestedEdges()
+    {
+        BlueprintV2View view;
+        view.resize(1200, 760);
+        view.show();
+        view.openDocument(makeSampleReadResult());
+        view.setEditorState(true, false, false, {});
+        QCoreApplication::processEvents();
+
+        auto *gv = view.graphicsView();
+        auto *start = nodeItemForIndex(gv->scene(), 0);
+        auto *isolated = nodeItemForIndex(gv->scene(), 3);
+        auto *connected = edgeItemForId(gv->scene(), "e-start-compute");
+        auto *separate = edgeItemForId(gv->scene(), "e-compute-result");
+        QVERIFY(start && isolated && connected && separate);
+        gv->scene()->clearSelection();
+        start->setSelected(true);
+        connected->setSelected(true); // Already removed with the selected node.
+        separate->setSelected(true);
+        QSignalSpy requests(&view, &BlueprintV2View::topologyRequested);
+        QString name, prompt;
+        {
+            ConfirmDialogDriver cancel(false, name, prompt);
+            QTest::keyClick(gv, Qt::Key_Delete);
+        }
+        QCOMPARE(name, QStringLiteral("v2DeleteIncidentEdgesDialog"));
+        QVERIFY(prompt.contains("selected nodes (1) and all listed edges (2)"));
+        QVERIFY(prompt.contains("Connected to selected nodes (1)\n• e-start-compute (start.flow-out → compute.flow-in)"));
+        QVERIFY(prompt.contains("Selected separately (1)\n• e-compute-result (compute.flow-out → result.flow-in)"));
+        QCOMPARE(prompt.count("e-start-compute"), 1);
+        QCOMPARE(prompt.count("e-compute-result"), 1);
+        QVERIFY(!prompt.contains("e-msg"));
+        QVERIFY(requests.isEmpty());
+
+        QString confirmed;
+        {
+            ConfirmDialogDriver accept(true, name, confirmed);
+            QTest::keyClick(gv, Qt::Key_Delete);
+        }
+        QCOMPARE(confirmed, prompt);
+        QCOMPARE(requests.size(), 1);
+        const auto removeSeparate = BlueprintV2CanvasHelpers::makeRemoveEdgeEdit("e-compute-result");
+        const QJsonArray expected{
+            removeSeparate, BlueprintV2CanvasHelpers::makeRemoveNodeEdit("start", {"e-start-compute"})};
+        QCOMPARE(requests.takeFirst().first().toJsonArray(), expected);
+
+        // A node without incident edges still needs confirmation when another edge is selected.
+        gv->scene()->clearSelection();
+        isolated->setSelected(true);
+        separate->setSelected(true);
+        prompt.clear();
+        {
+            ConfirmDialogDriver accept(true, name, prompt);
+            QTest::keyClick(gv, Qt::Key_Delete);
+        }
+        QVERIFY(prompt.contains("selected nodes (1) and all listed edges (1)"));
+        QVERIFY(prompt.contains("Selected separately (1)\n• e-compute-result"));
+        QVERIFY(!prompt.contains("e-start-compute"));
+        QCOMPARE(requests.size(), 1);
+        const QJsonArray isolatedExpected{
+            removeSeparate, BlueprintV2CanvasHelpers::makeRemoveNodeEdit("isolated", {})};
+        QCOMPARE(requests.takeFirst().first().toJsonArray(), isolatedExpected);
+    }
+
+    void spacePanRestoresCursorOnReleaseAndFocusLoss()
+    {
+        BlueprintV2View view;
+        view.resize(1200, 760);
+        view.show();
+        view.openDocument(makeSampleReadResult());
+        auto *gv = view.graphicsView();
+        auto *viewport = gv->viewport();
+        gv->setFocus();
+        QTRY_VERIFY(gv->hasFocus());
+        const auto idle = viewport->cursor().shape();
+        QTest::keyPress(gv, Qt::Key_Space);
+        QCOMPARE(viewport->cursor().shape(), Qt::OpenHandCursor);
+        gv->clearFocus();
+        QVERIFY(!gv->hasFocus());
+        QCOMPARE(viewport->cursor().shape(), idle);
+        QTest::keyRelease(gv, Qt::Key_Space);
+
+        gv->setFocus();
+        QTest::keyPress(gv, Qt::Key_Space);
+        const QPoint start = viewport->rect().center();
+        const QPoint end = start + QPoint(QApplication::startDragDistance() + 20, 0);
+        QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, start);
+        sendHeldMouseMove(gv, end, Qt::LeftButton);
+        QCOMPARE(viewport->cursor().shape(), Qt::ClosedHandCursor);
+        gv->clearFocus();
+        QCOMPARE(viewport->cursor().shape(), idle);
+        QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, end);
+        QTest::keyRelease(gv, Qt::Key_Space);
+
+        gv->setFocus();
+        QTest::keyPress(gv, Qt::Key_Space);
+        QCOMPARE(viewport->cursor().shape(), Qt::OpenHandCursor);
+        QTest::keyRelease(gv, Qt::Key_Space);
+        QCOMPARE(viewport->cursor().shape(), idle);
     }
 
     void undoRedoShortcutsButtonsContextMenuAndPropertiesSignal()

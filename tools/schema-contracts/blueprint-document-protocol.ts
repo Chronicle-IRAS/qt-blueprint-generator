@@ -8,7 +8,7 @@ import { SOURCE_LIMIT } from "./blueprint-reader-protocol.js";
 import type { Diagnostic } from "./semantic-validator.js";
 import { copyTopologyJson, TopologyValueError } from "./blueprint-topology.js";
 export type BlueprintWireEdit = Exclude<BlueprintEdit, {kind:"node-property"}> | {kind:"node-property"; sourceIndex:number; property:string; valueLiteral:string};
-export type BlueprintDocumentRequest = {protocolVersion:2; requestId:string; registry:{descriptors:unknown;trustedLocks:unknown}} & (
+export type BlueprintDocumentRequest = {protocolVersion:2; requestId:string; readResultRef?:"/readResult"; registry:{descriptors:unknown;trustedLocks:unknown}} & (
   {operation:"load";directory:string} | {operation:"preview";sourceText:string;edits:readonly BlueprintWireEdit[]} |
   {operation:"save";directory:string;sourceText:string;expectedSha256:string;edits:readonly BlueprintWireEdit[]});
 type ProtocolFailure = {status:"failed";code:string;message:string;diagnostics:readonly Diagnostic[];writeState:"not-written";canGenerate:false};
@@ -90,5 +90,5 @@ export async function handleBlueprintDocumentRequest(input:unknown):Promise<Blue
   if(operation==="preview")return display(prepared,prepared.readResult);
   if(typeof input.directory!=="string"||typeof input.expectedSha256!=="string")return error("PROTOCOL_INVALID","Save directory and baseline SHA-256 required");
   const result=await saveEditedBlueprintDocument({directory:input.directory,sourceText:input.sourceText,expectedSha256:input.expectedSha256,edits},registry);
-  return display(result,result.status==="saved"?result.readResult:undefined);
+  return display(result,"readResult" in result?result.readResult:undefined);
 }
