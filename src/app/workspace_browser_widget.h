@@ -29,10 +29,10 @@ public:
 protected:
     void changeEvent(QEvent *event) override;
 private:
-    enum class Status { Missing, EmptyProject, Ready, Limited, Selected, EmptyFile, Unsafe, ReadError, Unsupported, TooLarge, SaveFailed, ReloadFailed, DiskChanged };
-    void populate(QStandardItem *parent, const QString &relative, int depth, int &remaining);
+    enum class Status { Missing, EmptyProject, Ready, Limited, Selected, EmptyFile, Unsafe, ReadError, Unsupported, TooLarge, SaveTooLarge, SaveFailed, ReloadFailed, DiskChanged };
+    bool populate(QStandardItem *parent, const QString &relative, int depth, int &remaining);
     void retranslateUi();
-    void trackTextChange();
+    void trackTextChange(int position, int charsRemoved, int charsAdded);
     void discardChanges();
     bool reloadCurrentFile();
     QString m_workspace, m_managedWorkspace, m_root, m_currentPath;
