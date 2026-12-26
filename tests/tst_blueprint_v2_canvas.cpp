@@ -977,6 +977,7 @@ private slots:
         const auto *node = nodeItemForIndex(view.graphicsView()->scene(), 0);
         QVERIFY(node);
         QVector<QRectF> labels;
+        int roleLabels = 0;
         for (auto *item : node->childItems()) {
             auto *text = dynamic_cast<QGraphicsTextItem *>(item);
             if (!text || text->toPlainText().isEmpty()) continue;
@@ -985,9 +986,11 @@ private slots:
             for (const auto &other : labels)
                 QVERIFY(!area.intersects(other));
             labels.append(area);
+            if (text->toPlainText() == BlueprintV2View::tr("Logic")) ++roleLabels;
         }
-        // One title, two lines of description, one label per static port.
-        QCOMPARE(labels.size(), 3 + data["ports"].toArray().size());
+        // Title, role, two description lines and one label per static port.
+        QCOMPARE(roleLabels, 1);
+        QCOMPARE(labels.size(), 4 + data["ports"].toArray().size());
     }
 
     void automaticPlacementAvoidsCardBodies()
