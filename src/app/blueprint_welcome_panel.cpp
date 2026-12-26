@@ -13,6 +13,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
+#include <QMenu>
 #include <QMimeData>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -64,7 +65,7 @@ BlueprintWelcomePanel::BlueprintWelcomePanel(QAction *createProject, QAction *op
     heading->addStretch();
     m_icon = label("welcomeIcon");
     const auto icon = QApplication::windowIcon();
-    if (!icon.isNull()) m_icon->setPixmap(icon.pixmap(QSize(36, 36), devicePixelRatioF()));
+    if (!icon.isNull()) m_icon->setPixmap(icon.pixmap(QSize(44, 44), devicePixelRatioF()));
     heading->addWidget(m_icon);
     m_title = label("welcomeTitle");
     auto font = m_title->font();
@@ -74,15 +75,6 @@ BlueprintWelcomePanel::BlueprintWelcomePanel(QAction *createProject, QAction *op
     heading->addWidget(m_title);
     heading->addStretch();
     panel->addLayout(heading);
-
-    m_hint = label("welcomeHint");
-    m_hint->setWordWrap(true);
-    panel->addWidget(m_hint);
-    m_example = new QPushButton(this);
-    m_example->setObjectName("tryExampleButton");
-    m_example->setProperty("role", "primary");
-    connect(m_example, &QPushButton::clicked, this, &BlueprintWelcomePanel::exampleRequested);
-    panel->addWidget(m_example);
 
     m_actions = new QHBoxLayout;
     m_actions->setSpacing(EditorTheme::SpaceMedium);
@@ -94,6 +86,9 @@ BlueprintWelcomePanel::BlueprintWelcomePanel(QAction *createProject, QAction *op
     for (auto *action : {createProject, openProject}) {
         auto *button = new QPushButton(this);
         if (action == openProject) m_openButton = button;
+        const bool primary = action == createProject;
+        if (primary) button->setProperty("role", "primary");
+        button->setIcon(EditorTheme::icon(primary ? EditorTheme::Icon::New : EditorTheme::Icon::Open, primary));
         button->setObjectName(action->objectName() + "Button");
         m_actions->addWidget(button, 1);
         auto *shortcut = new QLabel(m_shortcuts);
@@ -113,9 +108,24 @@ BlueprintWelcomePanel::BlueprintWelcomePanel(QAction *createProject, QAction *op
         connect(button, &QPushButton::clicked, action, &QAction::trigger);
     }
     panel->addWidget(m_shortcuts);
+    m_recent = new QPushButton(EditorTheme::icon(EditorTheme::Icon::History), {}, this);
+    m_recent->setObjectName("welcomeRecentProjects");
+    m_recent->setMenu(new QMenu(m_recent));
+    m_recent->hide();
+    m_recent->setEnabled(openProject->isEnabled());
+    connect(openProject, &QAction::enabledChanged, m_recent, &QWidget::setEnabled);
+    panel->addWidget(m_recent);
     m_dropHint = label("welcomeDropHint");
     m_dropHint->setWordWrap(true);
     panel->addWidget(m_dropHint);
+
+    m_example = new QPushButton(EditorTheme::icon(EditorTheme::Icon::Example), {}, this);
+    m_example->setObjectName("tryExampleButton");
+    connect(m_example, &QPushButton::clicked, this, &BlueprintWelcomePanel::exampleRequested);
+    panel->addWidget(m_example);
+    m_hint = label("welcomeHint");
+    m_hint->setWordWrap(true);
+    panel->addWidget(m_hint);
     retranslateUi();
     parent->installEventFilter(this);
     adaptToViewport();
@@ -123,7 +133,28 @@ BlueprintWelcomePanel::BlueprintWelcomePanel(QAction *createProject, QAction *op
 
 QSize BlueprintWelcomePanel::sizeHint() const
 {
-    return {472, QFrame::sizeHint().height()};
+    constexpr int width = 520;
+    return {width, layout()->hasHeightForWidth() ? layout()->totalHeightForWidth(width)
+                                                 : QFrame::sizeHint().height()};
+}
+
+void BlueprintWelcomePanel::setRecentProjects(const QStringList &directories)
+{
+    auto *menu = m_recent->menu();
+    menu->setToolTipsVisible(true);
+    menu->clear();
+    for (const auto &directory : directories) {
+        if (!QDir::isAbsolutePath(directory)) continue;
+        const QString path = QDir::toNativeSeparators(directory);
+        auto title = menu->fontMetrics().elidedText(path, Qt::ElideMiddle, 420);
+        auto *entry = menu->addAction(title.replace('&', "&&"));
+        entry->setToolTip(path);
+        connect(entry, &QAction::triggered, this, [this, directory] {
+            if (m_openButton->isEnabled()) emit projectDropped(directory);
+        });
+    }
+    adaptToViewport();
+    updateGeometry();
 }
 
 void BlueprintWelcomePanel::setExampleEnabled(bool enabled)
@@ -136,18 +167,19 @@ void BlueprintWelcomePanel::adaptToViewport()
     // Base the breakpoints on the viewport, not on our own height: hidden
     // hints must reappear when the viewport grows again.
     const auto available = parentWidget()->contentsRect().size();
-    const bool narrow = available.width() < 340;
-    const bool compact = narrow || available.height() < 340;
-    const int margin = compact ? EditorTheme::SpaceMedium : EditorTheme::SpaceLarge + EditorTheme::SpaceMedium;
+    const bool narrow = available.width() < 360;
+    const bool compact = narrow || available.height() < 420;
+    const int margin = compact ? EditorTheme::SpaceMedium : EditorTheme::SpaceXLarge;
     layout()->setContentsMargins(margin, margin, margin, margin);
     layout()->setSpacing(compact ? EditorTheme::SpaceSmall : EditorTheme::SpaceMedium + EditorTheme::SpaceSmall);
     m_actions->setDirection(narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     const int height = available.height() - (narrow ? m_example->sizeHint().height() + m_actions->spacing() : 0);
     m_title->setVisible(height >= 162 && available.width() >= 228);
     m_icon->setVisible(!compact && !m_icon->pixmap().isNull());
-    m_hint->setVisible(height >= 270);
-    m_shortcuts->setVisible(!narrow && height >= 210);
-    m_dropHint->setVisible(height >= 240);
+    m_recent->setVisible(!m_recent->menu()->isEmpty() && height >= 214);
+    m_hint->setVisible(height >= 290);
+    m_shortcuts->setVisible(!narrow && height >= 340);
+    m_dropHint->setVisible(height >= 380);
 }
 
 bool BlueprintWelcomePanel::eventFilter(QObject *watched, QEvent *event)
@@ -189,8 +221,10 @@ void BlueprintWelcomePanel::setDropReady(bool ready)
 void BlueprintWelcomePanel::retranslateUi()
 {
     m_title->setText(tr("Start a blueprint"));
-    m_hint->setText(tr("Explore four connected nodes and review sample code. No API key needed."));
+    m_hint->setText(tr("Review and run sample code without an API key. Online generation and AI revisions are disabled in the example."));
+    m_recent->setText(tr("Recent projects"));
     m_example->setText(tr("Try the offline example..."));
+    m_example->setToolTip(m_hint->text());
     m_dropHint->setText(m_dropReady ? tr("Release to choose a node library and open the project.")
                                     : tr("Drop a project folder or blueprint.json here."));
 }

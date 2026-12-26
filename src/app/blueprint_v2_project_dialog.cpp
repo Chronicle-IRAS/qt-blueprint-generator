@@ -1,6 +1,7 @@
 #include "app/project_paths.h"
 #include "app/blueprint_v2_project_dialog.h"
 #include "app/blueprint_v2_reader.h"
+#include "ui/theme.h"
 #include "workspace/workspace_file_policy.h"
 
 #include <QAbstractItemView>
@@ -22,6 +23,8 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QResource>
+#include <QScrollArea>
+#include <QStyle>
 #include <QStringDecoder>
 #include <QTimer>
 #include <QUuid>
@@ -84,9 +87,17 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     setWindowTitle(tr("New Blueprint project"));
     auto *form = new QFormLayout(this);
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    form->setContentsMargins(EditorTheme::SpaceLarge, EditorTheme::SpaceLarge,
+                             EditorTheme::SpaceLarge, EditorTheme::SpaceLarge);
+    form->setSpacing(EditorTheme::SpaceMedium);
+    auto *guide = new QLabel(tr("Choose a name and a parent folder. The editor creates a new folder for your project and manages build output separately."), this);
+    guide->setWordWrap(true);
+    guide->setProperty("role", "hint");
+    form->addRow(guide);
 
     m_projectName = new QLineEdit(this);
     m_projectName->setObjectName(QStringLiteral("v2ProjectNameEdit"));
+    m_projectName->setPlaceholderText(tr("Example: Button counter"));
     form->addRow(tr("Project name"), m_projectName);
 
     m_projectId = new QLineEdit(this);
@@ -101,6 +112,7 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     m_directory->setPlaceholderText(tr("Choose a parent folder"));
     auto *directoryBrowse = new QPushButton(tr("Browse..."), directoryRow);
     directoryBrowse->setObjectName(QStringLiteral("v2ProjectDirectoryBrowseButton"));
+    directoryBrowse->setIcon(EditorTheme::icon(EditorTheme::Icon::Open));
     directoryLayout->addWidget(m_directory);
     directoryLayout->addWidget(directoryBrowse);
     form->addRow(tr("Parent folder"), directoryRow);
@@ -113,15 +125,24 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
 
     auto *advanced = new QPushButton(tr("Advanced settings"), this);
     advanced->setObjectName("v2ProjectAdvanced");
+    advanced->setIcon(EditorTheme::icon(EditorTheme::Icon::Settings));
     advanced->setCheckable(true);
     advanced->setAutoDefault(false);
     form->addRow(advanced);
-    auto *options = new QWidget(this);
+    auto *scroll = new QScrollArea(this);
+    scroll->setObjectName("v2AdvancedOptionsScroll");
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setMinimumHeight(180);
+    scroll->setMaximumHeight(280);
+    auto *options = new QWidget(scroll);
     auto *details = new QFormLayout(options);
     details->setRowWrapPolicy(QFormLayout::WrapLongRows);
-    form->addRow(options);
-    options->hide();
-    connect(advanced, &QPushButton::toggled, options, &QWidget::setVisible);
+    details->setSpacing(EditorTheme::SpaceMedium);
+    scroll->setWidget(options);
+    form->addRow(scroll);
+    scroll->hide();
+    connect(advanced, &QPushButton::toggled, scroll, &QWidget::setVisible);
     connect(advanced, &QPushButton::toggled, this, [this] { adjustSize(); });
     m_folder = new QLineEdit(options);
     m_folder->setObjectName("v2ProjectFolderEdit");
@@ -166,11 +187,14 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     m_status->setTextFormat(Qt::PlainText);
     m_status->setWordWrap(true);
     m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    form->addRow(tr("Catalog"), m_status);
+    m_status->setProperty("role", "hint");
+    form->addRow(tr("Node library"), m_status);
 
     auto *buttons = new QDialogButtonBox(this);
     m_accept = buttons->addButton(tr("Create"), QDialogButtonBox::AcceptRole);
     m_accept->setObjectName(QStringLiteral("v2ProjectDialogAcceptButton"));
+    m_accept->setProperty("role", "primary");
+    m_accept->setIcon(EditorTheme::icon(EditorTheme::Icon::New, true));
     m_accept->setDefault(true);
     auto *cancel = buttons->addButton(tr("Cancel"), QDialogButtonBox::RejectRole);
     cancel->setObjectName(QStringLiteral("v2ProjectDialogCancelButton"));
@@ -215,7 +239,7 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
     connect(buttons, &QDialogButtonBox::accepted, this, [this] { accept(); });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
-    setMinimumWidth(430);
+    setMinimumWidth(480);
     updateLibrary();
 }
 
@@ -223,8 +247,16 @@ QString BlueprintV2ProjectDialog::directory() const { return m_directory->text()
 QString BlueprintV2ProjectDialog::folderName() const { return m_folder->text(); }
 void BlueprintV2ProjectDialog::showCreationError(const QString &error) {
     updateAcceptState();
-    m_directoryHint->setText(error);
     m_pendingCreationError = error;
+    showLocation(error, true);
+}
+
+void BlueprintV2ProjectDialog::showLocation(const QString &message, bool invalid) {
+    m_directoryHint->setText(message);
+    if (m_directoryHint->property("invalid").toBool() == invalid) return;
+    m_directoryHint->setProperty("invalid", invalid);
+    m_directoryHint->style()->unpolish(m_directoryHint);
+    m_directoryHint->style()->polish(m_directoryHint);
 }
 QString BlueprintV2ProjectDialog::projectId() const { return m_projectId->text(); }
 QString BlueprintV2ProjectDialog::projectName() const { return m_projectName->text(); }
@@ -245,7 +277,7 @@ bool BlueprintV2ProjectDialog::event(QEvent *event) {
         // A failed creation reopens this dialog. Keep the failure visible on that first activation.
         const auto error = m_pendingCreationError;
         updateAcceptState();
-        if (!error.isEmpty()) m_directoryHint->setText(error);
+        if (!error.isEmpty()) showLocation(error, true);
     }
     return QDialog::event(event);
 }
@@ -389,9 +421,9 @@ void BlueprintV2ProjectDialog::updateAcceptState() {
     else if (projectId().trimmed().isEmpty()) issue = tr("Enter a project ID in Advanced settings.");
     else issue = ProjectPaths::check(directory(), folderName());
     const bool validDirectory = issue.isEmpty();
-    m_directoryHint->setText(validDirectory
+    showLocation(validDirectory
         ? tr("Project location: %1").arg(QDir::toNativeSeparators(QDir(directory()).filePath(folderName())))
-        : issue);
+        : issue, !validDirectory);
     const bool ready = m_bundleValid && !m_catalogPending && validDirectory &&
         !projectId().trimmed().isEmpty() && !projectName().trimmed().isEmpty() &&
         !targetId().trimmed().isEmpty();
