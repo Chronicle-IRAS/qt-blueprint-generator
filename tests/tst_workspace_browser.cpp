@@ -17,6 +17,7 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTextDocument>
+#include <QTextDocumentFragment>
 #include <QTimer>
 #include <QTreeView>
 #include <QtTest>
@@ -308,6 +309,57 @@ private slots:
         QVERIFY(widget.saveCurrentFile());
         QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), QStringLiteral("axx\r\nz\u2029b").toUtf8());
+    }
+    void movingSelectedTextKeepsLineEndings_data()
+    {
+        QTest::addColumn<QByteArray>("original");
+        QTest::addColumn<int>("from");
+        QTest::addColumn<int>("to");
+        QTest::addColumn<int>("target");
+        QTest::addColumn<QByteArray>("moved");
+        QTest::newRow("one-line-down") << QByteArray("a\r\nint value = 1;\r\nend\r\n") << 0 << 2 << 17
+                                       << QByteArray("int value = 1;\r\na\r\nend\r\n");
+        QTest::newRow("two-lines-to-end") << QByteArray("a\r\nb\r\nint value = 1;\r\n") << 0 << 4 << 19
+                                          << QByteArray("int value = 1;\r\na\r\nb\r\n");
+        QTest::newRow("two-lines-up") << QByteArray("int value = 1;\r\na\r\nb\r\nend\r\n") << 15 << 19 << 0
+                                      << QByteArray("a\r\nb\r\nint value = 1;\r\nend\r\n");
+    }
+    void movingSelectedTextKeepsLineEndings()
+    {
+        QFETCH(QByteArray, original);
+        QFETCH(int, from);
+        QFETCH(int, to);
+        QFETCH(int, target);
+        QFETCH(QByteArray, moved);
+        QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
+        const QString path = dir.filePath("generated-project/src/move.cpp");
+        QVERIFY(write(path, original));
+        WorkspaceBrowserWidget widget; QVERIFY(widget.setWorkspacePath(dir.path()));
+        widget.openFile("src/move.cpp");
+        auto *editor = preview(widget);
+        auto cursor = editor->textCursor();
+        cursor.setPosition(from);
+        cursor.setPosition(to, QTextCursor::KeepAnchor);
+        editor->setTextCursor(cursor);
+        // The offscreen platform has no drag and drop. These are the steps Qt
+        // takes when the selection is dropped elsewhere in the same editor.
+        const auto selected = cursor.selection();
+        QTextCursor insertion(editor->document());
+        insertion.setPosition(target);
+        insertion.beginEditBlock();
+        cursor.removeSelectedText();
+        insertion.insertFragment(selected);
+        insertion.endEditBlock();
+        auto save = [&] {
+            if (!widget.hasUnsavedChanges() || !widget.saveCurrentFile()) return QByteArray();
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(save(), moved);
+        editor->undo();
+        QCOMPARE(save(), original);
+        editor->redo();
+        QCOMPARE(save(), moved);
     }
     void resetPreviewDropsOldLineEndings()
     {
