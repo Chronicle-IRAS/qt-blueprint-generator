@@ -22,6 +22,9 @@ public:
     bool recordBuild(const BuildRequest &request, const BuildResult &result, QString *error = nullptr);
     void invalidate();
     QString executablePath() const { return m_executable; }
+    // Why the last successful build cannot be started from the editor.
+    QString unavailableReason() const;
+    bool requiresSingleConfigBuild() const { return m_buildIssue == BuildIssue::UnsupportedLayout; }
     bool isRunning() const { return m_process != nullptr; }
     bool start(QString *error = nullptr);
     void stop();
@@ -32,11 +35,14 @@ signals:
     void finished(int exitCode, bool crashed, bool stopped, const QString &error);
 
 private:
+    enum class BuildIssue { None, Unverified, UnsupportedLayout };
+    static BuildIssue checkBuild(const QString &source, const QString &build);
     void terminateProcess();
     void finish(int exitCode, bool crashed, const QString &error = {});
 
     QString m_executable;
     QByteArray m_fingerprint;
+    BuildIssue m_buildIssue = BuildIssue::None;
     QProcess *m_process = nullptr;
     bool m_stopping = false;
     QStringDecoder m_stdout{QStringDecoder::Utf8};

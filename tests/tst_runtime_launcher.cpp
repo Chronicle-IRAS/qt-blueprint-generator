@@ -12,6 +12,9 @@
 #include <QTimer>
 #include <cstdio>
 #include <filesystem>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 namespace {
 #ifdef Q_OS_WIN
@@ -86,8 +89,10 @@ private slots:
         QString error;
         QVERIFY(!launcher.start(&error));
         QVERIFY(!error.isEmpty());
+        QVERIFY(launcher.unavailableReason().isEmpty());
         QVERIFY(launcher.recordBuild(f.request, f.result, &error));
-        QVERIFY(error.isEmpty());
+        QVERIFY(error.isEmpty() && launcher.unavailableReason().isEmpty());
+        QVERIFY(!launcher.requiresSingleConfigBuild());
         QCOMPARE(launcher.executablePath(), f.binary);
         QVERIFY(!launcher.isRunning());
         launcher.invalidate();
@@ -123,15 +128,37 @@ private slots:
         wrong.buildDirectory = wrong.sourceDirectory;
         QVERIFY(!launcher.recordBuild(wrong, f.result));
         QVERIFY(writeFile(f.cache, f.contents + "CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n"));
-        QVERIFY(!launcher.recordBuild(f.request, f.result));
+        QString error;
+        QVERIFY(!launcher.recordBuild(f.request, f.result, &error));
+        QVERIFY(error.contains("Ninja"));
+        QVERIFY(launcher.requiresSingleConfigBuild());
+        QCOMPARE(launcher.unavailableReason(), error);
+        launcher.invalidate();
+        QVERIFY(launcher.unavailableReason().isEmpty());
+        QVERIFY(!launcher.requiresSingleConfigBuild());
         QVERIFY(writeFile(f.cache, f.contents + "CMAKE_RUNTIME_OUTPUT_DIRECTORY:PATH=bin\n"));
         QVERIFY(!launcher.recordBuild(f.request, f.result));
-        QVERIFY(writeFile(f.cache, QByteArray(f.contents).replace("generated-project", "another-project")));
+        QVERIFY(launcher.requiresSingleConfigBuild());
+        const auto wrongSource = QByteArray(f.contents).replace("generated-project", "another-project");
+        QVERIFY(writeFile(f.cache, wrongSource));
         QVERIFY(!launcher.recordBuild(f.request, f.result));
+        QVERIFY(!launcher.requiresSingleConfigBuild());
+        // A stale cache must not cause advice about another project's generator.
+        QVERIFY(writeFile(f.cache, "CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n" + wrongSource));
+        QVERIFY(!launcher.recordBuild(f.request, f.result, &error));
+        QVERIFY(!launcher.requiresSingleConfigBuild());
+        QVERIFY(!error.isEmpty() && !error.contains("Ninja"));
+        QCOMPARE(launcher.unavailableReason(), error);
+        QVERIFY(writeFile(f.cache, f.contents + "CMAKE_CONFIGURATION_TYPES:STRING=\n"));
+        QVERIFY(!launcher.recordBuild(f.request, f.result));
+        QVERIFY(!launcher.requiresSingleConfigBuild());
         QVERIFY(writeFile(f.cache, f.contents));
         QVERIFY(QDir().mkpath(f.request.buildDirectory + "/Debug"));
         QVERIFY(QFile::rename(f.binary, f.request.buildDirectory + "/Debug/" + appName));
-        QVERIFY(!launcher.recordBuild(f.request, f.result));
+        QVERIFY(!launcher.recordBuild(f.request, f.result, &error));
+        QVERIFY(!launcher.requiresSingleConfigBuild());
+        QVERIFY(error.contains("Could not verify generated_app"));
+        QCOMPARE(launcher.unavailableReason(), error);
         QVERIFY(writeFile(f.binary, "#!/bin/sh\nexit 1\n"));
         QVERIFY(QFile::setPermissions(f.binary, QFile::permissions(f.binary) | QFile::ExeOwner));
         QVERIFY(!launcher.recordBuild(f.request, f.result));
@@ -219,6 +246,29 @@ private slots:
         QCOMPARE(done.last().at(0).toInt(), 17);
         QVERIFY(!done.last().at(1).toBool());
         QVERIFY(!done.last().at(2).toBool());
+    }
+
+    void missingLibrariesSayWhatToAdd()
+    {
+#ifdef Q_OS_WIN
+        Fixture f;
+        QVERIFY(f.prepare());
+        // Hide Qt from the helper, without a system dialog that waits for a click.
+        const auto mode = SetErrorMode(SEM_FAILCRITICALERRORS);
+        const QByteArray path = qgetenv("PATH");
+        const auto restore = qScopeGuard([&] { SetErrorMode(mode); qputenv("PATH", path); });
+        QVERIFY(qputenv("PATH", qgetenv("SystemRoot") + "\\System32"));
+        RuntimeLauncher launcher;
+        QSignalSpy done(&launcher, &RuntimeLauncher::finished);
+        QVERIFY(launcher.recordBuild(f.request, f.result));
+        QVERIFY(launcher.start());
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 10000);
+        QCOMPARE(quint32(done.first().at(0).toInt()), 0xC0000135u);
+        QVERIFY(!done.first().at(2).toBool());
+        QVERIFY(done.first().at(3).toString().contains("PATH"));
+#else
+        QSKIP("Windows-only exit codes");
+#endif
     }
 
     void stopRemainsAvailableAfterInvalidation()

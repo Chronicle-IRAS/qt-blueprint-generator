@@ -36,10 +36,14 @@ export async function handleBlueprintDocumentRequest(input:unknown):Promise<Blue
         const bytes=Buffer.alloc(SOURCE_LIMIT+1);let bytesRead=0;
         while(bytesRead<bytes.length){const chunk=await handle.read(bytes,bytesRead,bytes.length-bytesRead,bytesRead);if(!chunk.bytesRead)break;bytesRead+=chunk.bytesRead;}
         if(bytesRead>SOURCE_LIMIT)return error("SOURCE_TOO_LARGE","Blueprint source exceeds 8 MiB");
-        sourceText=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes.subarray(0,bytesRead));
+        try {
+          sourceText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, bytesRead));
+        } catch {
+          return error("ENCODING_INVALID", "UTF-8 without BOM required");
+        }
         if(sourceText.startsWith("\ufeff"))return error("ENCODING_INVALID","UTF-8 without BOM required");
       } finally {await handle.close();}
-    } catch {return error("IO_ERROR","Cannot read blueprint.json as lossless UTF-8");}
+    } catch {return error("IO_ERROR","Cannot read blueprint.json");}
     const result=await loadBlueprintDocument(input.directory,registry);
     if(result.status==="loaded")return {...display(result,result.readResult),writable:true};
     if(result.code==="DIRECTORY_UNSUITABLE"||result.code==="PATH_UNSAFE")return {...display(result,readBlueprintDocument(sourceText,registry)),writable:false,readOnlyReason:result.code};

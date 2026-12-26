@@ -193,6 +193,12 @@ Drag a node from the library or right-click the canvas.</source><translation>添
         <message><source>Edit properties…</source><translation>编辑属性…</translation></message>
         <message><source>Node Library</source><translation>节点库</translation></message>
         <message><source>Add to Canvas</source><translation>添加到画布</translation></message>
+        <message><source>Wait for the current operation to finish.</source><translation>请等待当前操作完成。</translation></message>
+        <message><source>This blueprint does not allow adding nodes.</source><translation>当前蓝图不允许添加节点。</translation></message>
+        <message><source>Choose a project with a single editable unit.</source><translation>请选择只有一个可编辑单元的工程。</translation></message>
+        <message><source>Clear the search or choose another category.</source><translation>请清空搜索或选择其他分类。</translation></message>
+        <message><source>Select a node type in the library first.</source><translation>请先在节点库中选择一种节点。</translation></message>
+        <message><source>Add the selected node to the canvas.</source><translation>将选中的节点添加到画布。</translation></message>
         <message><source>Properties</source><translation>属性</translation></message>
         <message><source>General</source><translation>常规</translation></message>
         <message><source>Search nodes…</source><translation>搜索节点…</translation></message>
@@ -249,6 +255,7 @@ Read-only snapshot
         <message><source> — displayed</source><translation> — 已显示</translation></message>
         <message><source> — unresolved: ambiguous or missing node/port endpoint</source><translation> — 未解析：节点或端口端点不唯一或不存在</translation></message>
         <message><source>Diagnostics</source><translation>诊断</translation></message>
+        <message><source>Last failure</source><translation>最近一次失败</translation></message>
         <message><source>No diagnostics.</source><translation>无诊断。</translation></message>
         <message><source>Relationships</source><translation>关系</translation></message>
         <message><source>%1 nodes selected</source><translation>已选中 %1 个节点</translation></message>
@@ -457,7 +464,16 @@ Read-only snapshot
         <name>MainWindow</name>
         <message><source>Keep one Start and one End node, connect the steps and press F5.</source><translation>请添加或保留一个开始节点和一个结束节点，按顺序连通后按 F5 检查。</translation></message>
         <message><source>Connect all steps in order without branches or loops, then press F5.</source><translation>请依次连接所有步骤，移除分支和循环后按 F5 检查。</translation></message>
-        <message><source>Connect the input to a matching output of the previous step.</source><translation>请将输入端口连接到上一步类型匹配的输出端口。</translation></message>
+        <message><source>Keep one page and connect it directly before the End node, then press F5.</source><translation>请只保留一个界面页面，把它直接连接在结束节点之前，再按 F5 检查。</translation></message>
+        <message><source>Connect the input to a matching output of the previous step. If it has none, put a logic module in between.</source><translation>请将输入端口连接到上一步类型匹配的输出端口。上一步没有这种输出时，请在中间加一个逻辑模块。</translation></message>
+        <message><source>Connect execution ports to execution ports and data ports to data ports.</source><translation>执行端口只能连接执行端口，数据端口只能连接数据端口。</translation></message>
+        <message><source>These ports carry different types of data. Connect ports of the same type.</source><translation>这两个端口的数据类型不同，请连接类型相同的端口。</translation></message>
+        <message><source>This port has as many connections as it allows. Delete one before adding another.</source><translation>该端口的连线数量已达上限，请先删除一条再连接。</translation></message>
+        <message><source>The node library does not match this project. Open the project again with the library it was created with.</source><translation>节点库与该工程不匹配，请用创建工程时的节点库重新打开。</translation></message>
+        <message><source>Check the free disk space and folder permissions, close other programs that use the project file, then retry.</source><translation>请检查磁盘剩余空间和目录权限，关闭正在使用工程文件的其他程序后重试。</translation></message>
+        <message><source>Use an ordinary folder on a local drive, without links or junctions.</source><translation>请使用本地磁盘上的普通目录，不要使用链接或目录联接。</translation></message>
+        <message><source>Convert the project file to UTF-8 without a byte order mark, then open it again.</source><translation>请将工程文件转换为不带 BOM 的 UTF-8 编码后重新打开。</translation></message>
+        <message><source>The project file is damaged or is not a supported blueprint. Restore a backup, then open it again.</source><translation>工程文件已损坏，或不是受支持的蓝图。请恢复备份后重新打开。</translation></message>
         <message><source>Check the property value and type in Edit properties.</source><translation>请在“编辑属性”中检查属性值和类型。</translation></message>
         <message><source>The project changed on disk. Save a copy before reopening it.</source><translation>工程已被外部修改，请先另存副本再重新打开。</translation></message>
         <message><source>Choose an empty, writable project directory.</source><translation>请选择一个可写入的空工程目录。</translation></message>
@@ -499,6 +515,8 @@ Read-only snapshot
         <message><source>Local project ready to build. No AI requests were sent.</source><translation>本地工程已就绪，可以构建。未发送 AI 请求。</translation></message>
         <message><source>Save and check</source><translation>保存并检查</translation></message>
         <message><source>Prepare output folders...</source><translation>准备输出目录…</translation></message>
+        <message><source>The offline example uses its own output folders.</source><translation>离线示例使用自带的输出目录。</translation></message>
+        <message><source>Open a project to prepare its output folders.</source><translation>请先打开工程，再为它准备输出目录。</translation></message>
         <message><source>Run...</source><translation>运行…</translation></message>
         <message><source>Stop</source><translation>停止</translation></message>
         <message><source>Generation plan...</source><translation>生成计划…</translation></message>
@@ -625,8 +643,8 @@ Read-only snapshot
         <message><source>Cannot open project: %1</source><translation>无法打开工程：%1</translation></message>
         <message><source>Project created, but the current draft changed. Open the new project separately.</source><translation>工程已创建。当前草稿有新修改，已保留在原工程中。请另行打开新工程。</translation></message>
         <message><source>Cannot create project: %1</source><translation>无法创建工程：%1</translation></message>
-        <message><source>Preview rejected. Check the field and location below.
-%1</source><translation>预览被拒绝。请检查下列字段和位置。
+        <message><source>Preview rejected.
+%1</source><translation>预览被拒绝。
 %1</translation></message>
         <message><source>Topology edit rejected.
 %1</source><translation>拓扑修改被拒绝。
@@ -731,6 +749,7 @@ Read-only snapshot
         <message><source>Prepare output folders</source><translation>准备输出目录</translation></message>
         <message><source>Save and check (F5)</source><translation>保存并检查 (F5)</translation></message>
         <message><source>Run or export the project</source><translation>运行或导出工程</translation></message>
+        <message><source>Export, or rebuild with Ninja to run it here</source><translation>导出工程，或改用 Ninja 重新构建后运行</translation></message>
         <message><source>Export project</source><translation>导出工程</translation></message>
         <message><source>Copy path</source><translation>复制路径</translation></message>
         <message><source>Open folder</source><translation>打开目录</translation></message>
@@ -775,9 +794,10 @@ Read-only snapshot
         <name>RuntimeLauncher</name>
         <message><source>The generated application is already running.</source><translation>生成的应用已在运行。</translation></message>
         <message><source>Build the generated application successfully before running it.</source><translation>请先成功构建生成的应用，再运行。</translation></message>
-        <message><source>Run requires a single-configuration build in a separate directory with the default output path.</source><translation>请在独立目录中使用单配置构建和默认输出路径，然后再运行。</translation></message>
+        <message><source>The editor can only run a single-configuration build with the default output path. Set the generator to Ninja in Advanced settings, choose a new build directory and rebuild.</source><translation>编辑器只能运行单配置、默认输出路径的构建。请在高级设置中将生成器设为 Ninja，换一个新的构建目录后重新构建。</translation></message>
         <message><source>Could not verify generated_app in the build directory. Rebuild before running.</source><translation>无法验证构建目录中的 generated_app。请重新构建后再运行。</translation></message>
         <message><source>The built application changed. Rebuild before running.</source><translation>构建出的应用已更改。请重新构建后再运行。</translation></message>
+        <message><source>The generated application could not load Qt or another library. Add the bin folders of the Qt kit and compiler used for this build to PATH, restart the editor, then build and run again.</source><translation>生成的应用无法加载 Qt 等运行库。请将构建所用 Qt 套件和编译器的 bin 目录加入 PATH，重启编辑器后重新构建并运行。</translation></message>
         <message><source>Could not start the generated application: %1</source><translation>无法启动生成的应用：%1</translation></message>
     </context>
     <context>

@@ -2402,6 +2402,7 @@ void BlueprintV2View::openDocument(const QJsonObject &reply, const BlueprintV2La
     m_missingConnection = {};
     const QSignalBlocker blocker(m_developerInfo);
     m_developerInfo->setChecked(false);
+    m_failureDetail.clear();
     m_reply = reply;
     m_hasDocument = true;
     showDocumentControls(true);
@@ -2430,6 +2431,7 @@ void BlueprintV2View::setReply(const QJsonObject &reply)
         openDocument(reply, nullptr);
         return;
     }
+    m_failureDetail.clear();
     m_reply = reply;
     const QSet<QString> landedNodeIds = BlueprintV2CanvasHelpers::collectExistingNodeIds(m_reply);
     for (const QString &id : landedNodeIds) {
@@ -2493,6 +2495,8 @@ void BlueprintV2View::clearDocument()
     m_pendingViewportRestore = false;
     clearSceneItems();
     m_properties->clear();
+    m_failureDetail.clear();
+    m_documentDiagnostics.clear();
     m_diagnostics->clear();
     setOperationStatus({});
     setLayoutStatus({});
@@ -2691,6 +2695,18 @@ void BlueprintV2View::setOperationStatus(const QString &text)
 QString BlueprintV2View::operationStatus() const
 {
     return m_status->text();
+}
+
+void BlueprintV2View::setFailureDetail(const QString &text)
+{
+    m_failureDetail = text.trimmed();
+    showDiagnostics();
+}
+
+void BlueprintV2View::showDiagnostics()
+{
+    m_diagnostics->setPlainText(m_failureDetail.isEmpty() ? m_documentDiagnostics
+        : tr("Last failure") + QLatin1Char('\n') + m_failureDetail + QStringLiteral("\n\n") + m_documentDiagnostics);
 }
 
 void BlueprintV2View::setLayoutStatus(const QString &text)
@@ -2928,7 +2944,8 @@ void BlueprintV2View::updateNodeLibraryVisibilityAndState()
     }
     const bool available = !m_catalogNodes.isEmpty() || (m_hasEditorState && m_topologyEditable);
     m_libraryToggle->setVisible(available && m_hasDocument);
-    m_libraryGuide->setText(libraryHint(selectedLibraryTypeId()));
+    const QString typeId = selectedLibraryTypeId();
+    m_libraryGuide->setText(libraryHint(typeId));
     const bool shouldShow = available && m_libraryToggle->isChecked();
     const bool wasVisible = m_nodeLibraryPanel->isVisibleTo(this);
     m_nodeLibraryPanel->setVisible(shouldShow);
@@ -2949,7 +2966,25 @@ void BlueprintV2View::updateNodeLibraryVisibilityAndState()
         m_libraryTree->setDragEnabled(editable && hasUnit);
     }
     if (m_addNodeButton) {
-        m_addNodeButton->setEnabled(editable && hasUnit && !selectedLibraryTypeId().isEmpty());
+        m_addNodeButton->setEnabled(editable && hasUnit && !typeId.isEmpty());
+        const auto *firstGroup = m_libraryTree->topLevelItem(0);
+        QString hint;
+        if (m_busy)
+            hint = tr("Wait for the current operation to finish.");
+        else if (!editable)
+            hint = tr("This blueprint does not allow adding nodes.");
+        else if (!hasUnit)
+            hint = tr("Choose a project with a single editable unit.");
+        else if (m_catalogNodes.isEmpty())
+            hint = tr("No node types available");
+        else if (!firstGroup || firstGroup->childCount() == 0)
+            hint = tr("Clear the search or choose another category.");
+        else if (typeId.isEmpty())
+            hint = tr("Select a node type in the library first.");
+        else
+            hint = tr("Add the selected node to the canvas.");
+        m_addNodeButton->setToolTip(hint);
+        m_addNodeButton->setAccessibleDescription(hint);
     }
 }
 
@@ -4168,7 +4203,8 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
     }
     diagnostics += QLatin1Char('\n') + tr("Relationships") + QLatin1Char('\n')
                    + relationships.join(QLatin1Char('\n'));
-    m_diagnostics->setPlainText(diagnostics);
+    m_documentDiagnostics = diagnostics;
+    showDiagnostics();
 
     static_cast<V2GraphicsScene *>(m_scene)->reroute();
     // The view must receive sceneRectChanged before centering on the saved viewport.

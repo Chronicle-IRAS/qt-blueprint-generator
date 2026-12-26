@@ -85,6 +85,8 @@ public:
     void setOperationStatus(const QString &text);
     QString operationStatus() const;
     void setLayoutStatus(const QString &text);
+    // Check codes and locations of the last failure, listed under Developer information.
+    void setFailureDetail(const QString &text);
 
     // P2D canvas editor state & catalog contract.
     void setEditorCatalog(const QJsonArray &nodes, const QString &unitId);
@@ -117,6 +119,7 @@ private:
     void updateFindStatus(int selectedIndex);
     void showFindResult(int direction);
     void updateBannerAndButtons();
+    void showDiagnostics();
     void retranslateUi();
     void rebuildNodeLibraryCategories();
     void rebuildNodeLibraryTree();
@@ -166,6 +169,8 @@ private:
     QLabel *m_propertiesTitle = nullptr;
     QPlainTextEdit *m_properties = nullptr;
     QPlainTextEdit *m_diagnostics = nullptr;
+    QString m_documentDiagnostics;
+    QString m_failureDetail;
     QLabel *m_banner = nullptr;
     QToolButton *m_findButton = nullptr;
     void updateZoomLabel();

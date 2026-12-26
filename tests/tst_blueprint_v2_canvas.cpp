@@ -1065,6 +1065,13 @@ private slots:
         QVERIFY(panel && panel->isVisible());
         QVERIFY(category && search && tree && addButton);
         QCOMPARE(countLeafItems(tree), 4);
+        QVERIFY(!addButton->isEnabled());
+        QCOMPARE(addButton->toolTip(), QStringLiteral("Select a node type in the library first."));
+        QCOMPARE(addButton->accessibleDescription(), addButton->toolTip());
+        search->setText("no-such-type");
+        QVERIFY(!addButton->isEnabled());
+        QCOMPARE(addButton->toolTip(), QStringLiteral("Clear the search or choose another category."));
+        search->clear();
 
         // Filter by category.
         const int flowIdx = category->findData(QStringLiteral("Flow"));
@@ -1088,6 +1095,12 @@ private slots:
         QTreeWidgetItem *logicLeaf = findLeafByTypeId(tree, QStringLiteral("org.blueprint.qt/logic-module"));
         QVERIFY(logicLeaf);
         tree->setCurrentItem(logicLeaf);
+        QVERIFY(addButton->isEnabled());
+        QCOMPARE(addButton->toolTip(), QStringLiteral("Add the selected node to the canvas."));
+        view.setEditState(false, true, {});
+        QVERIFY(!addButton->isEnabled());
+        QCOMPARE(addButton->toolTip(), QStringLiteral("Wait for the current operation to finish."));
+        view.setEditState(false, false, {});
         QVERIFY(addButton->isEnabled());
         addButton->click();
         addButton->click();

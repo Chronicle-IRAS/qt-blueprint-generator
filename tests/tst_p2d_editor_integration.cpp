@@ -7,9 +7,12 @@
 #include "app/blueprint_v2_view.h"
 #include "canvas_test_geometry.h"
 #include "app/candidate_review_dialog.h"
+#include "app/editor_chrome.h"
 #include "app/main_window.h"
+#include "app/project_paths.h"
 #include "generation/workspace_io.h"
 #include "workspace/build_service.h"
+#include "workspace/runtime_launcher.h"
 
 #include <QAction>
 #include <QApplication>
@@ -36,6 +39,8 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QStandardPaths>
+#include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeWidget>
@@ -214,6 +219,29 @@ bool applyTopology(MainWindow &w, const QJsonArray &edits)
     if (!waitFor([&] { return !previewed.isEmpty(); }))
         return false;
     return previewed.constFirst().at(0).toBool();
+}
+
+QJsonObject addNode(const QString &id, const QString &type)
+{
+    return {{"kind", "add-node"}, {"nodeId", id}, {"typeId", "org.blueprint.qt/" + type},
+            {"unitId", "main"}, {"properties", QJsonObject{}}};
+}
+
+// The first entry of each pair is a node ID, the second a port ID.
+QJsonObject addEdge(const QString &id, const QStringList &from, const QStringList &to)
+{
+    return {{"kind", "add-edge"}, {"edgeId", id},
+            {"from", QJsonObject{{"nodeId", from.at(0)}, {"portId", from.at(1)}}},
+            {"to", QJsonObject{{"nodeId", to.at(0)}, {"portId", to.at(1)}}}};
+}
+
+bool createProject(MainWindow &w, const QString &directory)
+{
+    QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+    configure(w);
+    w.show();
+    w.createV2Project(directory, "guide", "Guide", "org.blueprint.qt/widgets", editorTrustRegistry());
+    return waitFor([&] { return !checked.isEmpty(); });
 }
 
 class PromptDriver {
@@ -502,6 +530,258 @@ private slots:
         reopened.openV2Project(project.path(), editorTrustPath());
         QTRY_VERIFY_WITH_TIMEOUT(reopened.isV2GenerationAvailable(), 20000);
         QCOMPARE(reopened.v2View()->exportLayout().positions, positions);
+    }
+
+    void rejectedConnectionsSayWhy_data()
+    {
+        QTest::addColumn<QStringList>("from");
+        QTest::addColumn<QStringList>("to");
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<QString>("reason");
+        QTest::newRow("text to number") << QStringList{"logic", "message-out"} << QStringList{"page", "count-in"} << "EDGE_TYPE"
+            << "These ports carry different types of data. Connect ports of the same type.";
+        QTest::newRow("data to execution") << QStringList{"logic", "message-out"} << QStringList{"page", "flow-in"} << "EDGE_KIND"
+            << "Connect execution ports to execution ports and data ports to data ports.";
+        QTest::newRow("second connection") << QStringList{"start", "flow-out"} << QStringList{"page", "flow-in"} << "PORT_CARDINALITY"
+            << "This port has as many connections as it allows. Delete one before adding another.";
+    }
+
+    void rejectedConnectionsSayWhy()
+    {
+        QFETCH(QStringList, from);
+        QFETCH(QStringList, to);
+        QFETCH(QString, code);
+        QFETCH(QString, reason);
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        MainWindow w;
+        QVERIFY(createProject(w, project.path()));
+        QVERIFY(applyTopology(w, {addNode("start", "start"), addNode("logic", "logic-module"), addNode("page", "ui-page"),
+                                  addEdge("flow", {"start", "flow-out"}, {"logic", "flow-in"})}));
+        QVERIFY(!applyTopology(w, {addEdge("wrong", from, to)}));
+        auto *message = w.findChild<QLabel *>("v2EditorError");
+        QVERIFY(message && message->isVisible());
+        QVERIFY2(message->text().contains(reason), qPrintable(message->text()));
+        QVERIFY(!message->text().contains(code));
+
+        // The check code moves to Developer information instead of disappearing.
+        auto *details = w.findChild<QPlainTextEdit *>("v2Diagnostics");
+        QVERIFY(details && !details->isVisible());
+        w.findChild<QAbstractButton *>("v2DeveloperInfo")->setChecked(true);
+        QVERIFY(details->isVisible());
+        QVERIFY2(details->toPlainText().contains(code), qPrintable(details->toPlainText()));
+        w.setTheme(EditorTheme::Theme::Dark);
+        QVERIFY(details->toPlainText().contains(code));
+        w.setTheme(EditorTheme::Theme::Light);
+        // The next accepted change makes it outdated.
+        QVERIFY(applyTopology(w, {addEdge("text", {"logic", "message-out"}, {"page", "message-in"})}));
+        QVERIFY(!details->toPlainText().contains(code));
+    }
+
+    void failedChecksNameTheCause_data()
+    {
+        QTest::addColumn<QStringList>("steps");
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<QString>("reason");
+        const QString page = "Keep one page and connect it directly before the End node, then press F5.";
+        QTest::newRow("page before logic") << QStringList{"start", "ui-page", "logic-module", "end"} << "QT_UI_PAGE_NOT_TERMINAL" << page;
+        QTest::newRow("two pages") << QStringList{"start", "ui-page", "ui-page", "end"} << "QT_UI_PAGE_COUNT" << page;
+        QTest::newRow("no logic") << QStringList{"start", "ui-page", "end"} << "QT_DATA_INPUT_UNBOUND"
+            << "Connect the input to a matching output of the previous step. If it has none, put a logic module in between.";
+    }
+
+    void failedChecksNameTheCause()
+    {
+        QFETCH(QStringList, steps);
+        QFETCH(QString, code);
+        QFETCH(QString, reason);
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        MainWindow w;
+        QVERIFY(createProject(w, project.path()));
+        QJsonArray edits;
+        for (int i = 0; i < steps.size(); ++i) edits << addNode("n" + QString::number(i), steps.at(i));
+        for (int i = 1; i < steps.size(); ++i)
+            edits << addEdge("e" + QString::number(i), {"n" + QString::number(i - 1), "flow-out"}, {"n" + QString::number(i), "flow-in"});
+        QVERIFY(applyTopology(w, edits));
+        QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+        w.findChild<QAction *>("saveAndCheckAction")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(!checked.first().first().toBool());
+        QCOMPARE(w.findChild<QLabel *>("v2OperationStatus")->text(), "Check failed: " + reason);
+        const auto details = w.findChild<QPlainTextEdit *>("v2Diagnostics")->toPlainText();
+        QVERIFY2(details.contains(code), qPrintable(details));
+    }
+
+    void failedSavePointsToTheFile()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("Only Windows refuses to replace a file that another program holds open.");
+#endif
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        MainWindow w;
+        QVERIFY(createProject(w, project.path()));
+        QVERIFY(applyTopology(w, {addNode("start", "start")}));
+        QFile held(project.filePath("blueprint.json"));
+        QVERIFY(held.open(QIODevice::ReadOnly));
+        QSignalSpy saved(&w, &MainWindow::v2SaveFinished);
+        QVERIFY(w.saveProject());
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 25000);
+        QVERIFY(!saved.first().first().toBool());
+        const auto status = w.findChild<QLabel *>("v2OperationStatus")->text();
+        QVERIFY2(status.contains("close other programs that use the project file"), qPrintable(status));
+        QVERIFY(w.isV2SemanticModified());
+    }
+
+    void newProjectShowsWhatToAddAndKeepsTheNextStepVisible()
+    {
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        MainWindow w;
+        QVERIFY(createProject(w, project.path()));
+        auto *next = w.findChild<QLabel *>("workflowNextStep");
+        QVERIFY(next);
+        // Status bar messages stay until the next one. They must not cover the next step.
+        QVERIFY(!w.statusBar()->currentMessage().isEmpty());
+        QVERIFY(next->isVisible() && next->width() > 1);
+        // The message names the repair. The label stays short, so both fit side by side.
+        QCOMPARE(next->text(), "Next: Save and check (F5)");
+        QCOMPARE(next->toolTip(), w.statusBar()->currentMessage());
+        // An empty canvas is a start, not a failed check.
+        QCOMPARE(w.statusBar()->currentMessage(),
+                 "Keep one Start and one End node, connect the steps and press F5.");
+        auto *operation = w.findChild<QLabel *>("v2OperationStatus");
+        QVERIFY(operation && !operation->text().contains("Check failed"));
+        auto *check = w.findChild<QAction *>("saveAndCheckAction");
+        QVERIFY(check && check->isEnabled());
+        QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+        check->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(!checked.first().first().toBool());
+        QVERIFY(operation->text().contains("Check failed"));
+        QVERIFY(operation->text().contains("F5"));
+    }
+
+    void diskChangedDuringCheckKeepsReloadAdvice()
+    {
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        copyQtProject(project);
+        MainWindow w;
+        configure(w);
+        QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+        w.show();
+        w.openV2Project(project.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(checked.takeFirst().first().toBool());
+
+        const auto file = project.filePath("blueprint.json");
+        const auto changed = readBytes(file) + "\n";
+        auto *check = w.findChild<QAction *>("saveAndCheckAction");
+        QVERIFY(check && check->isEnabled());
+        check->trigger();
+        // Change the file after the preflight, before Qt can deliver the compile reply.
+        QCOMPARE(checked.size(), 0);
+        writeBytes(file, changed);
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(!checked.first().first().toBool());
+        QVERIFY(!w.isV2GenerationAvailable());
+        QVERIFY(w.v2CompileError().contains("Explicitly reload"));
+        const auto message = w.statusBar()->currentMessage();
+        QVERIFY2(message.contains(w.v2CompileError()), qPrintable(message));
+        auto *status = w.findChild<QLabel *>("v2OperationStatus");
+        QVERIFY(status && status->text().contains(w.v2CompileError()));
+        QCOMPARE(readBytes(file), changed);
+    }
+
+    void finishedBuildThatCannotRunSaysWhatToChange_data()
+    {
+        QTest::addColumn<bool>("multiConfig");
+        QTest::newRow("multi-config") << true;
+        QTest::newRow("missing executable") << false;
+    }
+
+    void finishedBuildThatCannotRunSaysWhatToChange()
+    {
+        QFETCH(bool, multiConfig);
+        QTemporaryDir project, output;
+        QVERIFY(project.isValid() && output.isValid());
+        copyQtProject(project);
+        MainWindow w;
+        QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+        configure(w);
+        w.show();
+        w.openV2Project(project.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(checked.first().first().toBool());
+        auto *run = w.findChild<QAction *>("runGeneratedAction");
+        auto *next = w.findChild<QLabel *>("workflowNextStep");
+        auto *runtime = w.findChild<RuntimeLauncher *>();
+        QVERIFY(run && next && runtime);
+        QCOMPARE(run->toolTip(), "Build this project before running it");
+
+        // A multi-config build needs different advice from a missing single-config executable.
+        BuildRequest request;
+        request.sourceDirectory = output.filePath("generated-project");
+        request.buildDirectory = output.filePath("build");
+        QVERIFY(QDir().mkpath(request.sourceDirectory) && QDir().mkpath(request.buildDirectory));
+        writeBytes(request.sourceDirectory + "/CMakeLists.txt", "project(GeneratedBlueprint)\n");
+        writeBytes(request.buildDirectory + "/CMakeCache.txt",
+                   "CMAKE_HOME_DIRECTORY:INTERNAL=" + request.sourceDirectory.toUtf8()
+                   + "\nCMAKE_PROJECT_NAME:STATIC=GeneratedBlueprint\n"
+                   + (multiConfig ? "CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n" : "CMAKE_GENERATOR:INTERNAL=Ninja\n"));
+        BuildResult built;
+        built.success = built.configureStarted = built.buildStarted = true;
+        built.configureExitCode = built.buildExitCode = 0;
+        QVERIFY(!runtime->recordBuild(request, built));
+        emit w.findChild<BuildService *>()->finished(built);
+        QVERIFY(!run->isEnabled());
+        auto *summary = w.findChild<QLabel *>("buildProjectSummary");
+        QVERIFY(summary);
+        if (multiConfig) {
+            QVERIFY2(run->toolTip().contains("Set the generator to Ninja"), qPrintable(run->toolTip()));
+            QCOMPARE(next->text(), "Next: Export, or rebuild with Ninja to run it here");
+        } else {
+            QVERIFY2(run->toolTip().contains("Could not verify generated_app"), qPrintable(run->toolTip()));
+            QVERIFY2(!next->text().contains("Ninja"), qPrintable(next->text()));
+            QVERIFY(!summary->text().contains("Ninja"));
+        }
+
+        // The advice belongs to that build only, including all visible labels.
+        w.findChild<QLineEdit *>("buildDirectoryEdit")->setText(output.filePath("another"));
+        QVERIFY(runtime->unavailableReason().isEmpty());
+        QCOMPARE(run->toolTip(), "Build this project before running it");
+        QVERIFY(!next->text().contains("Ninja"));
+        QVERIFY(!next->toolTip().contains("Ninja"));
+        QVERIFY(!summary->text().contains("Ninja"));
+    }
+
+    void newProjectSuggestsAUsableParentFolder()
+    {
+        QTemporaryDir projects;
+        QVERIFY(projects.isValid());
+        MainWindow w;
+        configure(w);
+        const auto suggestion = [&w] {
+            QString text;
+            QTimer::singleShot(0, &w, [&] {
+                auto *dialog = w.findChild<BlueprintV2ProjectDialog *>();
+                QVERIFY(dialog);
+                text = dialog->directory();
+                dialog->reject();
+            });
+            w.findChild<QAction *>("newV2ProjectAction")->trigger();
+            return text;
+        };
+        const auto documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+        const auto fallback = ProjectPaths::check(documents, "unused-name").isEmpty() ? documents : QString();
+        QCOMPARE(suggestion(), fallback);
+        // A folder that was removed since then is no use.
+        EditorChrome::recentDirectories(projects.filePath("removed/first"));
+        QCOMPARE(suggestion(), fallback);
+        EditorChrome::recentDirectories(projects.filePath("second"));
+        QCOMPARE(suggestion(), projects.path());
     }
 
     void createProjectPopulatesCatalogAndRejectsNonEmptyDirectory()

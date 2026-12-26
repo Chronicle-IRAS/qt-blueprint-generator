@@ -114,8 +114,10 @@ private:
     void cancelV2Load();
     void cancelV2Compile();
     void cancelV2Catalog();
-    void startV2Compile(bool reportSuccess = false, std::function<void()> prepareExample = {});
-    void showCheckStatus(const QString &message);
+    enum class V2CompileTrigger { Background, LoadOrRestore, UserCheck };
+    void startV2Compile(V2CompileTrigger trigger = V2CompileTrigger::Background,
+                        std::function<void()> prepareExample = {});
+    void showCheckStatus(const QString &message, bool guidance = false);
     void startV2Catalog();
     void finishV2Compile(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
     void finishV2Catalog(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
@@ -154,7 +156,7 @@ private:
     };
     struct PendingV2Compile {
         std::function<void()> prepareExample;
-        bool reportSuccess = false;
+        V2CompileTrigger trigger = V2CompileTrigger::Background;
         quint64 compileSerial = 0;
         quint64 projectEpoch = 0;
         quint64 documentEpoch = 0;
@@ -252,6 +254,7 @@ private:
     QString m_v2CompileError;
     QString m_v2CompileErrorCode;
     QString m_v2CheckMessage;
+    bool m_v2CheckGuidance = false;
     QJsonObject m_v2CompileDiagnostic;
     QString m_v2LastGenerationError;
     std::optional<PendingV2Catalog> m_v2PendingCatalog;
