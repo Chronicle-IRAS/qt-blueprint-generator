@@ -243,8 +243,14 @@ void WorkspaceBrowserWidget::trackTextChange(int position, int charsRemoved, int
         // paragraph can report a no-op replacement without a selection.
         const int selection = m_selectionEnd - m_selectionStart;
         const int inserted = selection + charsAdded - charsRemoved;
-        if (selection > 0 && position <= m_selectionStart
-            && position + charsRemoved >= m_selectionEnd && inserted >= 0) {
+        const int lead = m_selectionStart - position;
+        const int tail = position + charsRemoved - m_selectionEnd;
+        // Dragging text inside the editor reports one range that covers its old and
+        // new place. The selection was replaced only if the text around it stayed.
+        if (selection > 0 && lead >= 0 && tail >= 0 && inserted >= 0
+            && oldText.left(lead) == newText.left(lead)
+            && QStringView(m_observedText).mid(m_selectionEnd, tail)
+                   == QStringView(current).mid(m_selectionStart + inserted, tail)) {
             position = m_selectionStart;
             oldText = QStringView(m_observedText).mid(position, selection);
             newText = QStringView(current).mid(position, inserted);
