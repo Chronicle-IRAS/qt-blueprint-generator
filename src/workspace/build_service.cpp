@@ -1,11 +1,11 @@
 #include "workspace/build_service.h"
+#include "ai/ai_credential_store.h"
 #include "workspace/workspace_file_policy.h"
 
 #include <QDir>
 #include <QFileInfo>
 #include <QPointer>
 #include <QProcess>
-#include <QProcessEnvironment>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -183,8 +183,7 @@ void BuildService::startStage(BuildStage stage)
         arguments = {QStringLiteral("--build"), m_request.buildDirectory};
         arguments.append(m_request.buildArguments);
     }
-    auto environment = QProcessEnvironment::systemEnvironment();
-    environment.remove(QStringLiteral("BLUEPRINT_AI_API_KEY"));
+    const auto environment = AiCredentialStore::childEnvironment(QProcessEnvironment::systemEnvironment());
     m_process->setProcessEnvironment(environment);
     m_process->start(m_request.cmakeExecutable, arguments);
 }

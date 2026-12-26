@@ -1,4 +1,5 @@
 #include "ai/ai_provider_settings.h"
+#include "ai_credential_test_store.h"
 
 #include <QDataStream>
 #include <QFile>
@@ -100,6 +101,10 @@ private slots:
     void invalidSettingsAreNotSaved();
     void handlesBackendFailureAndStickyStatus();
     void reportsEnvironmentCredentialAvailability();
+    void editableKeysAreBoundToOriginAndNeverFallBack();
+    void rejectsMalformedKeysWithoutWriting();
+    void settingsFailureRollsBackBothStores();
+    void childEnvironmentFiltersOnlyMatchingValues();
 };
 
 void AiProviderSettingsTest::cleanup()
@@ -399,6 +404,112 @@ void AiProviderSettingsTest::reportsEnvironmentCredentialAvailability()
 
     qputenv("BLUEPRINT_AI_API_KEY", "");
     QVERIFY(!settings.credentialAvailable());
+}
+
+void AiProviderSettingsTest::editableKeysAreBoundToOriginAndNeverFallBack()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QSettings settings(settingsPath(directory), QSettings::IniFormat);
+    MemoryCredentialStore store;
+    AiProviderSettings provider;
+    provider.endpoint = QUrl("https://EXAMPLE.invalid:443/private/route");
+    qputenv("BLUEPRINT_AI_API_KEY", "environment-only");
+    for (auto source : {AiCredentialSource::Session, AiCredentialSource::WindowsCredential}) {
+        provider.credentialSource = source;
+        QVERIFY(store.key(source, provider.endpoint).isEmpty());
+        QCOMPARE(store.save(settings, provider, QByteArray("  initial-key\r\n")).failure,
+                 AiCredentialStore::Failure::None);
+        QCOMPARE(AiProviderSettings::load(settings).credentialSource, source);
+        QCOMPARE(store.status(source).origin, QStringLiteral("https://example.invalid"));
+        QCOMPARE(store.key(source, QUrl("https://example.invalid/other")), QByteArray("initial-key"));
+        QVERIFY(store.key(source, QUrl("https://other.invalid/")).isEmpty());
+        QVERIFY(store.key(source, QUrl("https://example.invalid:444/")).isEmpty());
+        QVERIFY(store.key(source, QUrl("http://example.invalid/")).isEmpty());
+        QCOMPARE(store.save(settings, provider, QByteArray("replacement-key")).failure,
+                 AiCredentialStore::Failure::None);
+        provider.endpoint = QUrl("https://other.invalid");
+        QCOMPARE(store.save(settings, provider, std::nullopt).failure, AiCredentialStore::Failure::None);
+        QVERIFY(store.key(source, provider.endpoint).isEmpty());
+        provider.endpoint = QUrl("https://example.invalid");
+        QCOMPARE(store.key(source, provider.endpoint), QByteArray("replacement-key"));
+        QCOMPARE(store.save(settings, provider, QByteArray{}).failure, AiCredentialStore::Failure::None);
+        QVERIFY(!store.status(source).present);
+        QVERIFY(store.key(source, provider.endpoint).isEmpty());
+        QCOMPARE(store.save(settings, provider, QByteArray{}).failure, AiCredentialStore::Failure::None);
+        QCOMPARE(store.key(AiCredentialSource::Environment, provider.endpoint), QByteArray("environment-only"));
+    }
+    QCOMPARE(settings.allKeys().size(), 4);
+    QFile ini(settings.fileName());
+    QVERIFY(ini.open(QIODevice::ReadOnly));
+    const QByteArray bytes = ini.readAll();
+    for (const auto *key : {"initial-key", "replacement-key", "environment-only"})
+        QVERIFY(!bytes.contains(key));
+}
+
+void AiProviderSettingsTest::rejectsMalformedKeysWithoutWriting()
+{
+    QTemporaryDir directory;
+    QSettings settings(settingsPath(directory), QSettings::IniFormat);
+    MemoryCredentialStore store;
+    AiProviderSettings provider;
+    provider.credentialSource = AiCredentialSource::WindowsCredential;
+    for (const auto &bad : {QByteArray(" \t\n"), QByteArray("in ternal"), QByteArray("in\nternal"),
+                            QByteArray("a\0b", 3), QByteArray("a\x7f"), QByteArray("密钥"),
+                            QByteArray(2049, 'x')}) {
+        QCOMPARE(store.save(settings, provider, bad).failure, AiCredentialStore::Failure::InvalidKey);
+        QVERIFY(settings.allKeys().isEmpty());
+        QCOMPARE(store.writes, 0);
+    }
+    QCOMPARE(store.save(settings, provider, QByteArray(2048, '~')).failure, AiCredentialStore::Failure::None);
+    QCOMPARE(store.key(provider.credentialSource, provider.endpoint).size(), 2048);
+}
+
+void AiProviderSettingsTest::settingsFailureRollsBackBothStores()
+{
+    for (auto source : {AiCredentialSource::Session, AiCredentialSource::WindowsCredential}) {
+        for (const auto &edit : {QByteArray("replacement"), QByteArray{}}) {
+            QTemporaryDir directory;
+            auto &backend = controlledSettingsBackend();
+            backend = {};
+            QSettings settings(directory.filePath("test.task1-failing-settings"), failingSettingsFormat());
+            settings.setFallbacksEnabled(false);
+            MemoryCredentialStore store;
+            AiProviderSettings provider;
+            provider.credentialSource = source;
+            QCOMPARE(store.save(settings, provider, QByteArray("original")).failure,
+                     AiCredentialStore::Failure::None);
+            const auto before = backend.persisted;
+            backend.rejectNextWrite = true;
+            provider.model = QStringLiteral("different-model");
+            QCOMPARE(store.save(settings, provider, edit).failure, AiCredentialStore::Failure::Settings);
+            QCOMPARE(store.key(source, provider.endpoint), QByteArray("original"));
+            QCOMPARE(backend.persisted, before);
+            QCOMPARE(settingsSnapshot(settings), before);
+        }
+    }
+}
+
+void AiProviderSettingsTest::childEnvironmentFiltersOnlyMatchingValues()
+{
+    QProcessEnvironment input;
+    input.insert("BLUEPRINT_AI_API_KEY", "  mock-token ");
+    input.insert("ALIAS", "mock-token");
+    input.insert("OTHER", " mock-token ");
+    input.insert("PATH", "/opt/mock-token-tool/bin");
+    input.insert("LANG", "zh_CN.UTF-8");
+    const auto filtered = AiCredentialStore::childEnvironment(input);
+    QVERIFY(!filtered.contains("BLUEPRINT_AI_API_KEY"));
+    QVERIFY(!filtered.contains("ALIAS"));
+    QVERIFY(!filtered.contains("OTHER"));
+    QCOMPARE(filtered.value("PATH"), input.value("PATH"));
+    QCOMPARE(filtered.value("LANG"), input.value("LANG"));
+    input.insert("BLUEPRINT_AI_API_KEY", "1");
+    input.insert("COMPILER", "/mingw1310_64/bin/g++");
+    QCOMPARE(AiCredentialStore::childEnvironment(input).value("COMPILER"), input.value("COMPILER"));
+    input.insert("BLUEPRINT_AI_API_KEY", "");
+    input.insert("ALLOW_EMPTY", "");
+    QVERIFY(AiCredentialStore::childEnvironment(input).contains("ALLOW_EMPTY"));
 }
 
 QTEST_GUILESS_MAIN(AiProviderSettingsTest)

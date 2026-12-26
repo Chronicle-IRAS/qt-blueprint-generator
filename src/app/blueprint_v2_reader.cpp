@@ -1,11 +1,11 @@
 #include "app/blueprint_v2_reader.h"
+#include "ai/ai_credential_store.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
-#include <QProcessEnvironment>
 #include <QStandardPaths>
 #include <QStringDecoder>
 #include <QTimer>
@@ -255,7 +255,7 @@ void BlueprintV2Reader::dispatch(QJsonObject request) {
     }
     auto *process = new QProcess(this); m_process = process;
     QProcessEnvironment environment;
-    const auto system = QProcessEnvironment::systemEnvironment();
+    const auto system = AiCredentialStore::childEnvironment(QProcessEnvironment::systemEnvironment());
     for (auto key : {"PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "LANG", "LC_ALL"})
         if (system.contains(key)) environment.insert(key, system.value(key));
     process->setProcessEnvironment(environment);

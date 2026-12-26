@@ -1,5 +1,9 @@
 #include "workspace/runtime_launcher.h"
 #include "workspace/build_service.h"
+#include "ai/ai_credential_store.h"
+
+#include <QProcessEnvironment>
+#include <QSettings>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -62,9 +66,15 @@ struct Fixture
 // build tool, external executable or inherited command line is required.
 int runHelper()
 {
-    if (QCoreApplication::arguments().size() != 1 || QDir::current() != QDir(QCoreApplication::applicationDirPath()))
+    const auto vars = QProcessEnvironment::systemEnvironment().toStringList().join('\n');
+    if (qEnvironmentVariableIsSet("BLUEPRINT_AI_API_KEY")
+        || vars.contains("launcher-test-only") || vars.contains("process-only-draft-key")) return 91;
+    const auto args = QCoreApplication::arguments();
+    // The same helper also acts as the configure and build executables.
+    if (args.size() == 5 && args[1] == "-S" && args[3] == "-B") return 0;
+    if (args.size() == 3 && args[1] == "--build") return 0;
+    if (args.size() != 1 || QDir::current() != QDir(QCoreApplication::applicationDirPath()))
         return 90;
-    if (qEnvironmentVariableIsSet("BLUEPRINT_AI_API_KEY")) return 91;
     std::fputs("helper out", stdout);
     std::fflush(stdout);
     std::fputs("helper err", stderr);
@@ -214,11 +224,31 @@ private slots:
         Fixture f;
         QVERIFY(f.prepare());
         const QByteArray saved = qgetenv("BLUEPRINT_AI_API_KEY");
-        const auto restore = qScopeGuard([saved] {
+        const QByteArray alias = qgetenv("BLUEPRINT_TEST_KEY_ALIAS");
+        const auto restore = qScopeGuard([saved, alias] {
+            if (alias.isNull()) qunsetenv("BLUEPRINT_TEST_KEY_ALIAS");
+            else qputenv("BLUEPRINT_TEST_KEY_ALIAS", alias);
             if (saved.isNull()) qunsetenv("BLUEPRINT_AI_API_KEY");
             else qputenv("BLUEPRINT_AI_API_KEY", saved);
         });
         QVERIFY(qputenv("BLUEPRINT_AI_API_KEY", "launcher-test-only"));
+        QVERIFY(qputenv("BLUEPRINT_TEST_KEY_ALIAS", "launcher-test-only"));
+        QSettings settings(f.root.filePath("test.ini"), QSettings::IniFormat);
+        AiProviderSettings provider;
+        provider.credentialSource = AiCredentialSource::Session;
+        auto &store = AiCredentialStore::instance();
+        QCOMPARE(store.save(settings, provider, QByteArray("process-only-draft-key")).failure,
+                 AiCredentialStore::Failure::None);
+        const auto clear = qScopeGuard([&] { store.save(settings, provider, QByteArray{}); });
+        f.request.cmakeExecutable = f.binary;
+        BuildService builder;
+        QSignalSpy built(&builder, &BuildService::finished);
+        QVERIFY(builder.start(f.request));
+        QTRY_COMPARE_WITH_TIMEOUT(built.size(), 1, 10000);
+        const auto result = qvariant_cast<BuildResult>(built.first().at(0));
+        QVERIFY2(result.success, qPrintable(result.error));
+        QCOMPARE(result.configureExitCode, 0);
+        QCOMPARE(result.buildExitCode, 0);
         RuntimeLauncher launcher;
         QSignalSpy done(&launcher, &RuntimeLauncher::finished);
         QString output, diagnostic;
@@ -239,6 +269,7 @@ private slots:
         QCOMPARE(output, "helper out");
         QCOMPARE(diagnostic, "helper err");
         QCOMPARE(qgetenv("BLUEPRINT_AI_API_KEY"), QByteArray("launcher-test-only"));
+        QCOMPARE(qgetenv("BLUEPRINT_TEST_KEY_ALIAS"), QByteArray("launcher-test-only"));
 
         QVERIFY(writeFile(f.request.buildDirectory + "/fail.flag", {}));
         QVERIFY(launcher.start());

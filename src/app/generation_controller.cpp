@@ -72,8 +72,10 @@ GenerationController::GenerationController(QObject *parent)
     : GenerationController([](const AiProviderSettings &s, QObject *owner) {
           // Code generation can take longer than a connection check.
           auto *network = new QNetworkAccessManager(owner);
-          return new OpenAiCompatibleClient(s.endpoint, s.model, network,
-                                            std::chrono::seconds(180), owner);
+          auto *client = new OpenAiCompatibleClient(s.endpoint, s.model, network,
+                                                     std::chrono::seconds(180), owner);
+          client->setCredentialSource(s.credentialSource);
+          return client;
       }, parent)
 {
 }
@@ -266,10 +268,10 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
         const char *message = QT_TR_NOOP("AI generation failed. Check provider settings and try again.");
         switch (kind) {
         case AiErrorKind::InvalidConfiguration: message = QT_TR_NOOP("AI provider settings are invalid."); break;
-        case AiErrorKind::CredentialUnavailable: message = QT_TR_NOOP("AI provider credentials are unavailable."); break;
+        case AiErrorKind::CredentialUnavailable: message = QT_TR_NOOP("AI provider credentials are unavailable. Check the selected source in AI > AI Settings."); break;
         case AiErrorKind::Network: message = QT_TR_NOOP("AI generation failed due to a network error."); break;
         case AiErrorKind::Timeout: message = QT_TR_NOOP("AI generation timed out. Try again."); break;
-        case AiErrorKind::Authentication: message = QT_TR_NOOP("AI provider authentication failed."); break;
+        case AiErrorKind::Authentication: message = QT_TR_NOOP("AI provider authentication failed. Replace the key in AI > AI Settings."); break;
         case AiErrorKind::PaymentRequired: message = QT_TR_NOOP("AI provider payment or quota is required."); break;
         case AiErrorKind::EndpointNotFound: message = QT_TR_NOOP("AI provider endpoint was not found."); break;
         case AiErrorKind::ModelNotFound: message = QT_TR_NOOP("The configured AI model was not found."); break;
@@ -486,10 +488,10 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
         const char *message = QT_TR_NOOP("AI generation failed. Check provider settings and try again.");
         switch (kind) {
         case AiErrorKind::InvalidConfiguration: message = QT_TR_NOOP("AI provider settings are invalid."); break;
-        case AiErrorKind::CredentialUnavailable: message = QT_TR_NOOP("AI provider credentials are unavailable."); break;
+        case AiErrorKind::CredentialUnavailable: message = QT_TR_NOOP("AI provider credentials are unavailable. Check the selected source in AI > AI Settings."); break;
         case AiErrorKind::Network: message = QT_TR_NOOP("AI generation failed due to a network error."); break;
         case AiErrorKind::Timeout: message = QT_TR_NOOP("AI generation timed out. Try again."); break;
-        case AiErrorKind::Authentication: message = QT_TR_NOOP("AI provider authentication failed."); break;
+        case AiErrorKind::Authentication: message = QT_TR_NOOP("AI provider authentication failed. Replace the key in AI > AI Settings."); break;
         case AiErrorKind::PaymentRequired: message = QT_TR_NOOP("AI provider payment or quota is required."); break;
         case AiErrorKind::EndpointNotFound: message = QT_TR_NOOP("AI provider endpoint was not found."); break;
         case AiErrorKind::ModelNotFound: message = QT_TR_NOOP("The configured AI model was not found."); break;

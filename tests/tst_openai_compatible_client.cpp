@@ -1,4 +1,9 @@
 #include "ai/openai_compatible_client.h"
+#include "ai_credential_test_store.h"
+#include "ai_network_stub.h"
+
+#include <QSettings>
+#include <QTemporaryDir>
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -44,144 +49,6 @@ private:
     QByteArray m_previousValue;
 };
 
-struct StubNetworkResponse
-{
-    QByteArray body;
-    int statusCode = 200;
-    QNetworkReply::NetworkError networkError = QNetworkReply::NoError;
-    bool finishes = true;
-    bool hasStatus = true;
-    QVector<QByteArray> chunks;
-};
-
-class StubNetworkReply final : public QNetworkReply
-{
-public:
-    StubNetworkReply(QNetworkAccessManager::Operation operation,
-                     const QNetworkRequest &request,
-                     const StubNetworkResponse &response,
-                     QObject *parent)
-        : QNetworkReply(parent)
-        , m_networkError(response.networkError)
-        , m_chunks(response.chunks.isEmpty() ? QVector<QByteArray>{response.body}
-                                             : response.chunks)
-    {
-        setOperation(operation);
-        setRequest(request);
-        setUrl(request.url());
-        if (response.hasStatus) {
-            setAttribute(QNetworkRequest::HttpStatusCodeAttribute, response.statusCode);
-        }
-        open(QIODevice::ReadOnly | QIODevice::Unbuffered);
-        if (response.finishes) {
-            QTimer::singleShot(0, this, [this]() { complete(); });
-        }
-    }
-
-    void abort() override
-    {
-        if (m_completed) {
-            return;
-        }
-        m_completed = true;
-        setError(QNetworkReply::OperationCanceledError, QStringLiteral("stub abort secret"));
-        setFinished(true);
-        emit finished();
-    }
-
-    qint64 bytesAvailable() const override
-    {
-        return (m_body.size() - m_offset) + QNetworkReply::bytesAvailable();
-    }
-
-protected:
-    qint64 readData(char *data, qint64 maxSize) override
-    {
-        if (m_offset >= m_body.size()) {
-            return -1;
-        }
-        const qint64 bytesToRead = qMin(maxSize, m_body.size() - m_offset);
-        std::memcpy(data, m_body.constData() + m_offset, static_cast<size_t>(bytesToRead));
-        m_offset += bytesToRead;
-        return bytesToRead;
-    }
-
-private:
-    void complete()
-    {
-        if (m_completed) {
-            return;
-        }
-        if (m_networkError != QNetworkReply::NoError) {
-            setError(m_networkError, QStringLiteral("network secret from reply"));
-        }
-        for (const QByteArray &chunk : std::as_const(m_chunks)) {
-            if (!chunk.isEmpty()) {
-                m_body.append(chunk);
-                emit readyRead();
-            }
-            if (m_completed) {
-                return;
-            }
-        }
-        m_completed = true;
-        setFinished(true);
-        emit finished();
-    }
-
-    QByteArray m_body;
-    QNetworkReply::NetworkError m_networkError = QNetworkReply::NoError;
-    QVector<QByteArray> m_chunks;
-    qint64 m_offset = 0;
-    bool m_completed = false;
-};
-
-class StubNetworkAccessManager final : public QNetworkAccessManager
-{
-public:
-    using QNetworkAccessManager::QNetworkAccessManager;
-
-    void enqueueResponse(const StubNetworkResponse &response)
-    {
-        m_responses.append(response);
-    }
-
-    QVector<QNetworkRequest> requests;
-    QVector<QByteArray> requestBodies;
-
-protected:
-    QNetworkReply *createRequest(Operation operation,
-                                 const QNetworkRequest &request,
-                                 QIODevice *outgoingData) override
-    {
-        requests.append(request);
-        requestBodies.append(outgoingData == nullptr ? QByteArray{} : outgoingData->readAll());
-        const StubNetworkResponse response = m_responses.isEmpty()
-                                                 ? StubNetworkResponse{{}, 200,
-                                                                       QNetworkReply::NoError,
-                                                                       false,
-                                                                       true}
-                                                 : m_responses.takeFirst();
-        return new StubNetworkReply(operation, request, response, this);
-    }
-
-private:
-    QVector<StubNetworkResponse> m_responses;
-};
-
-QByteArray providerEnvelope(const QByteArray &content)
-{
-    return QJsonDocument(QJsonObject{
-                             {QStringLiteral("choices"),
-                              QJsonArray{QJsonObject{
-                                  {QStringLiteral("message"),
-                                   QJsonObject{{QStringLiteral("content"),
-                                                QString::fromUtf8(content)}}},
-                              }}},
-                         })
-        .toJson(QJsonDocument::Compact);
-}
-
 AiClientError errorAt(const QSignalSpy &spy, int index = 0)
 {
     return qvariant_cast<AiClientError>(spy.at(index).at(1));
@@ -209,6 +76,10 @@ private slots:
     void rejectsInvalidProbeTokenLimitWithoutNetwork();
     void reportsUnavailableNetworkManagerWithoutStartingRequest();
     void reportsMissingCredentialWithoutNetwork();
+    void validatesEnvironmentBeforeSending();
+    void usesSelectedCredentialPerRequest();
+    void rejectsCredentialEcho_data();
+    void rejectsCredentialEcho();
     void classifiesNetworkAndTimeoutFailures_data();
     void classifiesNetworkAndTimeoutFailures();
     void classifiesHttpFailures_data();
@@ -334,6 +205,97 @@ void OpenAiCompatibleClientTest::reportsMissingCredentialWithoutNetwork()
     QCOMPARE(error.kind, AiErrorKind::CredentialUnavailable);
     QCOMPARE(error.httpStatus, 0);
     verifySanitized(error);
+}
+
+void OpenAiCompatibleClientTest::validatesEnvironmentBeforeSending()
+{
+    EnvironmentVariableGuard apiKey("BLUEPRINT_AI_API_KEY", "  trimmed-key\r\n");
+    StubNetworkAccessManager manager;
+    manager.enqueueResponse({providerEnvelope("ok")});
+    OpenAiCompatibleClient client(QUrl("https://example.invalid/chat"), "model", &manager);
+    QSignalSpy failures(&client, &IAiClient::requestFailed);
+    QSignalSpy responses(&client, &IAiClient::responseReady);
+    client.generate({QUuid::createUuid(), "probe"});
+    QTRY_COMPARE(responses.size(), 1);
+    QCOMPARE(manager.requests.front().rawHeader("Authorization"), QByteArray("Bearer trimmed-key"));
+    for (const auto &invalid : {QByteArray("bad key"), QByteArray("bad\nkey"),
+                                QByteArray("bad\r\nAuthorization: second"),
+                                QByteArray("密钥"), QByteArray(2049, 'x')}) {
+        QVERIFY(qputenv("BLUEPRINT_AI_API_KEY", invalid));
+        client.generate({QUuid::createUuid(), "probe"});
+        QTRY_COMPARE(failures.size(), 1);
+        QCOMPARE(errorAt(failures).kind, AiErrorKind::CredentialUnavailable);
+        QCOMPARE(manager.requests.size(), 1);
+        failures.clear();
+    }
+}
+
+void OpenAiCompatibleClientTest::usesSelectedCredentialPerRequest()
+{
+    EnvironmentVariableGuard apiKey("BLUEPRINT_AI_API_KEY", "not-a-fallback");
+    QTemporaryDir dir;
+    QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+    MemoryCredentialStore store;
+    AiProviderSettings provider;
+    provider.endpoint = QUrl("https://example.invalid/chat");
+    StubNetworkAccessManager manager;
+    OpenAiCompatibleClient client(provider.endpoint, provider.model, &manager);
+    QSignalSpy failures(&client, &IAiClient::requestFailed);
+    QSignalSpy responses(&client, &IAiClient::responseReady);
+    for (auto source : {AiCredentialSource::Session, AiCredentialSource::WindowsCredential}) {
+        provider.credentialSource = source;
+        client.setCredentialSource(source, store);
+        for (const auto &key : {QByteArray("first-key"), QByteArray("second-key")}) {
+            QCOMPARE(store.save(settings, provider, key).failure, AiCredentialStore::Failure::None);
+            manager.enqueueResponse({providerEnvelope("ok")});
+            client.generate({QUuid::createUuid(), "probe"});
+            QTRY_COMPARE(responses.size(), 1);
+            QCOMPARE(manager.requests.last().rawHeader("Authorization"), QByteArray("Bearer ") + key);
+            QVERIFY(!manager.requestBodies.last().contains(key));
+            responses.clear();
+        }
+        const auto count = manager.requests.size();
+        OpenAiCompatibleClient other(QUrl("https://elsewhere.invalid/chat"), provider.model, &manager);
+        other.setCredentialSource(source, store);
+        QSignalSpy rejected(&other, &IAiClient::requestFailed);
+        other.generate({QUuid::createUuid(), "probe"});
+        QTRY_COMPARE(rejected.size(), 1);
+        QCOMPARE(errorAt(rejected).kind, AiErrorKind::CredentialUnavailable);
+        QCOMPARE(store.save(settings, provider, QByteArray()).failure, AiCredentialStore::Failure::None);
+        client.generate({QUuid::createUuid(), "probe"});
+        QTRY_COMPARE(failures.size(), 1);
+        QCOMPARE(errorAt(failures).kind, AiErrorKind::CredentialUnavailable);
+        QCOMPARE(manager.requests.size(), count);
+        failures.clear();
+    }
+}
+
+void OpenAiCompatibleClientTest::rejectsCredentialEcho_data()
+{
+    QTest::addColumn<QByteArray>("text");
+    QTest::newRow("plain") << QByteArray("generated code contains api-key-secret");
+    QTest::newRow("inner-content") << QByteArray(R"({"nodeId":"demo","summary":"ok","files":[{"path":"a.cpp","content":"part api\u002dkey-secret"}]})");
+    QTest::newRow("escaped-key") << QByteArray(R"({"files":[{"api-k\u0065y-secret":"safe"}]})");
+    QTest::newRow("nested-array") << QByteArray(R"([[{"summary":"\u0061pi-key-secret"}]])");
+    QTest::newRow("property-literal") << QByteArray(R"({"edits":[{"kind":"node-property","valueLiteral":"\"api\\u002dkey-secret\""}]})");
+    QTest::newRow("fenced") << QByteArray("```json\r\n") + R"({"part":"api-key-\u0073ecret"})" + "\r\n```\n";
+}
+
+void OpenAiCompatibleClientTest::rejectsCredentialEcho()
+{
+    QFETCH(QByteArray, text);
+    EnvironmentVariableGuard apiKey("BLUEPRINT_AI_API_KEY", "api-key-secret");
+    StubNetworkAccessManager manager;
+    manager.enqueueResponse({providerEnvelope(text)});
+    OpenAiCompatibleClient client(QUrl("https://example.invalid/chat"), "model", &manager);
+    QSignalSpy failures(&client, &IAiClient::requestFailed);
+    QSignalSpy responses(&client, &IAiClient::responseReady);
+    client.generate({QUuid::createUuid(), "probe"});
+    qputenv("BLUEPRINT_AI_API_KEY", "rotated-after-request");
+    QTRY_COMPARE(failures.size(), 1);
+    QCOMPARE(errorAt(failures).kind, AiErrorKind::InvalidResponse);
+    verifySanitized(errorAt(failures));
+    QCOMPARE(responses.size(), 0);
 }
 
 void OpenAiCompatibleClientTest::classifiesNetworkAndTimeoutFailures_data()

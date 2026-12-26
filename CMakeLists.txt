@@ -44,6 +44,8 @@ qt_add_library(BlueprintEditorCore STATIC
     src/ai/ai_connection_tester.cpp
     src/ai/ai_connection_tester.h
     src/ai/ai_client.h
+    src/ai/ai_credential_store.cpp
+    src/ai/ai_credential_store.h
     src/ai/ai_provider_settings.cpp
     src/ai/ai_provider_settings.h
     src/ai/fake_ai_client.cpp
@@ -157,6 +159,10 @@ target_link_libraries(BlueprintEditorCore PUBLIC
     PRIVATE
     Qt6::Network
 )
+
+if(WIN32)
+    target_link_libraries(BlueprintEditorCore PRIVATE advapi32)
+endif()
 
 set(translation_targets)
 if(BUILD_BLUEPRINT_EDITOR)
