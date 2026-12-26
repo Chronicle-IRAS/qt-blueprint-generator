@@ -11,11 +11,23 @@ endif()
 
 set(reader_build "${CMAKE_CURRENT_LIST_DIR}/../tools/schema-contracts/build-reader.mjs")
 set(guide "${CMAKE_CURRENT_LIST_DIR}/../doc/windows-preview.md")
-foreach(input IN ITEMS "${editor}" "${node}" "${reader_build}" "${guide}" "${deploy}")
+set(license "${CMAKE_CURRENT_LIST_DIR}/../LICENSE")
+foreach(input IN ITEMS "${editor}" "${node}" "${reader_build}" "${guide}" "${license}" "${deploy}")
     if(NOT EXISTS "${input}")
         message(FATAL_ERROR "Missing Windows preview dependency: ${input}")
     endif()
 endforeach()
+
+if(DEFINED BLUEPRINT_WINDOWS_NOTICES_FILE)
+    if("${BLUEPRINT_WINDOWS_NOTICES_FILE}" STREQUAL "" OR NOT EXISTS "${BLUEPRINT_WINDOWS_NOTICES_FILE}"
+       OR IS_DIRECTORY "${BLUEPRINT_WINDOWS_NOTICES_FILE}")
+        message(FATAL_ERROR "BLUEPRINT_WINDOWS_NOTICES_FILE must name an existing text file: ${BLUEPRINT_WINDOWS_NOTICES_FILE}")
+    endif()
+    file(SIZE "${BLUEPRINT_WINDOWS_NOTICES_FILE}" notices_size)
+    if(notices_size EQUAL 0)
+        message(FATAL_ERROR "BLUEPRINT_WINDOWS_NOTICES_FILE is empty: ${BLUEPRINT_WINDOWS_NOTICES_FILE}")
+    endif()
+endif()
 
 # Rebuild into a fresh directory. A developer's v2-reader output can contain
 # stale scripts or unrelated files and must never be copied wholesale.
@@ -26,6 +38,10 @@ execute_process(COMMAND "${node}" "${reader_build}" "${runtime}"
 file(COPY_FILE "${editor}" "${destination}/BlueprintEditor.exe")
 file(COPY_FILE "${node}" "${runtime}/node.exe")
 file(COPY_FILE "${guide}" "${destination}/START-HERE.md")
+file(COPY_FILE "${license}" "${destination}/LICENSE")
+if(DEFINED BLUEPRINT_WINDOWS_NOTICES_FILE)
+    file(COPY_FILE "${BLUEPRINT_WINDOWS_NOTICES_FILE}" "${destination}/THIRD-PARTY-NOTICES.txt")
+endif()
 execute_process(COMMAND "${deploy}" --no-translations --dir "${destination}"
                 "${destination}/BlueprintEditor.exe" COMMAND_ERROR_IS_FATAL ANY)
 file(WRITE "${destination}/qt.conf" "[Paths]\nPrefix=.\nPlugins=.\n")

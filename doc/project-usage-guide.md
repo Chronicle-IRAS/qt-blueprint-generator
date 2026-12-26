@@ -121,6 +121,15 @@ cmake --build $buildRoot --target stage_windows_editor
 
 目标使用 `windeployqt` 部署 Qt 运行库和 Windows 插件，在新目录里重新生成 Reader，并附带 Node 和[双语上手说明](windows-preview.md)。打包前的自检只在子进程中保留 Windows 系统 PATH，临时隔离编辑器设置，加载 Windows Schannel TLS 插件，启动原生 Qt 主窗口（不在屏幕显示）并用随包 Reader 读取内置节点库。它不打开用户工程，也不调用 AI。
 
+预览包根目录包含项目的 MIT 许可文件 `LICENSE`。本地试用可直接使用上面的命令。分发者可按实际打包的 Qt、Node、编译器运行库等组件准备一份非空的第三方声明文本，在配置时指定完整路径，再运行打包目标。文件会原样复制到包根目录的 `THIRD-PARTY-NOTICES.txt`，打包过程不会自动搜集或下载声明。
+
+```powershell
+cmake -S . -B $buildRoot "-DBLUEPRINT_WINDOWS_NOTICES_FILE=E:/release/third-party-notices.txt"
+cmake --build $buildRoot --target stage_windows_editor
+```
+
+文件不存在、指向目录或留空时打包会失败。要在同一构建目录恢复默认预览，可运行 `cmake -S . -B $buildRoot -U BLUEPRINT_WINDOWS_NOTICES_FILE`。
+
 Reader 只部署编译后的脚本、两个运行时 schema 和 `tools/schema-contracts/reader-runtime-files.json` 中列出的依赖文件与许可证。更新锁定的依赖版本后，请复核 `ajv/dist/2020.js` 实际加载的文件，并重跑 Reader 测试和解压自检。
 
 首次输出为 `$buildRoot/windows-preview` 和 `$buildRoot/windows-preview.zip`。如果目录或 ZIP 已存在，新包会附带时间戳。请按日志中的实际文件名和 SHA256 核对。完整解压 ZIP，先读 `START-HERE.md`，再双击 `BlueprintEditor.exe`。预览版可直接编辑蓝图和打开离线示例，无需额外安装 Node。
