@@ -114,8 +114,10 @@ private:
     void cancelV2Load();
     void cancelV2Compile();
     void cancelV2Catalog();
-    void startV2Compile(bool reportSuccess = false, std::function<void()> prepareExample = {});
-    void showCheckStatus(const QString &message);
+    enum class V2CompileTrigger { Background, LoadOrRestore, UserCheck };
+    void startV2Compile(V2CompileTrigger trigger = V2CompileTrigger::Background,
+                        std::function<void()> prepareExample = {});
+    void showCheckStatus(const QString &message, bool guidance = false);
     void startV2Catalog();
     void finishV2Compile(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
     void finishV2Catalog(const QJsonObject &reply, const QString &error, BlueprintV2TransportOutcome outcome);
@@ -123,6 +125,7 @@ private:
     void acceptV2Load(const QJsonObject &reply, const QString &directory, const QJsonObject &registry,
                       bool alreadyConfirmed = false, std::function<void()> prepareExample = {});
     void editV2Values();
+    void suggestBlueprintEdits();
     void requestV2TopologyEdits(const QJsonArray &edits);
     void applyV2HistoryState(const QJsonObject &reply, const QJsonArray &edits);
     bool saveV2LayoutInternal(bool bumpInteractionEpoch);
@@ -154,7 +157,7 @@ private:
     };
     struct PendingV2Compile {
         std::function<void()> prepareExample;
-        bool reportSuccess = false;
+        V2CompileTrigger trigger = V2CompileTrigger::Background;
         quint64 compileSerial = 0;
         quint64 projectEpoch = 0;
         quint64 documentEpoch = 0;
@@ -252,6 +255,7 @@ private:
     QString m_v2CompileError;
     QString m_v2CompileErrorCode;
     QString m_v2CheckMessage;
+    bool m_v2CheckGuidance = false;
     QJsonObject m_v2CompileDiagnostic;
     QString m_v2LastGenerationError;
     std::optional<PendingV2Catalog> m_v2PendingCatalog;
@@ -356,6 +360,7 @@ private:
     QMenu *m_viewMenu = nullptr;
     QMenu *m_aiMenu = nullptr;
     QAction *m_aiSettingsAction = nullptr;
+    QAction *m_suggestBlueprintAction = nullptr;
     QAction *m_buildDockAction = nullptr;
     QAction *m_workspaceDockAction = nullptr;
     QAction *m_resetLayoutAction = nullptr;

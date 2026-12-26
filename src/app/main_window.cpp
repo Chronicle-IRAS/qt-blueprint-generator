@@ -6,6 +6,7 @@
 #include "app/blueprint_v2_layout.h"
 #include "app/blueprint_v2_project_dialog.h"
 #include "app/blueprint_v2_reader.h"
+#include "app/blueprint_suggestion_dialog.h"
 #include "app/blueprint_v2_view.h"
 #include "app/blueprint_welcome_panel.h"
 #include "app/blueprint_v2_edit_dialog.h"
@@ -565,7 +566,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_blueprintToolbar->addAction(m_checkAction);
     connect(m_checkAction, &QAction::triggered, this, [this] {
         if (isV2SemanticModified()) saveProject();
-        else startV2Compile(/*reportSuccess=*/true);
+        else startV2Compile(V2CompileTrigger::UserCheck);
     });
     m_prepareOutputAction = m_fileMenu->addAction(tr("Prepare output folders..."));
     m_prepareOutputAction->setObjectName("prepareOutputAction");
@@ -620,6 +621,10 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_aiMenu->setObjectName(QStringLiteral("aiMenu"));
     m_aiSettingsAction = m_aiMenu->addAction(tr("AI Settings..."));
     m_aiSettingsAction->setObjectName(QStringLiteral("aiSettingsAction"));
+    m_suggestBlueprintAction = m_aiMenu->addAction(tr("Describe a blueprint change..."));
+    m_suggestBlueprintAction->setObjectName(QStringLiteral("suggestBlueprintAction"));
+    m_v2View->setSuggestionAction(m_suggestBlueprintAction);
+    connect(m_suggestBlueprintAction, &QAction::triggered, this, &MainWindow::suggestBlueprintEdits);
     m_planAction = m_aiMenu->addAction(tr("Generation plan..."));
     m_planAction->setObjectName("generationPlanAction");
     connect(m_planAction, &QAction::triggered, this, &MainWindow::showGenerationPlan);
@@ -1330,7 +1335,7 @@ void MainWindow::applyV2HistoryState(const QJsonObject &reply, const QJsonArray 
     updateProjectTitle();
     if (m_v2Mode && !isV2SemanticModified() && !m_v2Uncertain
         && m_v2Operation.isEmpty() && !m_v2Dialog && m_v2CompileState == V2CompileState::None) {
-        startV2Compile();
+        startV2Compile(V2CompileTrigger::LoadOrRestore);
     }
 }
 void MainWindow::undoV2() {
@@ -1405,15 +1410,16 @@ QString MainWindow::compileHint() const
     return projectHint(m_v2CompileErrorCode);
 }
 
-void MainWindow::showCheckStatus(const QString &message)
+void MainWindow::showCheckStatus(const QString &message, bool guidance)
 {
     // A disk conflict still matters after editing the in-memory blueprint.
     m_v2CheckMessage = m_v2CompileErrorCode == QLatin1String("SOURCE_CHANGED") ? QString() : message;
+    m_v2CheckGuidance = guidance;
     statusBar()->showMessage(message);
-    m_v2View->setOperationStatus(message);
+    if (!guidance) m_v2View->setOperationStatus(message);
 }
 
-void MainWindow::startV2Compile(bool reportSuccess, std::function<void()> prepareExample) {
+void MainWindow::startV2Compile(V2CompileTrigger trigger, std::function<void()> prepareExample) {
     if (!m_v2Mode || isV2SemanticModified() || m_v2Uncertain || !m_v2Operation.isEmpty() || m_v2Dialog) {
         return;
     }
@@ -1441,8 +1447,8 @@ void MainWindow::startV2Compile(bool reportSuccess, std::function<void()> prepar
 
     PendingV2Compile pending;
     pending.prepareExample = std::move(prepareExample);
-    pending.reportSuccess = reportSuccess;
-    if (reportSuccess) showCheckStatus(tr("Checking generation capability…"));
+    pending.trigger = trigger;
+    if (trigger == V2CompileTrigger::UserCheck) showCheckStatus(tr("Checking generation capability…"));
     pending.compileSerial = ++m_v2CompileSerial;
     pending.projectEpoch = m_projectEpoch;
     pending.documentEpoch = m_v2DocumentEpoch;
@@ -1476,7 +1482,7 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
         return;
     }
 
-    const auto failCompile = [this](const QString &code, const QString &detail) {
+    const auto failCompile = [this, restoring = pending->trigger == V2CompileTrigger::LoadOrRestore](const QString &code, const QString &detail) {
         m_v2CompileContext.reset();
         m_v2ActiveGeneration.reset();
         m_v2ReviewContext.reset();
@@ -1492,7 +1498,13 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
         m_v2CompileErrorCode = code;
         m_v2CompileError = detail;
         updateModePermissions();
-        showCheckStatus(tr("Check failed: %1").arg(projectHint(code)));
+        // An empty canvas is expected while starting a project. Keep the
+        // failed check for generation gating and report it on an explicit F5.
+        const auto nodes = m_v2Accepted.value("readResult").toObject().value("nodes");
+        const bool emptyDraft = restoring && code.contains("NODE_COUNT")
+            && nodes.isArray() && nodes.toArray().isEmpty() && m_v2Baseline["writable"].toBool();
+        const auto hint = code.isEmpty() ? projectHint({}) : compileHint();
+        showCheckStatus(emptyDraft ? hint : tr("Check failed: %1").arg(hint), emptyDraft);
         emit v2CompileFinished(false);
     };
 
@@ -1545,7 +1557,7 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
     m_v2CompileErrorCode.clear();
     m_v2LastGenerationError.clear();
     updateModePermissions();
-    if (pending->reportSuccess) showCheckStatus(tr("Check passed. The blueprint is ready for generation."));
+    if (pending->trigger == V2CompileTrigger::UserCheck) showCheckStatus(tr("Check passed. The blueprint is ready for generation."));
     if (pending->prepareExample) pending->prepareExample();
     emit v2CompileFinished(true);
 }
@@ -1959,7 +1971,7 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
         && m_v2Operation.isEmpty() && !m_v2Dialog) {
         startV2Catalog();
         if (m_v2CompileState == V2CompileState::None) {
-            startV2Compile(false, std::move(prepareExample));
+            startV2Compile(V2CompileTrigger::LoadOrRestore, std::move(prepareExample));
         }
     }
 }
@@ -2037,6 +2049,50 @@ void MainWindow::updateV2LayoutUi()
     }
     m_v2View->setLayoutSaveState(canSaveLayout, m_v2Mode && m_v2LayoutDirty, notice);
 }
+void MainWindow::suggestBlueprintEdits()
+{
+    if (!m_suggestBlueprintAction->isEnabled())
+        return;
+    const QPointer<MainWindow> owner(this);
+    const auto current = [owner, project = m_projectEpoch, document = m_v2DocumentEpoch,
+                          semantic = m_v2SemanticEpoch, source = v2AcceptedSourceText()] {
+        return owner && owner->m_suggestBlueprintAction->isEnabled()
+            && owner->m_projectEpoch == project && owner->m_v2DocumentEpoch == document
+            && owner->m_v2SemanticEpoch == semantic && owner->v2AcceptedSourceText() == source
+            && verifyV2DiskBlueprintUnchanged(owner->m_v2Directory, owner->m_v2BaselineSourceText,
+                                              owner->m_v2BaselineSha256, nullptr);
+    };
+    if (!current()) {
+        statusBar()->showMessage(tr("The blueprint changed on disk. Reload it before requesting suggestions."));
+        return;
+    }
+    const auto online = [owner, current] {
+        return current() && !owner->isOfflineContext(owner->m_workspacePathEdit->text());
+    };
+    BlueprintSuggestionContext context{m_v2NodeExecutable, m_v2ReaderEntry, m_currentLanguage, m_v2TimeoutMs,
+                                        m_v2Baseline, m_v2Accepted, m_v2Registry, m_v2Edits, m_v2View->exportLayout(),
+                                        m_generationController->clientFactory(), current, online};
+    auto *dialog = new BlueprintSuggestionDialog(std::move(context), this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &QDialog::accepted, this, [this, dialog, current] {
+        const QJsonObject preview = dialog->verifiedPreview();
+        if (!current() || preview.isEmpty()) {
+            statusBar()->showMessage(tr("The project changed. Request a new preview."));
+            return;
+        }
+        // Commit the exact preview the user saw as one unsaved history entry.
+        // Never dispatch a save or a code generation request from this action.
+        ++m_v2InteractionEpoch;
+        const auto edits = dialog->editsFromBaseline();
+        m_v2History.push(preview, edits);
+        applyV2HistoryState(preview, edits);
+        statusBar()->showMessage(edits.isEmpty() ? tr("Blueprint restored to the saved version.")
+            : tr("Blueprint updated. Check the canvas and save before generating code."));
+        emit v2PreviewFinished(true);
+    });
+    dialog->open();
+}
+
 void MainWindow::editV2Values() {
     if(!m_v2Mode||!m_v2Operation.isEmpty()||m_v2Dialog||m_v2Uncertain||!m_v2Baseline["writable"].toBool())return;
     ++m_v2InteractionEpoch;
@@ -2834,8 +2890,11 @@ void MainWindow::retranslateUi()
         showExampleReviewProgress();
     if (!m_v2CheckMessage.isEmpty() && (m_v2CompileContext || !m_v2CompileErrorCode.isEmpty())) {
         const auto previous = m_v2CheckMessage;
-        m_v2CheckMessage = !m_v2CompileErrorCode.isEmpty() ? tr("Check failed: %1").arg(compileHint())
-            : tr("Check passed. The blueprint is ready for generation.");
+        if (m_v2CheckGuidance)
+            m_v2CheckMessage = compileHint();
+        else
+            m_v2CheckMessage = !m_v2CompileErrorCode.isEmpty() ? tr("Check failed: %1").arg(compileHint())
+                : tr("Check passed. The blueprint is ready for generation.");
         if (statusBar()->currentMessage() == previous) statusBar()->showMessage(m_v2CheckMessage);
         if (m_v2View->operationStatus() == previous) m_v2View->setOperationStatus(m_v2CheckMessage);
     }
@@ -2868,6 +2927,7 @@ void MainWindow::retranslateUi()
     m_viewMenu->setTitle(tr("View"));
     m_aiMenu->setTitle(tr("AI"));
     m_aiSettingsAction->setText(tr("AI Settings..."));
+    m_suggestBlueprintAction->setText(tr("Describe a blueprint change..."));
     m_generateAction->setText(tr("Generate runtime module"));
     m_cancelGenerationAction->setText(tr("Cancel generation"));
     m_resumeReviewAction->setText(tr("Resume review"));
@@ -2907,7 +2967,10 @@ void MainWindow::retranslateUi()
     m_toolbarExportAction->setText(tr("Export"));
     m_buildLog->setPlaceholderText(tr("Configure, build, and export output appears here."));
 
-    statusBar()->clearMessage();
+    // The check result was already translated above. Retire only messages
+    // that still belong to the previous language.
+    if (statusBar()->currentMessage() != m_v2CheckMessage)
+        statusBar()->clearMessage();
 }
 
 void MainWindow::setBuildToolConfiguration(const QString &cmakeExecutable,
@@ -3657,6 +3720,14 @@ void MainWindow::updateGenerationUi()
     m_runAction->setVisible(!m_runtime->isRunning());
     m_stopAction->setVisible(m_runtime->isRunning());
     m_aiSettingsAction->setEnabled(!offline && !m_plan && !generating && m_v2Operation.isEmpty());
+    const bool suggest = idle && m_v2Mode && !m_v2Uncertain && m_v2Operation.isEmpty()
+        && m_v2Baseline["writable"].toBool()
+        && !singleV2UnitId(m_v2Accepted["readResult"].toObject()).isEmpty();
+    m_suggestBlueprintAction->setEnabled(suggest);
+    m_suggestBlueprintAction->setStatusTip(suggest
+        ? tr("Preview a draft, connections or local edits. No key is needed for local preview.")
+        : tr("Open a writable single-unit project and finish any pending operation first."));
+    m_suggestBlueprintAction->setToolTip(m_suggestBlueprintAction->statusTip());
     m_planAction->setVisible(!offline);
     m_generateAction->setVisible(!offline);
     m_cancelGenerationAction->setVisible(!offline || generating || m_plan.has_value());
