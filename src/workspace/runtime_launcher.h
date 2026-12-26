@@ -22,6 +22,8 @@ public:
     bool recordBuild(const BuildRequest &request, const BuildResult &result, QString *error = nullptr);
     void invalidate();
     QString executablePath() const { return m_executable; }
+    // Why the last successful build cannot be started from the editor.
+    QString unavailableReason() const { return m_unavailable ? tr(m_unavailable) : QString(); }
     bool isRunning() const { return m_process != nullptr; }
     bool start(QString *error = nullptr);
     void stop();
@@ -37,6 +39,7 @@ private:
 
     QString m_executable;
     QByteArray m_fingerprint;
+    const char *m_unavailable = nullptr;
     QProcess *m_process = nullptr;
     bool m_stopping = false;
     QStringDecoder m_stdout{QStringDecoder::Utf8};

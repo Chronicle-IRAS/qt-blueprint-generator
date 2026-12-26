@@ -244,6 +244,7 @@ BlueprintV2ProjectDialog::BlueprintV2ProjectDialog(QWidget *parent)
 }
 
 QString BlueprintV2ProjectDialog::directory() const { return m_directory->text(); }
+void BlueprintV2ProjectDialog::setDirectory(const QString &directory) { m_directory->setText(directory); }
 QString BlueprintV2ProjectDialog::folderName() const { return m_folder->text(); }
 void BlueprintV2ProjectDialog::showCreationError(const QString &error) {
     updateAcceptState();

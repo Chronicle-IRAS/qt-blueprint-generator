@@ -2402,6 +2402,7 @@ void BlueprintV2View::openDocument(const QJsonObject &reply, const BlueprintV2La
     m_missingConnection = {};
     const QSignalBlocker blocker(m_developerInfo);
     m_developerInfo->setChecked(false);
+    m_failureDetail.clear();
     m_reply = reply;
     m_hasDocument = true;
     showDocumentControls(true);
@@ -2430,6 +2431,7 @@ void BlueprintV2View::setReply(const QJsonObject &reply)
         openDocument(reply, nullptr);
         return;
     }
+    m_failureDetail.clear();
     m_reply = reply;
     const QSet<QString> landedNodeIds = BlueprintV2CanvasHelpers::collectExistingNodeIds(m_reply);
     for (const QString &id : landedNodeIds) {
@@ -2493,6 +2495,8 @@ void BlueprintV2View::clearDocument()
     m_pendingViewportRestore = false;
     clearSceneItems();
     m_properties->clear();
+    m_failureDetail.clear();
+    m_documentDiagnostics.clear();
     m_diagnostics->clear();
     setOperationStatus({});
     setLayoutStatus({});
@@ -2691,6 +2695,18 @@ void BlueprintV2View::setOperationStatus(const QString &text)
 QString BlueprintV2View::operationStatus() const
 {
     return m_status->text();
+}
+
+void BlueprintV2View::setFailureDetail(const QString &text)
+{
+    m_failureDetail = text.trimmed();
+    showDiagnostics();
+}
+
+void BlueprintV2View::showDiagnostics()
+{
+    m_diagnostics->setPlainText(m_failureDetail.isEmpty() ? m_documentDiagnostics
+        : tr("Last failure") + QLatin1Char('\n') + m_failureDetail + QStringLiteral("\n\n") + m_documentDiagnostics);
 }
 
 void BlueprintV2View::setLayoutStatus(const QString &text)
@@ -4187,7 +4203,8 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
     }
     diagnostics += QLatin1Char('\n') + tr("Relationships") + QLatin1Char('\n')
                    + relationships.join(QLatin1Char('\n'));
-    m_diagnostics->setPlainText(diagnostics);
+    m_documentDiagnostics = diagnostics;
+    showDiagnostics();
 
     static_cast<V2GraphicsScene *>(m_scene)->reroute();
     // The view must receive sceneRectChanged before centering on the saved viewport.

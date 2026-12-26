@@ -650,12 +650,18 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_nextStep = new QLabel(this);
     m_nextStep->setTextFormat(Qt::PlainText);
     m_nextStep->setObjectName("workflowNextStep");
-    m_nextStep->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    statusBar()->addWidget(m_nextStep, 1);
+    // Messages cover ordinary status bar widgets, so the next step is a permanent one.
+    // A narrow window may shorten it. The tooltip keeps the full text.
+    m_nextStep->setMinimumWidth(1);
+    statusBar()->addPermanentWidget(m_nextStep);
     m_generationStatus = new QLabel(this);
     m_generationStatus->setObjectName(QStringLiteral("generationStatus"));
     m_generationStatus->setTextFormat(Qt::PlainText);
     statusBar()->addPermanentWidget(m_generationStatus);
+
+    // The commands explain in their tooltips why they are unavailable. Menus hide those by default.
+    m_fileMenu->setToolTipsVisible(true);
+    m_aiMenu->setToolTipsVisible(true);
 
     m_languageMenu = menuBar()->addMenu(tr("Language"));
     m_languageMenu->setObjectName(QStringLiteral("languageMenu"));
@@ -1144,8 +1150,26 @@ QString projectHint(const QString &code, const QString &secondary = {})
         return MainWindow::tr("Keep one Start and one End node, connect the steps and press F5.");
     if (code.contains("CONTROL_FLOW"))
         return MainWindow::tr("Connect all steps in order without branches or loops, then press F5.");
+    if (code.startsWith("QT_UI_PAGE"))
+        return MainWindow::tr("Keep one page and connect it directly before the End node, then press F5.");
     if (code.contains("QT_DATA"))
-        return MainWindow::tr("Connect the input to a matching output of the previous step.");
+        return MainWindow::tr("Connect the input to a matching output of the previous step. If it has none, put a logic module in between.");
+    if (code == "EDGE_KIND")
+        return MainWindow::tr("Connect execution ports to execution ports and data ports to data ports.");
+    if (code == "EDGE_TYPE")
+        return MainWindow::tr("These ports carry different types of data. Connect ports of the same type.");
+    if (code == "PORT_CARDINALITY")
+        return MainWindow::tr("This port has as many connections as it allows. Delete one before adding another.");
+    if (code.startsWith("PLUGIN_") || code == "TARGET_UNKNOWN" || code == "NODE_DEFINITION_UNKNOWN")
+        return MainWindow::tr("The node library does not match this project. Open the project again with the library it was created with.");
+    if (code == "IO_ERROR")
+        return MainWindow::tr("Check the free disk space and folder permissions, close other programs that use the project file, then retry.");
+    if (code == "PATH_UNSAFE")
+        return MainWindow::tr("Use an ordinary folder on a local drive, without links or junctions.");
+    if (code == "ENCODING_INVALID")
+        return MainWindow::tr("Convert the project file to UTF-8 without a byte order mark, then open it again.");
+    if (code == "EXISTING_REJECTED")
+        return MainWindow::tr("The project file is damaged or is not a supported blueprint. Restore a backup, then open it again.");
     if (code.contains("PROPERT"))
         return MainWindow::tr("Check the property value and type in Edit properties.");
     if (code.contains("CONFLICT"))
@@ -1159,6 +1183,16 @@ QString projectHint(const QString &code, const QString &secondary = {})
     if (!secondary.isEmpty())
         return projectHint(secondary);
     return MainWindow::tr("Check the project file, node properties and connections, then retry.");
+}
+
+// A misplaced page also leaves its inputs unconnected. Name the cause, not the consequence.
+QString checkFailureCode(const QJsonObject &result)
+{
+    for (const auto &value : result["diagnostics"].toArray()) {
+        const auto code = value.toObject()["code"].toString();
+        if (code.startsWith("QT_UI_PAGE")) return code;
+    }
+    return result["code"].toString();
 }
 
 QString v2FailureDetail(const QJsonObject &reply, const QString &error, bool technical = false)
@@ -1408,6 +1442,13 @@ QString MainWindow::compileHint() const
         return m_v2CompileError;
     return projectHint(m_v2CompileErrorCode);
 }
+QString MainWindow::checkFailure() const
+{
+    // Nothing has gone wrong in a new project. Only say what to add.
+    const auto hint = m_v2CompileErrorCode.isEmpty() ? projectHint({}) : compileHint();
+    const bool empty = m_v2Accepted["readResult"].toObject()["nodes"].toArray().isEmpty();
+    return empty && m_v2CompileErrorCode.contains("NODE_COUNT") ? hint : tr("Check failed: %1").arg(hint);
+}
 
 void MainWindow::showCheckStatus(const QString &message)
 {
@@ -1426,6 +1467,7 @@ void MainWindow::startV2Compile(bool reportSuccess, std::function<void()> prepar
     m_v2CompileError.clear();
     m_v2CompileErrorCode.clear();
     m_v2LastGenerationError.clear();
+    m_v2View->setFailureDetail({});
 
     QString diskError;
     if (!verifyV2DiskBlueprintUnchanged(m_v2Directory, m_v2BaselineSourceText, m_v2BaselineSha256, &diskError)) {
@@ -1496,7 +1538,8 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
         m_v2CompileErrorCode = code;
         m_v2CompileError = detail;
         updateModePermissions();
-        showCheckStatus(tr("Check failed: %1").arg(projectHint(code)));
+        m_v2View->setFailureDetail(detail);
+        showCheckStatus(checkFailure());
         emit v2CompileFinished(false);
     };
 
@@ -1509,7 +1552,7 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
         || result.value(QStringLiteral("status")).toString() != QLatin1String("compiled")) {
         const auto diagnostics = result.value(QStringLiteral("diagnostics")).toArray();
         m_v2CompileDiagnostic = diagnostics.isEmpty() ? QJsonObject{} : diagnostics.first().toObject();
-        failCompile(result.value(QStringLiteral("code")).toString(), v2FailureDetail(reply, error, true));
+        failCompile(checkFailureCode(result), v2FailureDetail(reply, error, true));
         return;
     }
 
@@ -1672,8 +1715,9 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             if (pending.source == V2PreviewSource::EditDialog && m_v2Dialog) m_v2Dialog->accept();
         } else {
             const QString detail = v2FailureDetail(reply, error);
+            if (m_v2View) m_v2View->setFailureDetail(v2FailureDetail(reply, error, true));
             if (pending.source == V2PreviewSource::EditDialog && m_v2Dialog) {
-                m_v2Dialog->showError(tr("Preview rejected. Check the field and location below.\n%1").arg(detail));
+                m_v2Dialog->showError(tr("Preview rejected.\n%1").arg(detail));
             } else {
                 m_v2EditorError = tr("Topology edit rejected.\n%1").arg(detail);
                 statusBar()->showMessage(m_v2EditorError);
@@ -2205,6 +2249,16 @@ void MainWindow::chooseNewV2Project() {
     if (m_v2Mode) ++m_v2InteractionEpoch;
     BlueprintV2ProjectDialog dialog(this);
     dialog.setConfiguration(m_v2NodeExecutable, m_v2ReaderEntry);
+    // Suggest a parent folder that works as it is, so that a project only needs a name.
+    QStringList parents;
+    for (const auto &recent : EditorChrome::recentDirectories()) parents << QFileInfo(recent).absolutePath();
+    parents << QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    const auto unusedName = QUuid::createUuid().toString(QUuid::Id128);
+    for (const auto &parent : parents) {
+        if (!ProjectPaths::check(parent, unusedName).isEmpty()) continue;
+        dialog.setDirectory(parent);
+        break;
+    }
     while (dialog.exec() == QDialog::Accepted) {
         auto paths = std::make_unique<ProjectPaths>();
         QString error;
@@ -2838,7 +2892,7 @@ void MainWindow::retranslateUi()
         showExampleReviewProgress();
     if (!m_v2CheckMessage.isEmpty() && (m_v2CompileContext || !m_v2CompileErrorCode.isEmpty())) {
         const auto previous = m_v2CheckMessage;
-        m_v2CheckMessage = !m_v2CompileErrorCode.isEmpty() ? tr("Check failed: %1").arg(compileHint())
+        m_v2CheckMessage = !m_v2CompileErrorCode.isEmpty() ? checkFailure()
             : tr("Check passed. The blueprint is ready for generation.");
         if (statusBar()->currentMessage() == previous) statusBar()->showMessage(m_v2CheckMessage);
         if (m_v2View->operationStatus() == previous) m_v2View->setOperationStatus(m_v2CheckMessage);
@@ -3737,6 +3791,8 @@ void MainWindow::updateGenerationUi()
         if (m_plan)
             status = tr("Queue %1/%2 · %3").arg(m_plan->total - m_plan->remaining.size() + 1)
                          .arg(m_plan->total).arg(m_plan->remaining.first().nodeId);
+        const bool checkFailed = m_v2CompileState == V2CompileState::Failed && !tooltip.isEmpty();
+        const QString runIssue = canBuild ? m_runtime->unavailableReason() : QString();
         const QString next = m_runtime->isRunning() ? tr("Stop the running app before rebuilding")
             : m_buildService->isRunning() ? tr("Follow the build log in Output settings")
             : m_reviewDialog ? tr("Review the changes before accepting")
@@ -3744,8 +3800,9 @@ void MainWindow::updateGenerationUi()
             : m_v2Uncertain ? tr("Reopen the project to verify the saved files")
             : m_v2CompileState == V2CompileState::Compiling ? tr("Checking the blueprint…")
             : m_runAction->isEnabled() ? tr("Run or export the project")
-            : m_v2CompileState == V2CompileState::Failed && !tooltip.isEmpty() ? tooltip
+            : checkFailed ? tooltip
             : !compiledReady ? tr("Save and check (F5)")
+            : !runIssue.isEmpty() ? tr("Export, or rebuild with Ninja to run it here")
             : workspace.isEmpty() ? tr("Prepare output folders")
             : offline ? tr("Review the example files, then build")
             : tr("Review the generation plan, then build");
@@ -3753,7 +3810,8 @@ void MainWindow::updateGenerationUi()
                                  ["projectName"].toString(QFileInfo(m_v2Directory).fileName());
         m_buildSummary->setText(tr("%1 · %2 · Next: %3").arg(project, status, next));
         m_buildSummary->setToolTip(QDir::toNativeSeparators(m_v2Directory));
-        m_nextStep->setText(tr("Next: %1").arg(next));
+        // The message beside this label already names the repair. Keep room for both.
+        m_nextStep->setText(tr("Next: %1").arg(checkFailed ? tr("Save and check (F5)") : next));
         m_nextStep->setToolTip(next);
         m_checkAction->setToolTip(m_checkAction->isEnabled() ? tr("Save and check the blueprint (F5)") : next);
         m_prepareOutputAction->setToolTip(m_offlineProject
@@ -3765,6 +3823,7 @@ void MainWindow::updateGenerationUi()
         m_resumeReviewAction->setToolTip(m_resumeReviewAction->isEnabled() ? tr("Resume review for the selected module")
             : canStart && !workspace.isEmpty() ? tr("Select a logic module or page first") : next);
         m_runAction->setToolTip(m_runAction->isEnabled() ? tr("Run the last successful build")
+            : !runIssue.isEmpty() ? runIssue
             : canBuild ? tr("Build this project before running it") : next);
         for (auto *action : {m_toolbarBuildAction, m_toolbarExportAction})
             action->setToolTip(canBuild ? action->text() : next);

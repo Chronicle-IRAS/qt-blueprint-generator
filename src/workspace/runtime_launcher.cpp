@@ -17,9 +17,18 @@ namespace {
 #ifdef Q_OS_WIN
 const QString executableName = QStringLiteral("generated_app.exe");
 constexpr auto pathCase = Qt::CaseInsensitive;
+
+// Windows ends the process with one of these codes, before its own code runs,
+// when a DLL is missing, does not match or has the wrong architecture.
+bool librariesUnavailable(int exitCode)
+{
+    const auto status = quint32(exitCode);
+    return status == 0xC0000135 || status == 0xC0000139 || status == 0xC000007B;
+}
 #else
 const QString executableName = QStringLiteral("generated_app");
 constexpr auto pathCase = Qt::CaseSensitive;
+bool librariesUnavailable(int) { return false; }
 #endif
 
 QString checkedDirectory(const QString &path)
@@ -148,6 +157,7 @@ void RuntimeLauncher::invalidate()
 {
     m_executable.clear();
     m_fingerprint.clear();
+    m_unavailable = nullptr;
 }
 
 bool RuntimeLauncher::recordBuild(const BuildRequest &request, const BuildResult &result, QString *error)
@@ -159,13 +169,17 @@ bool RuntimeLauncher::recordBuild(const BuildRequest &request, const BuildResult
     if (!result.success || !result.configureStarted || result.configureExitCode != 0
         || !result.buildStarted || result.buildExitCode != 0 || !buildsApplication(request.buildArguments))
         return WorkspaceIo::fail(error, tr("Build the generated application successfully before running it."));
+    const auto unavailable = [&](const char *reason) {
+        m_unavailable = reason;
+        return WorkspaceIo::fail(error, tr(reason));
+    };
     const auto build = checkedDirectory(request.buildDirectory);
     if (!matchesBuild(checkedDirectory(request.sourceDirectory), build))
-        return WorkspaceIo::fail(error, tr("Run requires a single-configuration build in a separate directory with the default output path."));
+        return unavailable(QT_TR_NOOP("The editor can only run a single-configuration build with the default output path. Set the generator to Ninja in Advanced settings, choose a new build directory and rebuild."));
     const QString path = QDir(build).filePath(executableName);
     m_fingerprint = fingerprint(path);
     if (m_fingerprint.isEmpty())
-        return WorkspaceIo::fail(error, tr("Could not verify generated_app in the build directory. Rebuild before running."));
+        return unavailable(QT_TR_NOOP("Could not verify generated_app in the build directory. Rebuild before running."));
     m_executable = path;
     return true;
 }
@@ -204,7 +218,9 @@ bool RuntimeLauncher::start(QString *error)
         if (!text.isEmpty()) emit standardError(text);
     });
     connect(m_process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
-        finish(code, status == QProcess::CrashExit);
+        finish(code, status == QProcess::CrashExit, librariesUnavailable(code)
+            ? tr("The generated application could not load Qt or another library. Add the bin folders of the Qt kit and compiler used for this build to PATH, restart the editor, then build and run again.")
+            : QString());
     });
     connect(m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError reason) {
         if (reason == QProcess::FailedToStart)

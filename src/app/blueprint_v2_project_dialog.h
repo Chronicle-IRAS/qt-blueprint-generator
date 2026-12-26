@@ -18,6 +18,7 @@ public:
 
     static QString builtInBundlePath();
     QString directory() const;
+    void setDirectory(const QString &directory);
     QString projectId() const;
     QString projectName() const;
     QString targetId() const;

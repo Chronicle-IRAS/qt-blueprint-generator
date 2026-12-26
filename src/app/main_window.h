@@ -249,6 +249,7 @@ private:
     PendingExample m_pendingExample;
     V2CompileState m_v2CompileState = V2CompileState::None;
     QString compileHint() const;
+    QString checkFailure() const;
     QString m_v2CompileError;
     QString m_v2CompileErrorCode;
     QString m_v2CheckMessage;
