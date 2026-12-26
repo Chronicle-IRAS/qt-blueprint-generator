@@ -3120,7 +3120,7 @@ QString BlueprintV2View::selectedNodeType() const
 void BlueprintV2View::showSelection()
 {
     m_locateSelection->setEnabled(!m_scene->selectedItems().isEmpty());
-    m_diagnostics->setVisible(!m_reply["diagnostics"].toArray().isEmpty() || m_developerInfo->isChecked());
+    m_diagnostics->setVisible(m_developerInfo->isChecked());
     const QJsonArray nodes = m_reply.value(QStringLiteral("nodes")).toArray();
     const QVector<int> indices = selectedSourceIndices();
     if (m_findButton->isChecked()) {

@@ -1134,11 +1134,47 @@ MainWindow::~MainWindow()
 }
 
 namespace {
-QString v2FailureDetail(const QJsonObject &reply,const QString &error) {
-    QString text=error;const auto result=reply["result"].toObject();
-    if(result.contains("code"))text+="\n"+result["code"].toString()+": "+result["message"].toString();
-    for(auto value:result["diagnostics"].toArray()){auto d=value.toObject();text+="\n"+d["path"].toString()+" "+d["code"].toString()+": "+d["message"].toString();}
-    if(result["cleanupFailed"].toBool())text+="\n"+MainWindow::tr("Cleanup failed; inspect retained staging file: %1").arg(result["retainedTempPath"].toString());
+QString projectHint(const QString &code, const QString &secondary = {})
+{
+    if (code.contains("NODE_COUNT"))
+        return MainWindow::tr("Keep one Start and one End node, connect the steps and press F5.");
+    if (code.contains("CONTROL_FLOW"))
+        return MainWindow::tr("Connect all steps in order without branches or loops, then press F5.");
+    if (code.contains("QT_DATA"))
+        return MainWindow::tr("Connect the input to a matching output of the previous step.");
+    if (code.contains("PROPERT"))
+        return MainWindow::tr("Check the property value and type in Edit properties.");
+    if (code.contains("CONFLICT"))
+        return MainWindow::tr("The project changed on disk. Save a copy before reopening it.");
+    if (code.contains("DIRECTORY"))
+        return MainWindow::tr("Choose an empty, writable project directory.");
+    if (code.contains("DUPLICATE"))
+        return MainWindow::tr("Fix duplicate identifiers in the project file or restore a backup.");
+    if (code.contains("COMPILE_"))
+        return MainWindow::tr("Check the editor installation and press F5 to retry.");
+    if (!secondary.isEmpty())
+        return projectHint(secondary);
+    return MainWindow::tr("Check the project file, node properties and connections, then retry.");
+}
+
+QString v2FailureDetail(const QJsonObject &reply, const QString &error, bool technical = false)
+{
+    const auto result = reply["result"].toObject();
+    const auto diagnostics = result["diagnostics"].toArray();
+    QString text = error;
+    if (!technical && (result.contains("code") || !diagnostics.isEmpty())) {
+        const auto first = diagnostics.isEmpty() ? QJsonObject{} : diagnostics.first().toObject();
+        text = projectHint(result["code"].toString(), first["code"].toString());
+    } else {
+        if (result.contains("code"))
+            text += "\n" + result["code"].toString() + ": " + result["message"].toString();
+        for (const auto &value : diagnostics) {
+            const auto d = value.toObject();
+            text += "\n" + d["path"].toString() + " " + d["code"].toString() + ": " + d["message"].toString();
+        }
+    }
+    if (result["cleanupFailed"].toBool())
+        text += "\n" + MainWindow::tr("Cleanup failed; inspect retained staging file: %1").arg(result["retainedTempPath"].toString());
     return text.trimmed();
 }
 struct SingleV2UnitInfo {
@@ -1362,6 +1398,13 @@ void MainWindow::recompileV2Project() {
     }
     startV2Compile();
 }
+QString MainWindow::compileHint() const
+{
+    if (m_v2CompileErrorCode.isEmpty() || m_v2CompileErrorCode == "SOURCE_CHANGED")
+        return m_v2CompileError;
+    return projectHint(m_v2CompileErrorCode);
+}
+
 void MainWindow::showCheckStatus(const QString &message)
 {
     // A disk conflict still matters after editing the in-memory blueprint.
@@ -1449,7 +1492,7 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
         m_v2CompileErrorCode = code;
         m_v2CompileError = detail;
         updateModePermissions();
-        showCheckStatus(tr("Check failed: %1").arg(detail.isEmpty() ? code : detail.left(240)));
+        showCheckStatus(tr("Check failed: %1").arg(projectHint(code)));
         emit v2CompileFinished(false);
     };
 
@@ -1462,7 +1505,7 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
         || result.value(QStringLiteral("status")).toString() != QLatin1String("compiled")) {
         const auto diagnostics = result.value(QStringLiteral("diagnostics")).toArray();
         m_v2CompileDiagnostic = diagnostics.isEmpty() ? QJsonObject{} : diagnostics.first().toObject();
-        failCompile(result.value(QStringLiteral("code")).toString(), v2FailureDetail(reply, error));
+        failCompile(result.value(QStringLiteral("code")).toString(), v2FailureDetail(reply, error, true));
         return;
     }
 
@@ -2544,7 +2587,7 @@ void MainWindow::updateModePermissions() {
     const bool missingInput = m_v2CompileState == V2CompileState::Failed
         && m_v2CompileErrorCode == QLatin1String("QT_DATA_INPUT_UNBOUND")
         && !isV2SemanticModified() && !m_v2Uncertain && !busy;
-    m_v2View->setGenerationCapability(canUseV2BuildExport(), m_v2CompileError,
+    m_v2View->setGenerationCapability(canUseV2BuildExport(), compileHint(),
                                       missingInput ? m_v2CompileDiagnostic : QJsonObject{});
     updateV2LayoutUi();
 }
@@ -2789,9 +2832,10 @@ void MainWindow::retranslateUi()
     m_reviewResult->setText(tr("Review Result"));
     if (m_v2View && !m_exampleProgress.isEmpty() && m_v2View->operationStatus() == m_exampleProgress)
         showExampleReviewProgress();
-    if (m_v2CompileContext && !m_v2CheckMessage.isEmpty() && m_v2CompileErrorCode.isEmpty()) {
+    if (!m_v2CheckMessage.isEmpty() && (m_v2CompileContext || !m_v2CompileErrorCode.isEmpty())) {
         const auto previous = m_v2CheckMessage;
-        m_v2CheckMessage = tr("Check passed. The blueprint is ready for generation.");
+        m_v2CheckMessage = !m_v2CompileErrorCode.isEmpty() ? tr("Check failed: %1").arg(compileHint())
+            : tr("Check passed. The blueprint is ready for generation.");
         if (statusBar()->currentMessage() == previous) statusBar()->showMessage(m_v2CheckMessage);
         if (m_v2View->operationStatus() == previous) m_v2View->setOperationStatus(m_v2CheckMessage);
     }
@@ -3216,7 +3260,7 @@ void MainWindow::generateNode(const QString &nodeId)
     if (!canUseV2BuildExport()) {
         const QString message = m_v2CompileError.isEmpty()
             ? tr("Blueprint cannot generate until compilation succeeds.")
-            : tr("Blueprint cannot generate: %1").arg(m_v2CompileError);
+            : tr("Blueprint cannot generate: %1").arg(compileHint());
         m_v2LastGenerationError = message;
         statusBar()->showMessage(message);
         m_v2View->setOperationStatus(message);
@@ -3494,7 +3538,7 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
     if (!canUseV2BuildExport()) {
         const QString message = m_v2CompileError.isEmpty()
             ? tr("Blueprint cannot resume review until compilation succeeds.")
-            : tr("Blueprint cannot resume review: %1").arg(m_v2CompileError);
+            : tr("Blueprint cannot resume review: %1").arg(compileHint());
         failV2(message);
         return;
     }
@@ -3662,10 +3706,8 @@ void MainWindow::updateGenerationUi()
         } else if (m_v2CompileState == V2CompileState::Compiling) {
             status = tr("Checking generation capability…");
         } else if (!compiledReady) {
-            status = m_v2CompileErrorCode.isEmpty()
-                ? tr("Generation unavailable")
-                : tr("Generation unavailable (%1)").arg(m_v2CompileErrorCode);
-            tooltip = m_v2CompileError;
+            status = tr("Generation unavailable");
+            tooltip = compileHint();
         } else if (!m_v2LastGenerationError.isEmpty() && state != GenerationController::State::Generating) {
             status = tr("Failed: %1").arg(m_v2LastGenerationError);
             tooltip = m_v2LastGenerationError;

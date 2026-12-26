@@ -455,6 +455,15 @@ Read-only snapshot
     </context>
     <context>
         <name>MainWindow</name>
+        <message><source>Keep one Start and one End node, connect the steps and press F5.</source><translation>请添加或保留一个开始节点和一个结束节点，按顺序连通后按 F5 检查。</translation></message>
+        <message><source>Connect all steps in order without branches or loops, then press F5.</source><translation>请依次连接所有步骤，移除分支和循环后按 F5 检查。</translation></message>
+        <message><source>Connect the input to a matching output of the previous step.</source><translation>请将输入端口连接到上一步类型匹配的输出端口。</translation></message>
+        <message><source>Check the property value and type in Edit properties.</source><translation>请在“编辑属性”中检查属性值和类型。</translation></message>
+        <message><source>The project changed on disk. Save a copy before reopening it.</source><translation>工程已被外部修改，请先另存副本再重新打开。</translation></message>
+        <message><source>Choose an empty, writable project directory.</source><translation>请选择一个可写入的空工程目录。</translation></message>
+        <message><source>Fix duplicate identifiers in the project file or restore a backup.</source><translation>请修正工程文件中的重复标识符，或从备份恢复。</translation></message>
+        <message><source>Check the editor installation and press F5 to retry.</source><translation>请检查编辑器安装是否完整，再按 F5 重试。</translation></message>
+        <message><source>Check the project file, node properties and connections, then retry.</source><translation>请检查工程文件、节点属性和连线后重试。</translation></message>
         <message><source>Build this project before running it</source><translation>请先构建工程，再运行应用</translation></message>
         <message><source>Run the last successful build</source><translation>运行上次成功构建的应用</translation></message>
         <message><source>Resume review for the selected module</source><translation>恢复所选模块的审阅</translation></message>
