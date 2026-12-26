@@ -85,6 +85,37 @@ QString nodeName(const QJsonObject &node)
     return !label.isEmpty() ? label : node["title"].toString(BlueprintV2View::tr("Unknown node"));
 }
 
+QString nodeRoleName(const QString &type)
+{
+    if (type == "org.blueprint.qt/start") return BlueprintV2View::tr("Start");
+    if (type == "org.blueprint.qt/end") return BlueprintV2View::tr("End");
+    if (type == "org.blueprint.qt/ui-page") return BlueprintV2View::tr("Page");
+    if (type == "org.blueprint.qt/logic-module") return BlueprintV2View::tr("Logic");
+    return {};
+}
+
+QString libraryHint(const QString &type)
+{
+    if (type == "org.blueprint.qt/start") return BlueprintV2View::tr("Start the flow here. Connect to the first task.");
+    if (type == "org.blueprint.qt/end") return BlueprintV2View::tr("Connect the last task here to finish startup.");
+    if (type == "org.blueprint.qt/ui-page") return BlueprintV2View::tr("Show data and let users interact with a window.");
+    if (type == "org.blueprint.qt/logic-module") return BlueprintV2View::tr("Process inputs and pass the results to another node.");
+    return BlueprintV2View::tr("Drag to place a node or press Enter to add it.");
+}
+
+QString libraryName(const BlueprintV2CatalogNode &entry)
+{
+    if (entry.typeId == "org.blueprint.qt/logic-module") return BlueprintV2View::tr("Logic module");
+    if (entry.typeId == "org.blueprint.qt/ui-page") return BlueprintV2View::tr("User interface page");
+    const auto name = nodeRoleName(entry.typeId);
+    return name.isEmpty() ? entry.displayName : name;
+}
+
+QString categoryName(const QString &category)
+{
+    return category == "org.blueprint.qt" ? BlueprintV2View::tr("Qt Widgets") : category;
+}
+
 QString cardTitle(const QJsonObject &node)
 {
     return nodeName(node).simplified();
@@ -554,19 +585,25 @@ public:
         const auto &colors = EditorTheme::colors();
         const QString title = cardTitle(node);
         const QString description = nodeDescription(node).simplified();
+        const QString role = node["kind"] == "known" ? nodeRoleName(node["typeId"].toString()) : QString();
+        const bool showRole = !role.isEmpty() && role.compare(title, Qt::CaseInsensitive) != 0;
         const auto addLine = [&](const QString &text, qreal y, bool bold, bool right = false) {
             auto *line = new QGraphicsTextItem(this);
             auto font = QApplication::font();
             font.setBold(bold);
             line->setFont(font);
             line->document()->setDocumentMargin(0);
-            line->setPlainText(QFontMetricsF(font).elidedText(text, Qt::ElideRight, rect.width() - 32));
+            const qreal reserved = bold && showRole ? rect.width() / 3 : 0;
+            line->setPlainText(QFontMetricsF(font).elidedText(text, Qt::ElideRight, rect.width() - 32 - reserved));
             line->setDefaultTextColor(colors.text);
             const auto size = line->boundingRect().size();
             line->setPos(right ? rect.width() - 16 - size.width() : 16, y - size.height() / 2);
             line->setAcceptedMouseButtons(Qt::NoButton);
         };
         addLine(title, headerHeight() / 2, true);
+        if (showRole)
+            addLine(QFontMetricsF(QApplication::font()).elidedText(role, Qt::ElideRight, rect.width() / 3 - 8),
+                    headerHeight() / 2, false, true);
         const QFontMetricsF metrics(QApplication::font());
         const auto first = metrics.elidedText(description, Qt::ElideRight, rect.width() - 32);
         const auto split = first == description ? description.size() : std::max<qsizetype>(0, first.size() - 1);
@@ -1849,14 +1886,31 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_banner->setTextInteractionFlags(Qt::TextSelectableByMouse);
     auto *bannerRow = new QHBoxLayout;
     bannerRow->addWidget(m_banner, 1);
+    auto tool = [this](const char *id, EditorTheme::Icon icon) {
+        auto *button = new QToolButton(this);
+        button->setObjectName(QString::fromLatin1(id));
+        button->setIcon(EditorTheme::icon(icon));
+        button->setAutoRaise(true);
+        return button;
+    };
+    m_locateSelection = tool("v2LocateSelection", EditorTheme::Icon::Locate);
+    bannerRow->addWidget(m_locateSelection);
+    connect(m_locateSelection, &QToolButton::clicked, this, [this] {
+        QRectF bounds;
+        for (auto *item : m_scene->selectedItems())
+            bounds |= item->sceneBoundingRect();
+        if (!bounds.isEmpty())
+            applyViewportTransform(bounds.center(), viewportZoom(), false);
+        m_view->setFocus();
+    });
     m_findButton = new QToolButton(this);
     m_findButton->setObjectName(QStringLiteral("v2FindNodeButton"));
     m_findButton->setCheckable(true);
-    m_findButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_findButton->setIcon(EditorTheme::icon(EditorTheme::Icon::Search));
     bannerRow->addWidget(m_findButton);
     m_fitButton = new QToolButton(this);
     m_fitButton->setObjectName(QStringLiteral("v2FitViewButton"));
-    m_fitButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_fitButton->setIcon(EditorTheme::icon(EditorTheme::Icon::Fit));
     bannerRow->addWidget(m_fitButton);
     layout->addLayout(bannerRow);
 
@@ -1889,6 +1943,16 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     actionsRow->setContentsMargins(0, 0, 0, 0);
     actionsRow->setSpacing(EditorTheme::SpaceMedium);
 
+    m_libraryToggle = new QToolButton(this);
+    m_libraryToggle->setObjectName("v2LibraryToggle");
+    m_libraryToggle->setCheckable(true);
+    m_libraryToggle->setChecked(true);
+    m_libraryToggle->setArrowType(Qt::LeftArrow);
+    connect(m_libraryToggle, &QToolButton::toggled, this, [this](bool open) {
+        m_libraryToggle->setArrowType(open ? Qt::LeftArrow : Qt::RightArrow);
+        updateNodeLibraryVisibilityAndState();
+    });
+    actionsRow->addWidget(m_libraryToggle);
     m_gridSnapCheck = new QCheckBox(tr("Snap to grid"), this);
     m_gridSnapCheck->setObjectName(QStringLiteral("v2GridSnapCheckBox"));
     m_gridSnapCheck->setChecked(m_gridSnapEnabled);
@@ -1913,7 +1977,24 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     connect(m_redoButton, &QPushButton::clicked, this, &BlueprintV2View::requestRedo);
     actionsRow->addWidget(m_redoButton);
 
+    m_undoButton->setIcon(EditorTheme::icon(EditorTheme::Icon::Undo));
+    m_redoButton->setIcon(EditorTheme::icon(EditorTheme::Icon::Redo));
     actionsRow->addStretch(1);
+    m_zoomOut = tool("v2ZoomOut", EditorTheme::Icon::Minus);
+    m_zoomIn = tool("v2ZoomIn", EditorTheme::Icon::Plus);
+    m_zoomLabel = new QLabel("100%", this);
+    m_zoomLabel->setObjectName("v2ZoomPercent");
+    m_zoomLabel->setAlignment(Qt::AlignCenter);
+    m_zoomLabel->setMinimumWidth(fontMetrics().horizontalAdvance("999%"));
+    actionsRow->addWidget(m_zoomOut);
+    actionsRow->addWidget(m_zoomLabel);
+    actionsRow->addWidget(m_zoomIn);
+    auto zoom = [this](qreal factor) {
+        static_cast<V2GraphicsView *>(m_view)->zoomByFactor(factor, m_view->viewport()->rect().center());
+        m_view->setFocus();
+    };
+    connect(m_zoomOut, &QToolButton::clicked, this, [zoom] { zoom(1.0 / 1.15); });
+    connect(m_zoomIn, &QToolButton::clicked, this, [zoom] { zoom(1.15); });
 
     m_editButton = new QPushButton(tr("Edit properties…"), this);
     m_editButton->setObjectName(QStringLiteral("v2EditValuesButton"));
@@ -1943,6 +2024,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
 
     m_editorErrorLabel = new QLabel(this);
     m_editorErrorLabel->setObjectName(QStringLiteral("v2EditorError"));
+    m_editorErrorLabel->setTextFormat(Qt::PlainText);
     m_editorErrorLabel->setWordWrap(true);
     m_editorErrorLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_editorErrorLabel->hide();
@@ -2014,6 +2096,11 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
             });
     libraryLayout->addWidget(m_libraryTree, 1);
 
+    m_libraryGuide = new QLabel(m_nodeLibraryPanel);
+    m_libraryGuide->setObjectName("v2LibraryGuide");
+    m_libraryGuide->setTextFormat(Qt::PlainText);
+    m_libraryGuide->setWordWrap(true);
+    libraryLayout->addWidget(m_libraryGuide);
     m_addNodeButton = new QPushButton(tr("Add to Canvas"), m_nodeLibraryPanel);
     m_addNodeButton->setObjectName(QStringLiteral("v2AddNodeButton"));
     connect(m_addNodeButton, &QPushButton::clicked, this, [this] {
@@ -2092,6 +2179,12 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     auto *overlay = new QVBoxLayout(m_view->viewport());
     overlay->setSizeConstraint(QLayout::SetNoConstraint);
     overlay->addWidget(warning, 0, Qt::AlignTop | Qt::AlignHCenter);
+    m_emptyGuide = new QLabel(m_view->viewport());
+    m_emptyGuide->setObjectName("v2EmptyCanvasGuide");
+    m_emptyGuide->setAlignment(Qt::AlignCenter);
+    m_emptyGuide->setWordWrap(true);
+    m_emptyGuide->setAttribute(Qt::WA_TransparentForMouseEvents);
+    overlay->addWidget(m_emptyGuide, 1, Qt::AlignCenter);
     m_portDragHint = new QLabel(m_view->viewport());
     m_portDragHint->setObjectName(QStringLiteral("v2PortDragHint"));
     for (auto *hint : {warning, m_portDragHint}) {
@@ -2142,10 +2235,13 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_diagnostics->setReadOnly(true);
     m_diagnostics->setObjectName(QStringLiteral("v2Diagnostics"));
 
+    m_mainSplitter->setCollapsible(1, false);
+    m_details->setStretchFactor(0, 3);
+    m_details->setStretchFactor(1, 1);
     m_mainSplitter->setStretchFactor(0, 0);
     m_mainSplitter->setStretchFactor(1, 3);
-    m_mainSplitter->setStretchFactor(2, 2);
-    m_mainSplitter->setSizes({0, 660, 400});
+    m_mainSplitter->setStretchFactor(2, 0);
+    m_mainSplitter->setSizes({0, 800, 260});
 
     connect(m_scene, &QGraphicsScene::selectionChanged, this, &BlueprintV2View::showSelection);
     showDocumentControls(false);
@@ -2164,6 +2260,14 @@ BlueprintV2View::~BlueprintV2View()
 void BlueprintV2View::showDocumentControls(bool visible)
 {
     m_details->setVisible(visible);
+    m_locateSelection->setVisible(visible);
+    m_zoomIn->setVisible(visible);
+    m_zoomOut->setVisible(visible);
+    m_zoomLabel->setVisible(visible);
+    if (!visible) {
+        m_emptyGuide->hide();
+        m_libraryToggle->hide();
+    }
     m_banner->setVisible(visible);
     m_findButton->setVisible(visible);
     m_fitButton->setVisible(visible);
@@ -2602,6 +2706,10 @@ void BlueprintV2View::clearSceneItems()
 void BlueprintV2View::retranslateUi()
 {
     static_cast<V2GraphicsScene *>(m_scene)->retranslateWarning();
+    m_locateSelection->setToolTip(tr("Center on selection"));
+    m_libraryToggle->setToolTip(tr("Show or hide the node library"));
+    m_zoomIn->setToolTip(tr("Zoom in"));
+    m_zoomOut->setToolTip(tr("Zoom out"));
     m_findButton->setText(tr("Find node"));
     m_findButton->setToolTip(tr("Find a node on the canvas (%1)")
                                  .arg(QKeySequence(QKeySequence::Find).toString(QKeySequence::NativeText)));
@@ -2625,7 +2733,7 @@ void BlueprintV2View::retranslateUi()
         const QSignalBlocker blocked(m_libraryCategoryCombo);
         m_libraryCategoryCombo->setItemText(0, tr("All Categories"));
     }
-    rebuildNodeLibraryTree();
+    rebuildNodeLibraryCategories();
 }
 
 void BlueprintV2View::rebuildNodeLibraryCategories()
@@ -2641,7 +2749,7 @@ void BlueprintV2View::rebuildNodeLibraryCategories()
     const QStringList categories = BlueprintV2CanvasHelpers::catalogCategories(m_catalogNodes);
     int restoredIndex = 0;
     for (const QString &category : categories) {
-        m_libraryCategoryCombo->addItem(category, category);
+        m_libraryCategoryCombo->addItem(categoryName(category), category);
         if (category == previousCategory) {
             restoredIndex = m_libraryCategoryCombo->count() - 1;
         }
@@ -2659,8 +2767,11 @@ void BlueprintV2View::rebuildNodeLibraryTree()
     const QString categoryFilter = m_libraryCategoryCombo ? m_libraryCategoryCombo->currentData().toString()
                                                           : QString();
     const QString searchText = m_librarySearchEdit ? m_librarySearchEdit->text() : QString();
-    const QVector<BlueprintV2CatalogNode> filtered =
-        BlueprintV2CanvasHelpers::filterCatalogNodes(m_catalogNodes, categoryFilter, searchText);
+    auto searchable = m_catalogNodes;
+    for (auto &entry : searchable)
+        if (!nodeRoleName(entry.typeId).isEmpty())
+            entry.displayName += QLatin1Char(' ') + libraryName(entry);
+    const auto filtered = BlueprintV2CanvasHelpers::filterCatalogNodes(searchable, categoryFilter, searchText);
     m_singleLibraryMatch = !searchText.trimmed().isEmpty() && filtered.size() == 1
                                ? filtered.constFirst().typeId : QString();
 
@@ -2682,20 +2793,16 @@ void BlueprintV2View::rebuildNodeLibraryTree()
         QTreeWidgetItem *group = categoryItems.value(node.category, nullptr);
         if (!group) {
             group = new QTreeWidgetItem(m_libraryTree);
-            group->setText(0, node.category);
+            group->setText(0, categoryName(node.category));
             group->setFlags(Qt::ItemIsEnabled);
             group->setExpanded(true);
             categoryItems.insert(node.category, group);
         }
         auto *leaf = new QTreeWidgetItem(group);
-        leaf->setText(0, node.displayName);
+        leaf->setText(0, libraryName(node));
         leaf->setData(0, Qt::UserRole, node.typeId);
         leaf->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
-        QString tip = node.displayName + QLatin1Char('\n') + node.typeId;
-        if (!node.pluginId.isEmpty()) {
-            tip += QLatin1Char('\n') + node.pluginId;
-        }
-        leaf->setToolTip(0, tip);
+        leaf->setToolTip(0, libraryHint(node.typeId));
         if (node.typeId == previousTypeId || node.typeId == m_singleLibraryMatch) {
             itemToSelect = leaf;
         }
@@ -2712,7 +2819,10 @@ void BlueprintV2View::updateNodeLibraryVisibilityAndState()
     if (!m_nodeLibraryPanel) {
         return;
     }
-    const bool shouldShow = !m_catalogNodes.isEmpty() || (m_hasEditorState && m_topologyEditable);
+    const bool available = !m_catalogNodes.isEmpty() || (m_hasEditorState && m_topologyEditable);
+    m_libraryToggle->setVisible(available && m_hasDocument);
+    m_libraryGuide->setText(libraryHint(selectedLibraryTypeId()));
+    const bool shouldShow = available && m_libraryToggle->isChecked();
     const bool wasVisible = m_nodeLibraryPanel->isVisibleTo(this);
     m_nodeLibraryPanel->setVisible(shouldShow);
     if (shouldShow && (!wasVisible || !m_librarySplitterInitialized) && m_mainSplitter) {
@@ -2723,7 +2833,7 @@ void BlueprintV2View::updateNodeLibraryVisibilityAndState()
         m_mainSplitter->setSizes({libWidth, canvasWidth, detailsWidth});
         m_librarySplitterInitialized = true;
     } else if (!shouldShow && wasVisible && m_mainSplitter) {
-        m_mainSplitter->setSizes({0, 660, 400});
+        m_mainSplitter->setSizes({0, 800, 260});
     }
 
     const bool editable = isTopologyEditable();
@@ -2745,8 +2855,16 @@ QString BlueprintV2View::selectedLibraryTypeId() const
     return item ? item->data(0, Qt::UserRole).toString() : QString();
 }
 
+void BlueprintV2View::updateZoomLabel()
+{
+    m_zoomLabel->setText(QString::number(qRound(viewportZoom() * 100)) + QLatin1Char('%'));
+}
+
 void BlueprintV2View::updateBannerAndButtons()
 {
+    updateZoomLabel();
+    m_emptyGuide->setVisible(m_hasDocument && m_reply["nodes"].toArray().isEmpty() && isTopologyEditable());
+    m_emptyGuide->setText(tr("Add your first node\nDrag a node from the library or right-click the canvas."));
     QString bannerText;
     QString bannerTip;
     const bool effectiveWritable = m_writable || (m_hasEditorState && m_topologyEditable);
@@ -2885,8 +3003,17 @@ void BlueprintV2View::showFindResult(int direction)
     }
 }
 
+QString BlueprintV2View::selectedNodeType() const
+{
+    const auto nodes = m_reply["nodes"].toArray();
+    const int index = selectedSourceIndex();
+    return index >= 0 && index < nodes.size() ? nodes.at(index).toObject()["typeId"].toString() : QString();
+}
+
 void BlueprintV2View::showSelection()
 {
+    m_locateSelection->setEnabled(!m_scene->selectedItems().isEmpty());
+    m_diagnostics->setVisible(!m_reply["diagnostics"].toArray().isEmpty() || m_developerInfo->isChecked());
     const QJsonArray nodes = m_reply.value(QStringLiteral("nodes")).toArray();
     const QVector<int> indices = selectedSourceIndices();
     if (m_findButton->isChecked()) {
@@ -2936,6 +3063,32 @@ void BlueprintV2View::showSelection()
                                         .toObject()
                                         .value(QStringLiteral("edges"))
                                         .toArray();
+        if (edgeIds.size() == 1 && !m_developerInfo->isChecked()) {
+            const auto endpointName = [&](const QJsonObject &endpoint) {
+                for (const auto &value : nodes) {
+                    const auto node = value.toObject();
+                    if (node["nodeId"] != endpoint["nodeId"]) continue;
+                    for (const auto &entry : node["data"].toObject()["ports"].toArray()) {
+                        const auto port = entry.toObject();
+                        if (port["id"] == endpoint["portId"])
+                            return nodeName(node) + QStringLiteral(" · ") + port["name"].toString();
+                    }
+                }
+                return tr("Unavailable endpoint");
+            };
+            for (const auto &value : docEdges) {
+                const auto edge = value.toObject();
+                if (edge["id"].toString() != edgeIds.constFirst()) continue;
+                const auto purpose = edge["kind"] == "control"
+                    ? tr("Execution flow · runs the next node")
+                    : tr("Data flow · passes a value to the next input");
+                m_properties->setPlainText(purpose + QStringLiteral("\n\n")
+                    + tr("From %1").arg(endpointName(edge["source"].toObject())) + QLatin1Char('\n')
+                    + tr("To %1").arg(endpointName(edge["target"].toObject())));
+                emit selectionChanged();
+                return;
+            }
+        }
         if (edgeIds.size() == 1 && m_developerInfo->isChecked()) {
             for (const QJsonValue &value : docEdges) {
                 if (value.toObject().value(QStringLiteral("id")).toString() == edgeIds.constFirst()) {
@@ -2947,14 +3100,16 @@ void BlueprintV2View::showSelection()
                 }
             }
         }
-        m_properties->setPlainText(
-            tr("%1 edges selected: %2")
-                .arg(edgeIds.size())
-                .arg(edgeIds.join(QStringLiteral(", "))));
+        m_properties->setPlainText(m_developerInfo->isChecked()
+            ? tr("%1 edges selected: %2").arg(edgeIds.size()).arg(edgeIds.join(QStringLiteral(", ")))
+            : tr("%1 nodes · %2 connections").arg(0).arg(edgeIds.size()));
         emit selectionChanged();
         return;
     }
-    m_properties->setPlainText(tr("Select a node to inspect its full properties and port snapshot."));
+    const auto edgeCount = m_reply["document"].toObject()["edges"].toArray().size();
+    m_properties->setPlainText(tr("%1 nodes · %2 connections").arg(nodes.size()).arg(edgeCount)
+        + QStringLiteral("\n\n") + tr("Select a node or connection to inspect it.")
+        + (canEditProperties() ? QStringLiteral("\n\n") + tr("Double-click a node to edit it. Drag from a right output to a left input.") : QString()));
     emit selectionChanged();
 }
 
@@ -3367,6 +3522,7 @@ void BlueprintV2View::applyFitToNodes(bool markUserChanged)
         m_view->centerOn(fitCenter);
     }
     m_suppressLayoutNotifications = false;
+    updateZoomLabel();
     if (markUserChanged && !qFuzzyCompare(before, m_view->viewportTransform())) {
         handleUserViewportChanged();
     }
@@ -3383,6 +3539,7 @@ void BlueprintV2View::applyViewportTransform(const QPointF &center, double zoom,
     m_view->setTransform(QTransform::fromScale(zoom, zoom));
     m_view->centerOn(center);
     m_suppressLayoutNotifications = false;
+    updateZoomLabel();
     if (markUserChanged && !qFuzzyCompare(before, m_view->viewportTransform())) {
         handleUserViewportChanged();
     }
@@ -3472,12 +3629,12 @@ void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoin
                 if (groupByCategory) {
                     targetMenu = categoryMenus.value(node.category, nullptr);
                     if (!targetMenu) {
-                        targetMenu = addMenu->addMenu(node.category);
+                        targetMenu = addMenu->addMenu(categoryName(node.category));
                         categoryMenus.insert(node.category, targetMenu);
                     }
                 }
-                QAction *act = targetMenu->addAction(node.displayName);
-                act->setToolTip(node.typeId);
+                QAction *act = targetMenu->addAction(libraryName(node));
+                act->setToolTip(libraryHint(node.typeId));
                 addNodeActions.insert(act, node.typeId);
             }
         }

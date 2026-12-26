@@ -14,6 +14,7 @@ public:
     BlueprintV2EditDialog(const QJsonObject &targets, int sourceIndex, const QJsonObject &baselineTargets, const QJsonArray &pending, QWidget *parent=nullptr);
     QJsonArray edits() const;
     QJsonArray deltaEdits() const;
+    void setNodeType(const QString &typeId);
     void setPending(bool pending);
     void showError(const QString &error);
 signals:

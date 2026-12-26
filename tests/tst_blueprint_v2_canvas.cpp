@@ -31,6 +31,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QCheckBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLineF>
@@ -643,6 +644,49 @@ private slots:
         QVERIFY(query->isVisible());
         view.clearDocument();
         QVERIFY(!query->isVisible() && query->text().isEmpty() && !find->isEnabled());
+    }
+
+    void libraryVisibilityZoomAndConnectionInspector()
+    {
+        BlueprintV2View view;
+        view.resize(960, 640);
+        view.show();
+        view.openDocument(makeReadResult({}, {}));
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false, {});
+        QCoreApplication::processEvents();
+        auto *empty = view.findChild<QLabel *>("v2EmptyCanvasGuide");
+        auto *toggle = view.findChild<QToolButton *>("v2LibraryToggle");
+        auto *library = view.findChild<QWidget *>("v2NodeLibraryPanel");
+        QVERIFY(empty && empty->isVisible() && library && library->isVisible() && toggle);
+        toggle->click();
+        QVERIFY(!library->isVisible());
+        toggle->click();
+        QVERIFY(library->isVisible());
+
+        view.setReply(makeSampleReadResult());
+        QVERIFY(!empty->isVisible());
+        auto *zoom = view.findChild<QToolButton *>("v2ZoomIn");
+        auto *percent = view.findChild<QLabel *>("v2ZoomPercent");
+        auto *locate = view.findChild<QToolButton *>("v2LocateSelection");
+        auto *properties = view.findChild<QPlainTextEdit *>("v2Properties");
+        QVERIFY(zoom && percent && locate && properties);
+        view.setViewportState({2000, 3000}, 1.0);
+        QCOMPARE(percent->text(), QString("100%"));
+        zoom->click();
+        QCOMPARE(percent->text(), QString("115%"));
+        auto *scene = view.graphicsView()->scene();
+        scene->clearSelection();
+        auto *edge = edgeItemForId(scene, "e-start-compute");
+        QVERIFY(edge);
+        edge->setSelected(true);
+        QVERIFY(locate->isEnabled());
+        const auto info = properties->toPlainText();
+        QVERIFY(info.contains("Flow"));
+        QVERIFY(!info.contains("nodeId") && !info.contains("e-start-compute"));
+        locate->click();
+        QVERIFY(pointsNear(view.viewportCenter(), edge->sceneBoundingRect().center(), 3.0));
+        QCOMPARE(view.viewportZoom(), 1.15);
     }
 
     void fitButtonAndHomeRestoreCanvasOverview()
@@ -1939,6 +1983,10 @@ private slots:
         QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, edgeMidVp);
         QCOMPARE(view.selectedEdgeIds(), QStringList{edgeId});
         QVERIFY(view.selectedSourceIndices().isEmpty());
+        // Technical identifiers now belong to the explicit developer view.
+        auto *developer = view.findChild<QCheckBox *>("v2DeveloperInfo");
+        QVERIFY(developer && !developer->isChecked());
+        developer->setChecked(true);
         QVERIFY(view.findChild<QPlainTextEdit *>(QStringLiteral("v2Properties"))
                     ->toPlainText()
                     .contains(edgeId));
