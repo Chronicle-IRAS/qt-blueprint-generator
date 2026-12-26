@@ -158,6 +158,7 @@ private slots:
     void buildServiceRejectsOwnedCmakeArguments();
     void mainWindowReportsBuildInputErrorsAndRestoresButton();
     void mainWindowStreamsFailedConfigureAndPreservesArguments();
+    void mainWindowLocatesAnUnavailableGenerator();
     void mainWindowRestoresBuildButtonWhenCmakeCannotStart();
     void mainWindowBuildFailureCanBeEditedSavedAndRebuilt();
     void mainWindowBuildPreparesWorkspace_data();
@@ -1406,6 +1407,36 @@ void ProjectExporterTest::mainWindowStreamsFailedConfigureAndPreservesArguments(
     QVERIFY(log->toPlainText().contains(QStringLiteral("Build failed:")));
     QVERIFY(button->isEnabled());
     QVERIFY(toolbarAction->isEnabled());
+}
+
+void ProjectExporterTest::mainWindowLocatesAnUnavailableGenerator()
+{
+    QTemporaryDir root;
+    const QString workspacePath = root.filePath(QStringLiteral("workspace"));
+    const QString sourcePath = QDir(workspacePath).filePath(QStringLiteral("generated-project"));
+    QVERIFY(QDir().mkpath(sourcePath));
+    QVERIFY(writeFile(QDir(sourcePath).filePath(QStringLiteral("CMakeLists.txt")),
+                      "cmake_minimum_required(VERSION 3.22)\nproject(example NONE)\n"));
+    MainWindow window;
+    QVERIFY(showBuildPanel(window));
+    window.setBuildToolConfiguration(QString::fromUtf8(TASK9_CMAKE_COMMAND), {});
+    auto *workspace = window.findChild<QLineEdit *>("workspacePathEdit");
+    auto *build = window.findChild<QLineEdit *>("buildDirectoryEdit");
+    auto *generator = window.findChild<QLineEdit *>("buildGeneratorEdit");
+    auto *advanced = window.findChild<QPushButton *>("advancedBuildButton");
+    auto *action = window.findChild<QAction *>("toolbarBuildAction");
+    auto *log = window.findChild<QPlainTextEdit *>("buildLog");
+    QVERIFY(workspace && build && generator && advanced && action && log);
+    workspace->setText(workspacePath);
+    build->setText(root.filePath(QStringLiteral("build")));
+    generator->setText("BlueprintMissingGenerator");
+    advanced->setChecked(false);
+    action->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(log->toPlainText().contains("cmake --help"), 15000);
+    QVERIFY(advanced->isChecked());
+    QTRY_VERIFY(generator->hasFocus());
+    QCOMPARE(generator->selectedText(), QStringLiteral("BlueprintMissingGenerator"));
+    QVERIFY(action->isEnabled());
 }
 
 void ProjectExporterTest::mainWindowRestoresBuildButtonWhenCmakeCannotStart()

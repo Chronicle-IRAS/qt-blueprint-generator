@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 const cwd = fileURLToPath(new URL(".", import.meta.url));
@@ -13,6 +13,59 @@ beforeAll(() => {
   expect(result.status, result.stderr + result.stdout).toBe(0);
 }, 30000);
 afterAll(() => rmSync(temporary, { recursive: true, force: true }));
+
+// Stage a synthetic checkout so private-file sentinels and links never touch
+// the developer's schemas or installed dependencies.
+function stageAssets(source: string, output: string) {
+  return spawnSync(process.execPath, [
+    "--input-type=module", "-e",
+    'import { stageReaderAssets } from "./build-reader.mjs"; stageReaderAssets(process.argv[1], process.argv[2]);',
+    source, output,
+  ], { cwd, encoding: "utf8" });
+}
+
+it("deploys only the two schemas, compiled scripts and listed runtime dependencies", () => {
+  const source = resolve(temporary, "source");
+  const deployment = resolve(temporary, "staged");
+  const manifest: string[] = JSON.parse(readFileSync(resolve(cwd, "reader-runtime-files.json"), "utf8"));
+  const moduleFiles = manifest.map(file => "tools/schema-contracts/node_modules/" + file);
+  const privateFiles = [
+    "schemas/.env", "schemas/credentials.json", "schemas/nested/local.key",
+    "tools/schema-contracts/node_modules/ajv/dist/local.js",
+    "tools/schema-contracts/node_modules/ajv/dist/refs/private.json",
+    "tools/schema-contracts/node_modules/ajv/dist/2020.js.map",
+    "tools/schema-contracts/node_modules/fast-uri/test/private.ts",
+    "tools/schema-contracts/node_modules/fast-uri/.npmrc",
+  ];
+  const schemas = ["schemas/blueprint-v2.schema.json", "schemas/plugin-descriptor-v1.schema.json"];
+  for (const file of [...schemas, ...moduleFiles, ...privateFiles]) {
+    const path = resolve(source, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, privateFiles.includes(file) ? "DO-NOT-SHIP" : "runtime");
+  }
+  const staged = stageAssets(source, deployment);
+  expect(staged.status, staged.stderr).toBe(0);
+  for (const file of privateFiles)
+    expect(existsSync(resolve(deployment, file.replace("tools/schema-contracts/", ""))), file).toBe(false);
+
+  const expected = ["package.json", ...schemas, ...manifest.map(file => "node_modules/" + file)].sort();
+  for (const root of [runtime, deployment]) {
+    const files = readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter(file => file.isFile())
+      .map(file => relative(root, resolve(file.parentPath, file.name)).split(sep).join("/"));
+    expect(files.filter(file => !/^tools\/schema-contracts\/[\w-]+\.js$/.test(file)).sort()).toEqual(expected);
+  }
+});
+
+it("rejects a linked schema directory even when it contains approved names", () => {
+  const source = resolve(temporary, "linked-source");
+  mkdirSync(source);
+  symlinkSync(resolve(runtime, "schemas"), resolve(source, "schemas"), process.platform === "win32" ? "junction" : "dir");
+  const staged = stageAssets(source, resolve(temporary, "linked-deployment"));
+  expect(staged.status).not.toBe(0);
+  expect(staged.stderr).toContain("symbolic link");
+});
+
 const request = () => ({ protocolVersion: 1, requestId: "温度-1", sourceText: readFileSync(resolve(cwd, "../../tests/fixtures/plugin-descriptors/blueprint.json"), "utf8"), registry: { descriptors: [], trustedLocks: [] } });
 function invoke(input: string | Buffer) {
   return spawnSync(process.execPath, [entry], { input, encoding: "utf8", maxBuffer: 40 * 1024 * 1024, timeout: 15000, cwd: temporary });

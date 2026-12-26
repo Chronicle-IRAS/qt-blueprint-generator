@@ -1010,6 +1010,69 @@ private slots:
         QVERIFY(!launch.contains("Qt 6 was not found"));
     }
 
+    void buildToolRecovery_data()
+    {
+        QTest::addColumn<QString>("diagnostic");
+        QTest::addColumn<QString>("en");
+        QTest::addColumn<QString>("zh");
+        QTest::newRow("old-cmake") << "CMake 3.22 or higher is required. You are running version 3.18"
+                                    << "CMake 3.22" << "升级到 CMake 3.22";
+        QTest::newRow("generator") << "CMake Error: Could not create named generator Unknown"
+                                   << "cmake --help" << "生成器";
+        QTest::newRow("generator-change") << "Does not match the generator used previously: Ninja"
+                                          << "empty build directory" << "空构建目录";
+        QTest::newRow("source-change") << "does not match the source used to generate cache"
+                                       << "empty build directory" << "空构建目录";
+        QTest::newRow("ninja-first") << "CMAKE_MAKE_PROGRAM is not set.\nCMAKE_CXX_COMPILER not set"
+                                     << "ninja --version" << "构建工具";
+        QTest::newRow("compiler") << "No CMAKE_CXX_COMPILER could be found."
+                                  << "g++ --version" << "编译器";
+        QTest::newRow("qt6") << "Qt6Config.cmake\nqt6-config.cmake"
+                             << "lib/cmake/Qt6" << "Qt 安装目录";
+        QTest::newRow("qt-test") << "Could not find Qt6TestConfig.cmake"
+                                 << "Qt Test" << "Qt Test";
+    }
+
+    void buildToolRecovery()
+    {
+        QFETCH(QString, diagnostic);
+        QFETCH(QString, en);
+        QFETCH(QString, zh);
+        MainWindow window;
+        auto *service = window.findChild<BuildService *>();
+        auto *log = window.findChild<QPlainTextEdit *>("buildLog");
+        auto *generator = window.findChild<QLineEdit *>("buildGeneratorEdit");
+        auto *qt = window.findChild<QLineEdit *>("qtPrefixEdit");
+        QVERIFY(service && log && generator && qt);
+        generator->setText("custom-generator");
+        qt->setText("custom-kit");
+        for (const auto &language : {QStringLiteral("en"), QStringLiteral("zh_CN")}) {
+            QVERIFY(window.setLanguage(language));
+            BuildResult result;
+            result.configureStarted = true;
+            result.configureExitCode = 1;
+            result.error = "configure failed";
+            result.standardError = diagnostic;
+            log->clear();
+            emit service->finished(result);
+            const auto hint = language == "en" ? en : zh;
+            QVERIFY2(log->toPlainText().contains(hint), qPrintable(log->toPlainText()));
+            if (diagnostic.contains("MAKE_PROGRAM"))
+                QVERIFY(!log->toPlainText().contains("g++ --version"));
+            QCOMPARE(generator->text(), QStringLiteral("custom-generator"));
+            QCOMPARE(qt->text(), QStringLiteral("custom-kit"));
+
+            // A compiler error in the second stage must not reuse configure warnings.
+            result.buildStarted = true;
+            result.configureExitCode = 0;
+            result.buildExitCode = 1;
+            result.error = "build failed";
+            log->clear();
+            emit service->finished(result);
+            QVERIFY(!log->toPlainText().contains(hint));
+        }
+    }
+
     void outputSettingsRecoverFromInvalidBuildOptions_data()
     {
         QTest::addColumn<QString>("name");

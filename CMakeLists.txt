@@ -170,14 +170,23 @@ if(BUILD_BLUEPRINT_EDITOR)
     if(WIN32)
         enable_language(RC)
         target_sources(BlueprintEditor PRIVATE resources/BlueprintEditor.rc)
+        target_link_libraries(BlueprintEditor PRIVATE Qt6::Network)
         set_target_properties(BlueprintEditor PROPERTIES WIN32_EXECUTABLE TRUE)
+        # Omit the argument for local previews, but pass an explicitly empty value for validation.
+        set(windows_notices_arg)
+        if(DEFINED BLUEPRINT_WINDOWS_NOTICES_FILE)
+            set(BLUEPRINT_WINDOWS_NOTICES_FILE "${BLUEPRINT_WINDOWS_NOTICES_FILE}" CACHE FILEPATH
+                "Third-party notices text file to include in the Windows preview")
+            string(REPLACE ";" "\\;" windows_notices_arg
+                "-DBLUEPRINT_WINDOWS_NOTICES_FILE=${BLUEPRINT_WINDOWS_NOTICES_FILE}")
+        endif()
         add_custom_target(stage_windows_editor
             COMMAND "${CMAKE_COMMAND}"
                 "-Deditor=$<TARGET_FILE:BlueprintEditor>"
                 "-Dnode=${BLUEPRINT_NODE_EXECUTABLE}"
-                "-Dreader=${reader_output}"
                 "-Ddeploy=$<TARGET_FILE_DIR:Qt6::Core>/windeployqt.exe"
                 "-Ddestination=${PROJECT_BINARY_DIR}/windows-preview"
+                ${windows_notices_arg}
                 -P "${PROJECT_SOURCE_DIR}/cmake/StageWindowsEditor.cmake"
             DEPENDS BlueprintEditor VERBATIM)
     endif()

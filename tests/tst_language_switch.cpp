@@ -34,6 +34,7 @@ private slots:
     void switchesBetweenEnglishAndChineseAndPersistsChoice();
     void generationActionsFollowTheLanguageSwitch();
     void workspaceBrowseFollowsTheLanguageSwitch();
+    void buildToolHintsFollowTheLanguageSwitch();
     void buildAndExportMessagesKeepTranslatedLineBreaks();
 
 private:
@@ -62,14 +63,35 @@ void LanguageSwitchTest::buildAndExportMessagesKeepTranslatedLineBreaks()
     QVERIFY(window.setLanguage(QStringLiteral("zh_CN")));
     for (const char *source : {
              "Choose an export directory outside the build directory.\n",
-             "Check the CMake executable in Advanced settings.\n",
-             "Install a C++ compiler and build tool, add them to PATH and select a matching generator.\n",
-             "Qt 6 was not found. Set Qt installation in Advanced settings.\n",
+             "Cannot start CMake. Check the CMake executable in Advanced settings. Install CMake 3.22 or later and enter the full path to cmake.\n",
+             "Upgrade to CMake 3.22 or later. Check cmake --version and select the new executable in Advanced settings.\n",
+             "CMake cached a different source or generator. Choose a new empty build directory and retry.\n",
+             "Unknown generator. Run cmake --help for available names and enter one name, such as Ninja.\n",
+             "Build tool unavailable. Install the selected generator's tool and add it to PATH. For Ninja, check ninja --version and restart the editor.\n",
+             "Qt 6 was not found or is incomplete. Set Qt installation to the matching kit root containing lib/cmake/Qt6. Check Qt Widgets and Qt Test.\n",
+             "Install a C++ compiler matching your Qt kit and add it to PATH. For MinGW, check g++ --version and restart the editor.\n",
              "Build finished successfully.\n"}) {
         const auto text = QCoreApplication::translate("MainWindow", source);
         QVERIFY2(!text.trimmed().isEmpty() && text != QString::fromLatin1(source), source);
         QVERIFY2(text.endsWith(QLatin1Char('\n')) && !text.contains(QStringLiteral("\\n")), source);
     }
+}
+
+void LanguageSwitchTest::buildToolHintsFollowTheLanguageSwitch()
+{
+    MainWindow window;
+    auto *generator = window.findChild<QLineEdit *>("buildGeneratorEdit");
+    auto *kit = window.findChild<QLineEdit *>("qtPrefixEdit");
+    auto *cmake = window.findChild<QLineEdit *>("cmakeExecutableEdit");
+    QVERIFY(generator && kit && cmake);
+    QVERIFY(window.setLanguage("en"));
+    QVERIFY(generator->toolTip().contains("Ninja"));
+    QVERIFY(kit->toolTip().contains("Qt6Config.cmake"));
+    QVERIFY(cmake->toolTip().contains("3.22"));
+    QVERIFY(window.setLanguage("zh_CN"));
+    QVERIFY(generator->toolTip().contains(QStringLiteral("目录")));
+    QVERIFY(kit->toolTip().contains(QStringLiteral("根目录")));
+    QVERIFY(cmake->toolTip().contains(QStringLiteral("可执行文件")));
 }
 
 void LanguageSwitchTest::workspaceBrowseFollowsTheLanguageSwitch()
