@@ -5,6 +5,7 @@
 #include "app/blueprint_v2_project_dialog.h"
 #include "app/blueprint_v2_reader.h"
 #include "app/blueprint_v2_view.h"
+#include "canvas_test_geometry.h"
 #include "app/candidate_review_dialog.h"
 #include "app/main_window.h"
 #include "generation/workspace_io.h"
@@ -468,14 +469,14 @@ private slots:
             QVERIFY(preview.takeFirst().first().toBool());
         }
         auto *gv = view->graphicsView();
-        struct Link { int from, output, to, input; };
-        const Link links[] = {{0,0,1,0}, {1,1,2,0}, {2,1,3,0}, {1,2,2,2}, {1,3,2,3}};
+        struct Link { int from, outputRow, to, inputRow; };
+        const Link links[] = {{0,0,1,0}, {1,0,2,0}, {2,0,3,0}, {1,1,2,1}, {1,2,2,2}};
         for (auto link : links) {
             auto *from = dynamic_cast<QGraphicsRectItem *>(nodeItemForIndex(gv->scene(), link.from));
             auto *to = nodeItemForIndex(gv->scene(), link.to);
             QVERIFY(from && to);
-            const auto a = from->mapToScene(QPointF(from->rect().width(), 118 + 40 * link.output));
-            const auto b = to->mapToScene(QPointF(0, 118 + 40 * link.input));
+            const auto a = from->mapToScene(QPointF(from->rect().width(), expectedPortY(link.outputRow)));
+            const auto b = to->mapToScene(QPointF(0, expectedPortY(link.inputRow)));
             view->setViewportState((a + b) / 2, 0.75);
             QCoreApplication::processEvents();
             const QPoint start = gv->mapFromScene(a), end = gv->mapFromScene(b);

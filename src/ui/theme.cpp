@@ -18,7 +18,7 @@ const EditorTheme::Colors LightColors{
     "#1d4ed8", "#1e40af", "#1e3a8a", "#ffffff", "#475569", "#e2e8f0",
     "#f8fafc", "#e2e8f0", "#cbd5e1", "#ffffff", "#64748b", "#dbeafe", "#1e3a8a",
     "#2563eb", "#eff6ff", "#0369a1", "#6d28d9", "#166534", "#dcfce7",
-    "#475569", "#1d4ed8", "#dcfce7", "#fee2e2"
+    "#159464", "#1d4ed8", "#dcfce7", "#fee2e2"
 };
 
 // The node header pair and the port colours swap their roles: the dark theme paints the light
@@ -28,7 +28,7 @@ const EditorTheme::Colors DarkColors{
     "#2563eb", "#245bd0", "#1d4ed8", "#ffffff", "#cbd5e1", "#334155",
     "#0b1220", "#1e293b", "#334155", "#1e293b", "#94a3b8", "#1e3a8a", "#dbeafe",
     "#60a5fa", "#172554", "#38bdf8", "#a78bfa", "#4ade80", "#052e16",
-    "#64748b", "#60a5fa", "#14532d", "#7f1d1d"
+    "#49cf99", "#60a5fa", "#14532d", "#7f1d1d"
 };
 
 EditorTheme::Theme ActiveTheme = EditorTheme::Theme::Light;

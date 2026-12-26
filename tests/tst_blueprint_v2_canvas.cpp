@@ -1,6 +1,7 @@
 #include "app/blueprint_v2_canvas_helpers.h"
 #include "app/blueprint_v2_layout.h"
 #include "app/blueprint_v2_view.h"
+#include "canvas_test_geometry.h"
 #include "app/blueprint_v2_reader.h"
 #include <QFile>
 #include <QJsonDocument>
@@ -242,7 +243,7 @@ QColor inputColour(QGraphicsRectItem *node, int index)
     QImage patch(8, 8, QImage::Format_ARGB32);
     patch.fill(Qt::transparent);
     QPainter painter(&patch);
-    const auto centre = node->mapToScene(0, 118 + index * 40);
+    const auto centre = node->mapToScene(0, expectedPortY(index));
     node->scene()->render(&painter, QRectF(0, 0, 8, 8), QRectF(centre - QPointF(4, 4), QSizeF(8, 8)));
     painter.end();
     return patch.pixelColor(4, 4);
@@ -991,6 +992,14 @@ private slots:
         // Title, role, two description lines and one label per static port.
         QCOMPARE(roleLabels, 1);
         QCOMPARE(labels.size(), 4 + data["ports"].toArray().size());
+        // The control ports share the first row. Only the data output needs a second row.
+        int firstRow = 0, secondRow = 0;
+        for (const auto &label : labels) {
+            if (qAbs(label.center().y() - expectedPortY(0)) < 0.5) ++firstRow;
+            if (qAbs(label.center().y() - expectedPortY(1)) < 0.5) ++secondRow;
+        }
+        QCOMPARE(firstRow, 2);
+        QCOMPARE(secondRow, 1);
     }
 
     void automaticPlacementAvoidsCardBodies()
@@ -1245,11 +1254,9 @@ private slots:
         QGraphicsRectItem *resultNode = nodeItemForIndex(gv->scene(), 2);
         QVERIFY(startNode && resultNode);
 
-        // Port positions: start has 1 out port at (width, 118); result has 2 in ports:
-        // port 0 (control flow-in) at (0, 118), port 1 (data msg-in) at (0, 158).
         // Connecting start.flow-out (control) -> result.msg-in (data) proves Qt performs NO semantic validation!
-        const QPointF outScene = startNode->mapToScene(QPointF(startNode->rect().width(), 118.0));
-        const QPointF inScene = resultNode->mapToScene(QPointF(0.0, 158.0));
+        const QPointF outScene = startNode->mapToScene(QPointF(startNode->rect().width(), expectedPortY(0)));
+        const QPointF inScene = resultNode->mapToScene(QPointF(0.0, expectedPortY(1)));
         const QPoint outVp = gv->mapFromScene(outScene);
         const QPoint midVp = gv->mapFromScene((outScene + inScene) * 0.5);
         const QPoint inVp = gv->mapFromScene(inScene);
@@ -1284,7 +1291,7 @@ private slots:
 
         auto *isolatedNode = nodeItemForIndex(gv->scene(), 3);
         QVERIFY(isolatedNode);
-        sendHeldMouseMove(gv, gv->mapFromScene(isolatedNode->mapToScene(0, 118)), Qt::LeftButton);
+        sendHeldMouseMove(gv, gv->mapFromScene(isolatedNode->mapToScene(0, expectedPortY(0))), Qt::LeftButton);
         QVERIFY(hint->text().contains("control output already has a connection"));
 
         // Hover over target input port -> neutral target-snap focus (solid accent, NOT portCompatible green).
@@ -1381,11 +1388,11 @@ private slots:
         QVERIFY(source && target && busy && hint);
         QSignalSpy requests(&view, &BlueprintV2View::topologyRequested);
         const auto port = [gv](QGraphicsRectItem *node, int index, bool output = false) {
-            return gv->mapFromScene(node->mapToScene(output ? node->rect().width() : 0, 118 + index * 40));
+            return gv->mapFromScene(node->mapToScene(output ? node->rect().width() : 0, expectedPortY(index)));
         };
         const QPoint start = port(source, 0, true);
         QVERIFY(gv->viewport()->rect().contains(start));
-        QVERIFY(gv->viewport()->rect().contains(port(busy, 1, true)));
+        QVERIFY(gv->viewport()->rect().contains(port(busy, 0, true)));
         QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
         QVERIFY(hint->isVisible());
         QVERIFY(hint->text().contains("suggestions"));
@@ -1401,7 +1408,7 @@ private slots:
         sendHeldMouseMove(gv, port(busy, 0), Qt::LeftButton);
         QVERIFY(hint->text().contains("already has a connection"));
         QVERIFY(hint->text().contains("Release to check"));
-        sendHeldMouseMove(gv, port(busy, 1, true), Qt::LeftButton);
+        sendHeldMouseMove(gv, port(busy, 0, true), Qt::LeftButton);
         QVERIFY(hint->text().contains("This is an output"));
         QVERIFY(gv->viewport()->rect().contains(hint->geometry()));
         sendHeldMouseMove(gv, port(target, 0), Qt::LeftButton);
@@ -1479,14 +1486,14 @@ private slots:
         auto *a = nodeItemForIndex(gv->scene(), 0);
         auto *end = nodeItemForIndex(gv->scene(), 3);
         QVERIFY(hint && a && end);
-        const auto target = gv->mapFromScene(a->mapToScene(0, 118));
+        const auto target = gv->mapFromScene(a->mapToScene(0, expectedPortY(0)));
         QSignalSpy requests(&view, &BlueprintV2View::topologyRequested);
         for (int source : {1, 2}) {
             auto *node = nodeItemForIndex(gv->scene(), source);
             QVERIFY(node);
             // Press the visible outer half of the port as well as the centre.
             const qreal x = node->rect().width() + (source == 1 ? 0.0 : 3.0);
-            const auto start = gv->mapFromScene(node->mapToScene(x, 158));
+            const auto start = gv->mapFromScene(node->mapToScene(x, expectedPortY(0)));
             QVERIFY(gv->viewport()->rect().contains(start));
             QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
             QVERIFY(portDragPreviewItem(gv->scene()));
@@ -1529,7 +1536,7 @@ private slots:
         view.setViewportState(QPointF(-5000, -5000), 1.0);
         locate->click();
         QCOMPARE(view.selectedSourceIndex(), 2);
-        QVERIFY(pointsNear(view.viewportCenter(), view.nodePosition(2) + QPointF(0, 158)));
+        QVERIFY(pointsNear(view.viewportCenter(), view.nodePosition(2) + QPointF(0, expectedPortY(1))));
         QVERIFY(requests.isEmpty());
 
         view.setEditorState(false, false, false);
@@ -1575,13 +1582,17 @@ private slots:
         // The upward control wire and the downward data wire would otherwise
         // choose the same bend in the narrow space between columns.
         BlueprintV2Layout layout;
-        layout.positions = {{"upper", {0, 0}}, {"compute", {0, 384}}, {"result", {384, 384}}};
+        const qreal rowPitch = expectedPortY(1) - expectedPortY(0);
+        layout.positions = {{"upper", {0, 0}}, {"compute", {0, 384 + rowPitch}}, {"result", {384, 384}}};
         BlueprintV2View view;
         view.openDocument(makeReadResult({upper, nodes.at(1), nodes.at(2)}, {edges.at(1), data}), &layout);
         auto *scene = view.graphicsView()->scene();
         auto *flow = edgeItemForId(scene, "e-compute-result");
         auto *message = edgeItemForId(scene, "e-msg");
         QVERIFY(flow && message);
+        QVERIFY(flow->line().y1() > flow->line().y2());
+        QVERIFY(message->line().y1() < flow->line().y2());
+        QCOMPARE(message->line().y2(), flow->line().y1());
         QPainterPath strip;
         strip.addRect(336, flow->line().center().y() - 2, 48, 4);
         const auto controlHit = flow->shape().intersected(strip).boundingRect();
@@ -1731,6 +1742,24 @@ private slots:
         QVERIFY(!edge->shape().contains(QPointF(x, card.center().y())));
         QVERIFY(edge->shape().contains(QPointF(x, card.bottom() + 20))
                 || edge->shape().contains(QPointF(x, card.top() - 20)));
+    }
+
+    void forwardCurveHitFollowsVisibleStroke()
+    {
+        const auto doc = makeSampleReadResult()["document"].toObject();
+        const auto nodes = doc["nodes"].toArray();
+        const auto edge = doc["edges"].toArray().first().toObject();
+        BlueprintV2Layout layout;
+        layout.positions = {{"start", {0, 0}}, {"compute", {576, 192}}};
+        BlueprintV2View view;
+        view.openDocument(makeReadResult({nodes[0], nodes[1]}, {edge}), &layout);
+        auto *wire = edgeItemForId(view.graphicsView()->scene(), edge["id"].toString());
+        QVERIFY(wire);
+        const auto line = wire->line();
+        QVERIFY(wire->shape().contains(line.center()));
+        // The first shoulder must be selectable, not the old horizontal elbow.
+        QVERIFY(wire->shape().contains(line.p1() + QPointF(77, 30)));
+        QVERIFY(!wire->shape().contains(line.p1() + QPointF(77, 0)));
     }
 
     void obstacleReroutesWithoutChangingTopology()

@@ -71,9 +71,22 @@
 namespace {
 
 constexpr qreal NodeWidth = 336.0;
-qreal headerHeight() { return std::max(34.0, QFontMetricsF(QApplication::font()).height() + 14.0); }
-qreal portBaseY() { return std::max(118.0, 3 * headerHeight()); }
-qreal portRowPitch() { return std::max(40.0, headerHeight()); }
+qreal headerHeight() { return std::max(32.0, QFontMetricsF(QApplication::font()).height() + 10.0); }
+qreal portRowPitch() { return std::max(32.0, headerHeight()); }
+qreal portBaseY()
+{
+    const auto textHeight = QFontMetricsF(QApplication::font()).height();
+    return std::max(94.0, headerHeight() + 2 * textHeight + 10 + portRowPitch() / 2);
+}
+
+// Preserve document indices while numbering each side independently.
+struct PortRows {
+    int left = 0;
+    int right = 0;
+
+    int append(bool output) { return output ? right++ : left++; }
+    int count() const { return std::max(left, right); }
+};
 
 QString nodeName(const QJsonObject &node)
 {
@@ -338,22 +351,20 @@ protected:
                    || rect.height() / spacing > 512.0) {
                 spacing *= 2.0;
             }
-            painter->setRenderHint(QPainter::Antialiasing, false);
-            const auto drawLines = [&](qreal step, const QColor &color) {
-                painter->setPen(QPen(color, 0.0));
-                const qreal startX = std::ceil(paintRect.left() / step) * step;
-                const qreal startY = std::ceil(paintRect.top() / step) * step;
-                for (int i = 0; i <= 512 && startX + i * step <= paintRect.right(); ++i) {
-                    const qreal x = startX + i * step;
-                    painter->drawLine(QPointF(x, paintRect.top()), QPointF(x, paintRect.bottom()));
-                }
-                for (int i = 0; i <= 512 && startY + i * step <= paintRect.bottom(); ++i) {
-                    const qreal y = startY + i * step;
-                    painter->drawLine(QPointF(paintRect.left(), y), QPointF(paintRect.right(), y));
-                }
-            };
-            drawLines(spacing, colors.gridMinor);
-            drawLines(spacing * 5.0, colors.gridMajor);
+            painter->setRenderHint(QPainter::Antialiasing, true);
+            const qreal startX = std::ceil(paintRect.left() / spacing) * spacing;
+            const qreal startY = std::ceil(paintRect.top() / spacing) * spacing;
+            QPen dot(colors.gridMajor, 1.8, Qt::SolidLine, Qt::RoundCap);
+            dot.setCosmetic(true);
+            painter->setPen(dot);
+            QVector<QPointF> row;
+            for (int i = 0; i <= 512 && startX + i * spacing <= paintRect.right(); ++i)
+                row.append(QPointF(startX + i * spacing, 0));
+            painter->translate(0, startY);
+            for (int j = 0; j <= 512 && startY + j * spacing <= paintRect.bottom(); ++j) {
+                painter->drawPoints(row.constData(), int(row.size()));
+                painter->translate(0, spacing);
+            }
         }
         painter->restore();
     }
@@ -587,18 +598,28 @@ public:
         const QString description = nodeDescription(node).simplified();
         const QString role = node["kind"] == "known" ? nodeRoleName(node["typeId"].toString()) : QString();
         const bool showRole = !role.isEmpty() && role.compare(title, Qt::CaseInsensitive) != 0;
-        const auto addLine = [&](const QString &text, qreal y, bool bold, bool right = false) {
+        const auto addLine = [&](const QString &text, qreal y, bool bold, bool right = false,
+                                 bool paired = false) {
             auto *line = new QGraphicsTextItem(this);
             auto font = QApplication::font();
             font.setBold(bold);
             line->setFont(font);
             line->document()->setDocumentMargin(0);
-            const qreal reserved = bold && showRole ? rect.width() / 3 : 0;
-            line->setPlainText(QFontMetricsF(font).elidedText(text, Qt::ElideRight, rect.width() - 32 - reserved));
-            line->setDefaultTextColor(colors.text);
+            const qreal reserved = bold && showRole ? rect.width() / 3 + 8 : 0;
+            const qreal available = paired ? rect.width() / 2 - 22 : rect.width() - 32 - reserved;
+            const auto visible = QFontMetricsF(font).elidedText(text, Qt::ElideRight, available);
+            line->setPlainText(visible);
+            if (visible != text && y >= portBaseY())
+                line->setToolTip(QStringLiteral("<qt>%1</qt>").arg(text.toHtmlEscaped()));
+            line->setDefaultTextColor(y > headerHeight() && y < portBaseY() ? colors.textMuted : colors.text);
             const auto size = line->boundingRect().size();
             line->setPos(right ? rect.width() - 16 - size.width() : 16, y - size.height() / 2);
             line->setAcceptedMouseButtons(Qt::NoButton);
+            if (right && y < headerHeight()) {
+                m_roleBadge = line->mapRectToParent(line->boundingRect()).adjusted(-7, -2, 7, 2);
+                line->setDefaultTextColor(categoryColor());
+            }
+            return line;
         };
         addLine(title, headerHeight() / 2, true);
         if (showRole)
@@ -607,11 +628,26 @@ public:
         const QFontMetricsF metrics(QApplication::font());
         const auto first = metrics.elidedText(description, Qt::ElideRight, rect.width() - 32);
         const auto split = first == description ? description.size() : std::max<qsizetype>(0, first.size() - 1);
-        addLine(description.left(split), headerHeight() + 8 + metrics.height() / 2, false);
-        if (split < description.size())
-            addLine(description.mid(split), headerHeight() + 10 + metrics.height() * 1.5, false);
+        const qreal divider = portBaseY() - portRowPitch() / 2;
+        const qreal middle = (headerHeight() + divider) / 2;
+        if (split < description.size()) {
+            // Font fallback can make the actual CJK line boxes taller than the base font.
+            auto *top = addLine(description.left(split), middle, false);
+            auto *bottom = addLine(description.mid(split), middle, false);
+            top->setY(middle - top->boundingRect().height() - 0.5);
+            bottom->setY(middle + 0.5);
+        } else if (!description.isEmpty()) {
+            addLine(description, middle, false);
+        }
+        PortRows rows;
         for (const auto &port : m_ports)
-            addLine(portCaption(port.kind, port.isOutput, port.name), port.localY, false, port.isOutput);
+            rows.append(port.isOutput);
+        PortRows current;
+        for (const auto &port : m_ports) {
+            const auto row = current.append(port.isOutput);
+            const bool paired = row < std::min(rows.left, rows.right);
+            addLine(portCaption(port.kind, port.isOutput, port.name), port.localY, false, port.isOutput, paired);
+        }
         setToolTip(QStringLiteral("<qt>%1<br>%2</qt>").arg(title.toHtmlEscaped(), description.toHtmlEscaped()));
 
         if (m_duplicateId) {
@@ -818,27 +854,37 @@ public:
         painter->setRenderHint(QPainter::Antialiasing, true);
 
         QPainterPath cardPath;
-        cardPath.addRoundedRect(r, 6.0, 6.0);
-
-        // Card background.
-        const QColor bodyColor = selected ? colors.nodeSelectedBody
-                                          : (m_hovered ? colors.nodeHover : colors.nodeBody);
+        constexpr qreal cornerRadius = 10.0;
+        cardPath.addRoundedRect(r, cornerRadius, cornerRadius);
+        painter->setPen(Qt::NoPen);
+        for (int i = 3; i > 0; --i) {
+            painter->setBrush(QColor(0, 0, 0, EditorTheme::theme() == EditorTheme::Theme::Dark ? 20 : 7));
+            painter->drawRoundedRect(r.adjusted(-i * .5, 0, i * .5, i + 1), cornerRadius, cornerRadius);
+        }
+        const QColor bodyColor = selected ? colors.nodeSelectedBody : colors.nodeBody;
         painter->fillPath(cardPath, bodyColor);
-
-        // Distinct Known vs Unknown header band clipped inside the card corners.
         painter->save();
         painter->setClipPath(cardPath);
-        const QRectF headerRect(r.left(), r.top(), r.width(), headerHeight());
-        painter->fillRect(headerRect, m_known ? colors.nodeHeader : colors.surfaceAlt);
-        painter->setPen(QPen(colors.border, 1.0));
-        painter->drawLine(QPointF(r.left(), headerHeight()), QPointF(r.right(), headerHeight()));
+        const QColor category = categoryColor();
+        painter->fillRect(QRectF(r.left(), r.top(), 4, r.height()), category);
+        if (!m_roleBadge.isEmpty()) {
+            QColor tint = category;
+            tint.setAlpha(24);
+            painter->setBrush(tint);
+            painter->drawRoundedRect(m_roleBadge, 6, 6);
+        }
+        painter->setPen(QPen(colors.gridMajor, 1.0));
+        painter->drawLine(QPointF(16, headerHeight()), QPointF(r.right() - 16, headerHeight()));
+        if (!m_ports.isEmpty()) {
+            const qreal y = portBaseY() - portRowPitch() / 2;
+            painter->drawLine(QPointF(16, y), QPointF(r.right() - 16, y));
+        }
         painter->restore();
 
-        // Card border: solid for KnownNode, dashed for UnknownNode; accent highlight on selection.
         QPen borderPen(selected ? colors.selection
-                                : (m_hovered ? colors.accent
-                                             : (m_known ? colors.nodeBorder : colors.textMuted)),
-                       selected ? 2.5 : 2.0);
+                                : (m_hovered ? colors.nodeHover
+                                             : (m_known ? colors.border : colors.textMuted)),
+                       selected ? 2.0 : (m_hovered ? 1.5 : 1.0));
         borderPen.setStyle(m_known ? Qt::SolidLine : Qt::DashLine);
         painter->setPen(borderPen);
         painter->setBrush(Qt::NoBrush);
@@ -887,9 +933,16 @@ public:
                 painter->setBrush(colors.portOutput);
                 drawAnchor(PortRadius + 2.0);
             } else {
-                painter->setPen(QPen(colors.nodeBody, 1.5));
-                painter->setBrush(port.isOutput ? colors.portOutput : colors.portInput);
-                drawAnchor(PortRadius);
+                const QColor ink = port.isOutput ? colors.portOutput : colors.portInput;
+                painter->setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter->setBrush(bodyColor);
+                drawAnchor(PortRadius + 1);
+                // A centre pin distinguishes input sockets from hollow output plugs.
+                if (port.isInput) {
+                    painter->setPen(Qt::NoPen);
+                    painter->setBrush(ink);
+                    painter->drawEllipse(center, 1.8, 1.8);
+                }
             }
         }
 
@@ -1052,6 +1105,17 @@ private:
         }
     }
 
+    QColor categoryColor() const
+    {
+        const auto &c = EditorTheme::colors();
+        if (!m_known) return c.textMuted;
+        if (m_typeId == "org.blueprint.qt/start") return c.portCompatible;
+        if (m_typeId == "org.blueprint.qt/end") return c.textMuted;
+        if (m_typeId == "org.blueprint.qt/logic-module") return c.portOutput;
+        return c.portInput;
+    }
+
+    QRectF m_roleBadge;
     int m_sourceIndex = -1;
     QString m_nodeId;
     QString m_typeId;
@@ -1160,11 +1224,53 @@ BlueprintV2Router::Request routeRequest(const RouterCards &cards, const V2NodeIt
     return r;
 }
 
-QPainterPath wirePath(const QVector<QPointF> &points)
+QPainterPath wirePath(const QVector<QPointF> &points, const RouterCards &cards = {})
 {
     if (points.isEmpty()) return {};
     QPainterPath path(points.first());
-    for (int i = 1; i < points.size(); ++i) path.lineTo(points[i]);
+    // The convex hull of a forward cubic must be clear of all cards.
+    // Adjust the controls so the midpoint stays on the assigned lane.
+    const QPointF a = points.first(), b = points.last();
+    if (points.size() == 4 && b.x() - a.x() >= 80 && points[1].x() == points[2].x()
+        && points[1].y() == a.y() && points[2].y() == b.y()) {
+        const qreal lane = points[1].x();
+        const qreal controlX = lane + (lane - (a.x() + b.x()) / 2) / 3;
+        const QRectF corridor = QRectF(a, b).normalized().adjusted(1, -6, -1, 6);
+        if (controlX > a.x() + 14 && controlX < b.x() - 14
+            && std::none_of(cards.cbegin(), cards.cend(), [&](const auto &card) {
+                return corridor.intersects(card.second);
+            })) {
+            path.lineTo(a + QPointF(14, 0));
+            path.cubicTo(QPointF(controlX, a.y()), QPointF(controlX, b.y()), b - QPointF(14, 0));
+            path.lineTo(b);
+            return path;
+        }
+    }
+    // Keep the router's lanes and straight port approaches. Each quadratic
+    // stays inside its two tangent points' box, including on reverse routes.
+    for (int i = 1; i + 1 < points.size(); ++i) {
+        const QPointF corner = points[i];
+        const QLineF back(corner, points[i - 1]), ahead(corner, points[i + 1]);
+        const auto trim = [](qreal length, bool atPort) {
+            return qMin(36.0, atPort ? length - 14.0 : length * 0.45);
+        };
+        const qreal in = trim(back.length(), i == 1);
+        const qreal out = trim(ahead.length(), i + 2 == points.size());
+        if (in > 1 && out > 1 && QPointF::dotProduct(back.p2() - corner, ahead.p2() - corner) == 0) {
+            const auto a = back.pointAt(in / back.length());
+            const auto b = ahead.pointAt(out / ahead.length());
+            const auto box = QRectF(a, b).normalized().adjusted(-6, -6, 6, 6);
+            if (std::none_of(cards.cbegin(), cards.cend(), [&](const auto &card) {
+                    return box.intersects(card.second);
+                })) {
+                path.lineTo(a);
+                path.quadTo(corner, b);
+                continue;
+            }
+        }
+        path.lineTo(corner);
+    }
+    path.lineTo(points.last());
     return path;
 }
 
@@ -1254,7 +1360,7 @@ public:
         }
         prepareGeometryChange();
         setLine(QLineF(m_sourceNode->portScenePos(m_sourcePortIndex), m_targetNode->portScenePos(m_targetPortIndex)));
-        m_route = wirePath(points);
+        m_route = wirePath(points, cards);
         m_labelRect = {};
         m_arrowPolygon.clear();
         m_hitPath = {};
@@ -1280,6 +1386,7 @@ public:
             if (m_labelSize.isEmpty() || segment.length() <= longest) continue;
             QRectF box(QPointF(), m_labelSize);
             box.moveCenter(segment.center());
+            if (!m_hitPath.contains(box.center())) box.moveCenter(m_route.pointAtPercent(0.5));
             const auto padded = box.adjusted(-4, -4, 4, 4);
             if (std::none_of(cards.cbegin(), cards.cend(), [&](const auto &item) {
                     return item.second.intersects(padded);
@@ -3365,7 +3472,7 @@ void BlueprintV2View::updatePortDrag(const QPointF &scenePos)
             cards.append({node, node->mapRectToScene(node->rect())});
     const auto request = routeRequest(cards, m_portDrag->sourceNode, m_portDrag->sourcePortIndex,
                                       targetNode, targetPortIndex, scenePos);
-    auto path = wirePath(BlueprintV2Router::route(request));
+    auto path = wirePath(BlueprintV2Router::route(request), cards);
     if (path.isEmpty()) {
         // A pointer inside a card has no obstacle-free path. Keep the gesture
         // visible without relaxing the routing rules for committed connections.
@@ -3786,7 +3893,10 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
         }
         const QJsonObject node = nodes.at(i).toObject();
         const QJsonArray ports = node.value(QStringLiteral("data")).toObject().value(QStringLiteral("ports")).toArray();
-        const qreal cardHeight = portBaseY() + ports.size() * portRowPitch();
+        PortRows rows;
+        for (const auto &port : ports)
+            rows.append(port.toObject()["direction"] == "out");
+        const qreal cardHeight = portBaseY() + (rows.count() - 0.5) * portRowPitch() + 2;
         cardSizes[i] = QSizeF(NodeWidth, cardHeight);
         defaultPositions[i] = QPointF((i % 2) * DefaultHorizontalPitch, rowY);
         rowHeight = std::max(rowHeight, cardHeight);
@@ -3880,6 +3990,7 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
 
         QVector<V2NodeItem::PortVisual> portVisuals;
         portVisuals.reserve(ports.size());
+        PortRows rows;
         for (int p = 0; p < ports.size(); ++p) {
             const QJsonObject port = ports.at(p).toObject();
             const QString portId = port.value(QStringLiteral("id")).toString();
@@ -3896,7 +4007,7 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
                 direction == QStringLiteral("out"),
                 direction == QStringLiteral("in"),
                 !portId.isEmpty() && portIdCounts.value(portId) > 1,
-                portBaseY() + p * portRowPitch(),
+                portBaseY() + rows.append(direction == "out") * portRowPitch(),
             });
         }
 
