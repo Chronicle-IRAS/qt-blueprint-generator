@@ -1161,7 +1161,9 @@ private slots:
         QVERIFY(w.isV2SemanticModified());
         QVERIFY(w.canUndoV2());
         QCOMPARE(readBytes(blueprintFile), externalBytes);
-        QVERIFY(w.findChild<QLabel *>(QStringLiteral("v2OperationStatus"))->text().contains(QStringLiteral("CONFLICT")));
+        const auto message = w.findChild<QLabel *>(QStringLiteral("v2OperationStatus"))->text();
+        QVERIFY2(message.contains(QStringLiteral("Save a copy")) && !message.contains(QStringLiteral("CONFLICT")),
+                 qPrintable(message));
     }
 
     void staleCompileGenerationReviewAndMismatchedWorkspaceBlocked()
