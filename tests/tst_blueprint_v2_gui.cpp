@@ -691,14 +691,14 @@ private slots:
    auto *view=w.findChild<QGraphicsView *>("v2GraphicsView");for(auto *item:view->scene()->items())if(item->data(0).isValid()&&item->data(0).toInt()==0)item->setSelected(true);
    const auto snapshot=w.findChild<QPlainTextEdit *>("v2Properties")->toPlainText();QSignalSpy preview(&w,&MainWindow::v2PreviewFinished);
    QTimer::singleShot(0,&w,[&]{auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");auto *input=dialog->findChild<QLineEdit *>("v2Property_0");QVERIFY(input);dialog->findChild<QComboBox *>("v2PropertyType_0")->setCurrentIndex(1);input->setText("17");dialog->findChild<QPushButton *>("v2ApplyPreviewButton")->click();});
-   QTimer timer;timer.setInterval(10);connect(&timer,&QTimer::timeout,&w,[&]{if(preview.size()!=1)return;auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");QVERIFY(dialog);QCOMPARE(dialog->findChild<QLineEdit *>("v2Property_0")->text(),QString("17"));QVERIFY(dialog->findChild<QLabel *>("v2EditError")->text().contains("PROPERTY_CONTRACT"));QCOMPARE(w.findChild<QPlainTextEdit *>("v2Properties")->toPlainText(),snapshot);QVERIFY(!w.isModified());dialog->reject();timer.stop();});timer.start();w.findChild<QPushButton *>("v2EditValuesButton")->click();QCOMPARE(read(project.filePath("blueprint.json")),original);
+   QTimer timer;timer.setInterval(10);connect(&timer,&QTimer::timeout,&w,[&]{if(preview.size()!=1)return;auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");QVERIFY(dialog);QCOMPARE(dialog->findChild<QLineEdit *>("v2Property_0")->text(),QString("17"));QVERIFY(dialog->findChild<QLabel *>("v2EditError")->text().contains("property value"));QCOMPARE(w.findChild<QPlainTextEdit *>("v2Properties")->toPlainText(),snapshot);QVERIFY(!w.isModified());dialog->reject();timer.stop();});timer.start();w.findChild<QPushButton *>("v2EditValuesButton")->click();QCOMPARE(read(project.filePath("blueprint.json")),original);
    w.openV2Project(project.path());QTRY_COMPARE_WITH_TIMEOUT(loaded.size(),2,20000);for(auto *item:view->scene()->items())if(item->data(0).isValid()&&item->data(0).toInt()==0)item->setSelected(true);
    QTimer::singleShot(0,&w,[&]{auto *dialog=w.findChild<QDialog *>("v2EditValuesDialog");QVERIFY(!dialog->findChild<QLineEdit *>("v2Property_0"));QVERIFY(!dialog->findChild<QLineEdit *>("v2Port_0"));dialog->reject();});w.findChild<QPushButton *>("v2EditValuesButton")->click();
  }
  void actualConflictAndDirectoryFailureKeepDraftAndBytes() {
    QTemporaryDir project;const auto original=read(fixture("blueprint.json"));write(project.filePath("blueprint.json"),original);MainWindow w;configure(w);QSignalSpy loaded(&w,&MainWindow::v2LoadFinished);w.openV2Project(project.path());QTRY_COMPARE_WITH_TIMEOUT(loaded.size(),1,20000);editProjectName(w,"draft");
-   QSignalSpy saved(&w,&MainWindow::v2SaveFinished);write(project.filePath("blueprint.json"),original+"\n");QVERIFY(w.saveProject());QTRY_COMPARE_WITH_TIMEOUT(saved.size(),1,30000);QVERIFY(!saved[0][0].toBool());QVERIFY(w.isModified());QCOMPARE(read(project.filePath("blueprint.json")),original+"\n");QVERIFY(w.findChild<QLabel *>("v2OperationStatus")->text().contains("CONFLICT"));
-   write(project.filePath("blueprint.json"),original);write(project.filePath("README.md"),"protected");QVERIFY(w.saveProject());QTRY_COMPARE_WITH_TIMEOUT(saved.size(),2,30000);QVERIFY(!saved[1][0].toBool());QVERIFY(w.isModified());QCOMPARE(read(project.filePath("blueprint.json")),original);QCOMPARE(read(project.filePath("README.md")),QByteArray("protected"));QVERIFY(w.findChild<QLabel *>("v2OperationStatus")->text().contains("DIRECTORY_UNSUITABLE"));
+   QSignalSpy saved(&w,&MainWindow::v2SaveFinished);write(project.filePath("blueprint.json"),original+"\n");QVERIFY(w.saveProject());QTRY_COMPARE_WITH_TIMEOUT(saved.size(),1,30000);QVERIFY(!saved[0][0].toBool());QVERIFY(w.isModified());QCOMPARE(read(project.filePath("blueprint.json")),original+"\n");QVERIFY(w.findChild<QLabel *>("v2OperationStatus")->text().contains("changed on disk"));
+   write(project.filePath("blueprint.json"),original);write(project.filePath("README.md"),"protected");QVERIFY(w.saveProject());QTRY_COMPARE_WITH_TIMEOUT(saved.size(),2,30000);QVERIFY(!saved[1][0].toBool());QVERIFY(w.isModified());QCOMPARE(read(project.filePath("blueprint.json")),original);QCOMPARE(read(project.filePath("README.md")),QByteArray("protected"));QVERIFY(w.findChild<QLabel *>("v2OperationStatus")->text().contains("writable project directory"));
  }
  void saveReplyLossBlocksRetryAndCompetingTransitions_data() {
    QTest::addColumn<QByteArray>("script");
@@ -837,7 +837,7 @@ private slots:
    QVERIFY(v2WaitFor([&] { return !checked.isEmpty() && !catalog.isEmpty(); }));
    QVERIFY(!checked.takeFirst().first().toBool() && catalog.first().first().toBool());
    const auto failure = w.statusBar()->currentMessage();
-   QVERIFY2(failure.contains("QT_END_NODE_COUNT"), qPrintable(failure));
+   QVERIFY2(!failure.contains("QT_END_NODE_COUNT") && failure.contains("F5"), qPrintable(failure));
    auto *search = w.findChild<QLineEdit *>("v2NodeLibrarySearchEdit");
    auto *status = w.findChild<QLabel *>("generationStatus");
    QVERIFY(search && status);

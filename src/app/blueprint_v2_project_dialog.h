@@ -31,6 +31,7 @@ protected:
     bool event(QEvent *event) override;
 
 private:
+    void showLocation(const QString &message, bool invalid);
     void scheduleCatalog();
     void refreshCatalog();
     bool readBundle(QString *error);

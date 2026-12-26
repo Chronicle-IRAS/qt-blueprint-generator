@@ -5,6 +5,7 @@
 #include "app/blueprint_v2_project_dialog.h"
 #include "app/blueprint_v2_reader.h"
 #include "app/blueprint_v2_view.h"
+#include "canvas_test_geometry.h"
 #include "app/candidate_review_dialog.h"
 #include "app/main_window.h"
 #include "generation/workspace_io.h"
@@ -468,14 +469,14 @@ private slots:
             QVERIFY(preview.takeFirst().first().toBool());
         }
         auto *gv = view->graphicsView();
-        struct Link { int from, output, to, input; };
-        const Link links[] = {{0,0,1,0}, {1,1,2,0}, {2,1,3,0}, {1,2,2,2}, {1,3,2,3}};
+        struct Link { int from, outputRow, to, inputRow; };
+        const Link links[] = {{0,0,1,0}, {1,0,2,0}, {2,0,3,0}, {1,1,2,1}, {1,2,2,2}};
         for (auto link : links) {
             auto *from = dynamic_cast<QGraphicsRectItem *>(nodeItemForIndex(gv->scene(), link.from));
             auto *to = nodeItemForIndex(gv->scene(), link.to);
             QVERIFY(from && to);
-            const auto a = from->mapToScene(QPointF(from->rect().width(), 118 + 40 * link.output));
-            const auto b = to->mapToScene(QPointF(0, 118 + 40 * link.input));
+            const auto a = from->mapToScene(QPointF(from->rect().width(), expectedPortY(link.outputRow)));
+            const auto b = to->mapToScene(QPointF(0, expectedPortY(link.inputRow)));
             view->setViewportState((a + b) / 2, 0.75);
             QCoreApplication::processEvents();
             const QPoint start = gv->mapFromScene(a), end = gv->mapFromScene(b);
@@ -1160,7 +1161,9 @@ private slots:
         QVERIFY(w.isV2SemanticModified());
         QVERIFY(w.canUndoV2());
         QCOMPARE(readBytes(blueprintFile), externalBytes);
-        QVERIFY(w.findChild<QLabel *>(QStringLiteral("v2OperationStatus"))->text().contains(QStringLiteral("CONFLICT")));
+        const auto message = w.findChild<QLabel *>(QStringLiteral("v2OperationStatus"))->text();
+        QVERIFY2(message.contains(QStringLiteral("Save a copy")) && !message.contains(QStringLiteral("CONFLICT")),
+                 qPrintable(message));
     }
 
     void staleCompileGenerationReviewAndMismatchedWorkspaceBlocked()
@@ -1489,18 +1492,27 @@ private slots:
         graphics->centerOn(item->sceneBoundingRect().center());
         QCoreApplication::processEvents();
         const QPointF beforePos = w.v2View()->nodePosition(0);
-        const QPoint start = graphics->mapFromScene(item->sceneBoundingRect().center());
-        const QPoint end = start + QPoint(80, 50);
-
         QSignalSpy savedAs(&w, &MainWindow::v2SaveAsFinished);
         QVERIFY(w.saveProjectAs(targetDir.path()));
-        // Immediately move node synchronously while save-as is still in flight.
-        QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        // Save As can relayout the viewport. Resolve the hit point after starting
+        // the write and dispatch the drag without pumping queued completion events.
+        const QPoint start = graphics->mapFromScene(item->sceneBoundingRect().center());
+        const QPoint end = start + QPoint(80, 50);
+        QVERIFY(graphics->viewport()->rect().contains(start));
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(start),
+                          QPointF(graphics->viewport()->mapToGlobal(start)),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(graphics->viewport(), &press);
+        QCOMPARE(graphics->scene()->mouseGrabberItem(), item);
         QMouseEvent move(QEvent::MouseMove, QPointF(end),
                          QPointF(graphics->viewport()->mapToGlobal(end)),
                          Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(graphics->viewport(), &move);
-        QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, end);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(end),
+                            QPointF(graphics->viewport()->mapToGlobal(end)),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(graphics->viewport(), &release);
+        QVERIFY(savedAs.isEmpty());
         const QPointF movedPos = w.v2View()->nodePosition(0);
         QVERIFY(qAbs(movedPos.x() - beforePos.x()) > 1.0 || qAbs(movedPos.y() - beforePos.y()) > 1.0);
 

@@ -43,6 +43,7 @@ class QMenu;
 class QPlainTextEdit;
 class QPushButton;
 class QScrollArea;
+class QSyntaxHighlighter;
 class QToolBar;
 
 class MainWindow final : public QMainWindow
@@ -247,6 +248,7 @@ private:
     };
     PendingExample m_pendingExample;
     V2CompileState m_v2CompileState = V2CompileState::None;
+    QString compileHint() const;
     QString m_v2CompileError;
     QString m_v2CompileErrorCode;
     QString m_v2CheckMessage;
@@ -319,6 +321,9 @@ private:
     void clearExampleReviewProgress();
     void showExampleReviewProgress();
     QMenu *m_fileMenu = nullptr;
+    QMenu *m_recentMenu = nullptr;
+    QLabel *m_nextStep = nullptr;
+    QSyntaxHighlighter *m_logHighlight = nullptr;
     BlueprintWelcomePanel *m_welcome = nullptr;
     bool isOfflineContext(const QString &workspace) const;
     bool m_offlineProject = false;

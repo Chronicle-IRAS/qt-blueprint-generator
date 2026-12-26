@@ -803,6 +803,11 @@ struct CandidateReviewDialog::Impl {
         currentLabel->setText(CandidateReviewDialog::tr("Current file"));
         candidateLabel->setText(CandidateReviewDialog::tr("Candidate / edited draft"));
         accept->setText(CandidateReviewDialog::tr("Accept original"));
+        accept->setToolTip(CandidateReviewDialog::tr("Write the original candidate to the workspace without your draft edits."));
+        editAccept->setToolTip(CandidateReviewDialog::tr("Write the edited draft to the workspace."));
+        cancel->setToolTip(reviewEnabled
+            ? CandidateReviewDialog::tr("Reject all remaining files in this batch. Close the window to resume later.")
+            : CandidateReviewDialog::tr("Cancel remaining"));
         editAccept->setText(CandidateReviewDialog::tr("Accept edited draft"));
         reject->setText(CandidateReviewDialog::tr("Reject file"));
         cancel->setText(CandidateReviewDialog::tr("Cancel remaining"));
@@ -955,6 +960,14 @@ struct CandidateReviewDialog::Impl {
 
     void update()
     {
+        if (reviewEnabled) {
+            int pending = 0;
+            for (const auto &file : files)
+                if (!file.finished) ++pending;
+            q->setWindowTitle(CandidateReviewDialog::tr("Review generated candidates")
+                + (isLatestVersion() ? CandidateReviewDialog::tr(" · %1 files pending").arg(pending)
+                                     : CandidateReviewDialog::tr(" · Read-only history")));
+        }
         auto *focusedAction = qobject_cast<QPushButton *>(q->focusWidget());
         if (!reviewEnabled) {
             const bool isPending = row >= 0 && row < files.size() && !files[row].finished;

@@ -36,6 +36,8 @@
     </context>
     <context>
         <name>BlueprintWelcomePanel</name>
+        <message><source>Recent projects</source><translation>最近的工程</translation></message>
+        <message><source>Review and run sample code without an API key. Online generation and AI revisions are disabled in the example.</source><translation>无需 API 密钥即可审阅并运行示例代码。离线示例不支持在线生成和 AI 返工。</translation></message>
         <message><source>Start a blueprint</source><translation>开始设计蓝图</translation></message>
         <message><source>Try the offline example...</source><translation>体验离线示例…</translation></message>
         <message><source>Explore four connected nodes and review sample code. No API key needed.</source><translation>查看四个节点如何连线，试着审阅示例代码。无需 API 密钥。</translation></message>
@@ -44,6 +46,9 @@
     </context>
     <context>
         <name>BlueprintV2EditDialog</name>
+        <message><source>Describe the page and its interactions. For example, center the greeting and show the count below it.</source><translation>请描述页面布局和交互。例如，在窗口中央显示问候语，在下方显示次数。</translation></message>
+        <message><source>Describe the inputs, processing and result. For example, parse temperature and humidity from serial data and warn when either exceeds its limit.</source><translation>请描述输入、处理过程和输出。例如，接收串口数据，解析温度和湿度，在任一数值超过阈值时发出警告。</translation></message>
+        <message><source>Describe what this node should do.</source><translation>请描述这个节点需要完成的功能。</translation></message>
         <message><source>Edit properties</source><translation>编辑属性</translation></message>
         <message><source>Enter text without JSON quotes. Apply previews your changes. Save the project to write them to disk.</source><translation>输入文本时无需加 JSON 引号。点击“应用预览”可查看修改，保存工程后才会写入磁盘。</translation></message>
         <message><source>Project name</source><translation>工程名称</translation></message>
@@ -67,6 +72,8 @@
     </context>
     <context>
         <name>BlueprintV2ProjectDialog</name>
+        <message><source>Example: Button counter</source><translation>例如：按钮计数器</translation></message>
+        <message><source>Choose a name and a parent folder. The editor creates a new folder for your project and manages build output separately.</source><translation>填写工程名称并选择父目录。编辑器会新建工程文件夹，单独管理构建产物。</translation></message>
         <message><source>Enter the full path of a local folder or use Browse.</source><translation>请输入本地文件夹的完整路径，或点击“浏览”选择。</translation></message>
         <message><source>This folder does not exist. Use Browse to create or select an empty folder.</source><translation>文件夹不存在。请点击“浏览”新建或选择一个空文件夹。</translation></message>
         <message><source>Choose a readable local folder that is not a link.</source><translation>请选择可读取的本地文件夹，不要选择链接。</translation></message>
@@ -122,6 +129,33 @@
     </context>
     <context>
         <name>BlueprintV2View</name>
+        <message><source>Double-click a node to edit it. Drag from a right output to a left input.</source><translation>双击节点可编辑属性。从右侧输出端口拖到左侧输入端口即可连线。</translation></message>
+        <message><source>Select a node or connection to inspect it.</source><translation>选择节点或连线以查看详情。</translation></message>
+        <message><source>%1 nodes · %2 connections</source><translation>%1 个节点 · %2 条连线</translation></message>
+        <message><source>To %1</source><translation>目标：%1</translation></message>
+        <message><source>From %1</source><translation>来源：%1</translation></message>
+        <message><source>Data flow · passes a value to the next input</source><translation>数据流 · 将值传递给下一个输入端口</translation></message>
+        <message><source>Execution flow · runs the next node</source><translation>控制流 · 执行下一个节点</translation></message>
+        <message><source>Unavailable endpoint</source><translation>端点不可用</translation></message>
+        <message><source>Add your first node
+Drag a node from the library or right-click the canvas.</source><translation>添加第一个节点
+从节点库拖入节点，或右键单击画布。</translation></message>
+        <message><source>Zoom out</source><translation>缩小</translation></message>
+        <message><source>Zoom in</source><translation>放大</translation></message>
+        <message><source>Show or hide the node library</source><translation>显示或隐藏节点库</translation></message>
+        <message><source>Center on selection</source><translation>居中显示所选节点</translation></message>
+        <message><source>Qt Widgets</source><translation>Qt Widgets</translation></message>
+        <message><source>User interface page</source><translation>界面页面</translation></message>
+        <message><source>Logic module</source><translation>逻辑模块</translation></message>
+        <message><source>Drag to place a node or press Enter to add it.</source><translation>拖动节点选择位置，或按回车键添加。</translation></message>
+        <message><source>Process inputs and pass the results to another node.</source><translation>处理输入并将结果传递给其他节点。</translation></message>
+        <message><source>Show data and let users interact with a window.</source><translation>在窗口中显示数据并提供交互。</translation></message>
+        <message><source>Connect the last task here to finish startup.</source><translation>将最后一个任务连接到这里，结束启动流程。</translation></message>
+        <message><source>Start the flow here. Connect to the first task.</source><translation>从这里开始执行，连接第一个任务。</translation></message>
+        <message><source>Logic</source><translation>逻辑</translation></message>
+        <message><source>Page</source><translation>页面</translation></message>
+        <message><source>End</source><translation>结束</translation></message>
+        <message><source>Start</source><translation>开始</translation></message>
         <message><source>Press Enter to add a node when only one match remains.</source><translation>只有一个搜索结果时，按回车即可添加节点。</translation></message>
         <message><source>A connection is blocked. Move overlapping cards apart.</source><translation>连线受阻，请移开重叠的节点卡片。</translation></message>
         <message><source>Find node</source><translation>查找节点</translation></message>
@@ -230,6 +264,11 @@ Read-only snapshot
     </context>
     <context>
         <name>CandidateReviewDialog</name>
+        <message><source> · Read-only history</source><translation> · 历史版本只读</translation></message>
+        <message><source> · %1 files pending</source><translation> · %1 个文件待审阅</translation></message>
+        <message><source>Reject all remaining files in this batch. Close the window to resume later.</source><translation>拒绝本批次剩余的所有文件。如需稍后继续，请关闭窗口。</translation></message>
+        <message><source>Write the edited draft to the workspace.</source><translation>将编辑后的草稿写入工作区。</translation></message>
+        <message><source>Write the original candidate to the workspace without your draft edits.</source><translation>将原始候选代码写入工作区，不包含草稿修改。</translation></message>
         <message><source> — Unapplied draft</source><translation> — 草稿未应用</translation></message>
         <message><source>Unapplied code drafts</source><translation>还有未应用的代码草稿</translation></message>
         <message><source>Accept the original candidate and discard your edits to this file?</source><translation>接受原候选会放弃你对这个文件的编辑。要继续吗？</translation></message>
@@ -392,6 +431,10 @@ Read-only snapshot
     </context>
     <context>
         <name>GenerationPlanDialog</name>
+        <message><source>    Awaiting review: %1</source><translation>    待审阅：%1</translation></message>
+        <message><source>Select a module awaiting review. Resuming sends no request.</source><translation>选择待审阅的模块。恢复审阅不会发送请求。</translation></message>
+        <message><source>Check at least one new or rejected module to start.</source><translation>至少勾选一个新模块或已拒绝的模块才能开始。</translation></message>
+        <message><source>Choose modules to generate or resume a review</source><translation>选择要生成的模块或恢复审阅</translation></message>
         <message><source>Cancel</source><translation>取消</translation></message>
         <message><source>Generation plan</source><translation>生成计划</translation></message>
         <message><source>Model %1 on %2</source><translation>模型 %1　服务地址 %2</translation></message>
@@ -412,6 +455,35 @@ Read-only snapshot
     </context>
     <context>
         <name>MainWindow</name>
+        <message><source>Keep one Start and one End node, connect the steps and press F5.</source><translation>请添加或保留一个开始节点和一个结束节点，按顺序连通后按 F5 检查。</translation></message>
+        <message><source>Connect all steps in order without branches or loops, then press F5.</source><translation>请依次连接所有步骤，移除分支和循环后按 F5 检查。</translation></message>
+        <message><source>Connect the input to a matching output of the previous step.</source><translation>请将输入端口连接到上一步类型匹配的输出端口。</translation></message>
+        <message><source>Check the property value and type in Edit properties.</source><translation>请在“编辑属性”中检查属性值和类型。</translation></message>
+        <message><source>The project changed on disk. Save a copy before reopening it.</source><translation>工程已被外部修改，请先另存副本再重新打开。</translation></message>
+        <message><source>Choose an empty, writable project directory.</source><translation>请选择一个可写入的空工程目录。</translation></message>
+        <message><source>Fix duplicate identifiers in the project file or restore a backup.</source><translation>请修正工程文件中的重复标识符，或从备份恢复。</translation></message>
+        <message><source>Check the editor installation and press F5 to retry.</source><translation>请检查编辑器安装是否完整，再按 F5 重试。</translation></message>
+        <message><source>Check the project file, node properties and connections, then retry.</source><translation>请检查工程文件、节点属性和连线后重试。</translation></message>
+        <message><source>Build this project before running it</source><translation>请先构建工程，再运行应用</translation></message>
+        <message><source>Run the last successful build</source><translation>运行上次成功构建的应用</translation></message>
+        <message><source>Resume review for the selected module</source><translation>恢复所选模块的审阅</translation></message>
+        <message><source>Select a logic module or page first</source><translation>请先选择逻辑模块或页面</translation></message>
+        <message><source>Generate the selected module only</source><translation>仅生成所选模块</translation></message>
+        <message><source>Choose modules and confirm before generation</source><translation>选择模块，确认后开始生成</translation></message>
+        <message><source>Save and check the blueprint (F5)</source><translation>保存并检查蓝图 (F5)</translation></message>
+        <message><source>Next: %1</source><translation>下一步：%1</translation></message>
+        <message><source>Checking the blueprint…</source><translation>正在检查蓝图…</translation></message>
+        <message><source>Reopen the project to verify the saved files</source><translation>请重新打开工程以核实已保存的文件</translation></message>
+        <message><source>Wait for the response or cancel generation</source><translation>请等待回复或取消生成</translation></message>
+        <message><source>Review the changes before accepting</source><translation>接受前请先审阅更改</translation></message>
+        <message><source>Follow the build log in Output settings</source><translation>在输出设置中查看构建日志</translation></message>
+        <message><source>Stop the running app before rebuilding</source><translation>请先停止运行中的应用，再重新构建</translation></message>
+        <message><source>%1 (%2)</source><translation>%1（%2）</translation></message>
+        <message><source>Run</source><translation>运行</translation></message>
+        <message><source>Generate</source><translation>生成</translation></message>
+        <message><source>Check</source><translation>检查</translation></message>
+        <message><source>No recent projects</source><translation>暂无最近的工程</translation></message>
+        <message><source>Recent projects</source><translation>最近的工程</translation></message>
         <message><source>Choose separate build and export folders. Neither folder can contain the other.</source><translation>构建目录和导出目录必须分开，不能相同或互相包含。</translation></message>
         <message><source>Cannot start CMake. Check the executable name or enter its full path.</source><translation>无法启动 CMake。请检查程序名或填写可执行文件的完整路径。</translation></message>
         <message><source>Enter cmake or the full path to the CMake executable.</source><translation>请填写 cmake 或 CMake 可执行文件的完整路径。</translation></message>

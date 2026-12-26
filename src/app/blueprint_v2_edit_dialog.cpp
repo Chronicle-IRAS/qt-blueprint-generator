@@ -160,6 +160,7 @@ BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets, int sou
                 description = new QPlainTextEdit(m_formContents);
                 description->setObjectName("v2DescriptionEdit");
                 description->setAccessibleName(label);
+                description->setPlaceholderText(tr("Describe what this node should do."));
                 description->setTabChangesFocus(true);
                 new PlainLineBreaks(description);
                 description->setPlainText(scalar.toString());
@@ -176,7 +177,16 @@ BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets, int sou
             auto *caption = new QLabel(label, m_formContents);
             caption->setTextFormat(Qt::PlainText);
             (primary ? form : extraForm)->addRow(caption, editors);
-            auto changeType = [input, boolean, number, description](int kind) {
+            QLabel *hint = nullptr;
+            if (description) {
+                hint = new QLabel(description->placeholderText(), m_formContents);
+                hint->setObjectName("v2DescriptionHint");
+                hint->setWordWrap(true);
+                form->addRow(hint);
+            }
+            auto changeType = [input, boolean, number, description, hint](int kind) {
+                if (hint)
+                    hint->setVisible(kind == TextType);
                 if (description)
                     description->setVisible(kind == TextType);
                 input->setVisible((!description && kind == TextType) || kind == NumberType);
@@ -272,4 +282,17 @@ void BlueprintV2EditDialog::reject()
 {
     if (!m_busy)
         QDialog::reject();
+}
+
+void BlueprintV2EditDialog::setNodeType(const QString &typeId)
+{
+    auto *editor = findChild<QPlainTextEdit *>("v2DescriptionEdit");
+    if (!editor) return;
+    if (typeId == "org.blueprint.qt/logic-module")
+        editor->setPlaceholderText(tr("Describe the inputs, processing and result. For example, parse temperature and humidity from serial data and warn when either exceeds its limit."));
+    else if (typeId == "org.blueprint.qt/ui-page")
+        editor->setPlaceholderText(tr("Describe the page and its interactions. For example, center the greeting and show the count below it."));
+    if (auto *hint = findChild<QLabel *>("v2DescriptionHint"))
+        hint->setText(editor->placeholderText());
+    editor->setPlaceholderText(tr("Describe what this node should do."));
 }

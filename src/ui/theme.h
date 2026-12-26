@@ -1,12 +1,20 @@
 #pragma once
 #include <QColor>
 #include <QFont>
+#include <QIcon>
 class QApplication;
 
 namespace EditorTheme {
 inline constexpr int SpaceSmall = 4;
 inline constexpr int SpaceMedium = 8;
 inline constexpr int SpaceLarge = 16;
+inline constexpr int SpaceXLarge = 24;
+
+enum class Icon {
+    New, Open, Save, SaveAs, Undo, Redo, Delete, Check, Generate, Review, Build, Run, Stop,
+    Export, Settings, Example, Search, Fit, Locate, Plus, Minus, Edit, History
+};
+QIcon icon(Icon glyph, bool onAccent = false);
 
 enum class Theme {
     Light,

@@ -58,6 +58,7 @@ public:
 
     QGraphicsView *graphicsView() const { return m_view; }
     int selectedSourceIndex() const;
+    QString selectedNodeType() const;
     QVector<int> selectedSourceIndices() const;
     QStringList selectedEdgeIds() const;
 
@@ -167,6 +168,14 @@ private:
     QPlainTextEdit *m_diagnostics = nullptr;
     QLabel *m_banner = nullptr;
     QToolButton *m_findButton = nullptr;
+    void updateZoomLabel();
+    QToolButton *m_locateSelection = nullptr;
+    QToolButton *m_zoomIn = nullptr;
+    QToolButton *m_zoomOut = nullptr;
+    QToolButton *m_libraryToggle = nullptr;
+    QLabel *m_zoomLabel = nullptr;
+    QLabel *m_emptyGuide = nullptr;
+    QLabel *m_libraryGuide = nullptr;
     QToolButton *m_fitButton = nullptr;
     QWidget *m_findBar = nullptr;
     QLineEdit *m_findEdit = nullptr;

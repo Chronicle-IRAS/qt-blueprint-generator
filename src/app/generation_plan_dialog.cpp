@@ -116,9 +116,16 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
         layout->addWidget(text);
         return text;
     };
+    auto *heading = label(tr("Choose modules to generate or resume a review"));
+    auto font = heading->font();
+    font.setBold(true);
+    heading->setFont(font);
     label(tr("Model %1 on %2").arg(provider.model, provider.displayOrigin()));
     label(tr("Workspace: %1").arg(workspace));
     m_nodes->setObjectName("generationPlanNodes");
+    m_nodes->setWordWrap(true);
+    m_nodes->setSpacing(3);
+    int pending = 0;
     layout->addWidget(m_nodes);
     QJsonObject manifest;
     if (!WorkspaceIo::loadManifest(workspace, manifest, nullptr)) manifest = {};
@@ -130,7 +137,7 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
         QString status;
         switch (state) {
         case Decision::New: status = tr("New"); break;
-        case Decision::Pending: status = tr("Awaiting review"); break;
+        case Decision::Pending: ++pending; status = tr("Awaiting review"); break;
         case Decision::Accepted: status = tr("Accepted"); break;
         case Decision::Rejected: status = tr("Rejected. Select this row and press Space to toggle retry."); break;
         case Decision::Invalid: status = tr("Review unavailable or outdated"); break;
@@ -159,13 +166,17 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
     resume->setObjectName("resumePlannedReview");
     auto *start = actions->addButton(tr("Start generation"), QDialogButtonBox::ActionRole);
     start->setObjectName("startGenerationPlan");
+    start->setProperty("role", "primary");
+    start->setToolTip(tr("Check at least one new or rejected module to start."));
+    resume->setToolTip(tr("Select a module awaiting review. Resuming sends no request."));
     start->setAutoDefault(false);
     resume->setAutoDefault(false);
     actions->button(QDialogButtonBox::Cancel)->setText(tr("Cancel"));
     actions->button(QDialogButtonBox::Cancel)->setDefault(true);
-    const auto update = [this, count, start, resume] {
+    const auto update = [this, count, start, resume, pending] {
         const auto size = selectedNodes().size();
-        count->setText(tr("Selected modules: %1    Planned AI requests: %1").arg(size));
+        count->setText(tr("Selected modules: %1    Planned AI requests: %1").arg(size)
+                       + tr("    Awaiting review: %1").arg(pending));
         start->setEnabled(size > 0);
         const auto *row = m_nodes->currentItem();
         resume->setEnabled(row && row->data(Qt::UserRole + 1).toBool());

@@ -14,6 +14,7 @@ public:
     BlueprintWelcomePanel(QAction *createProject, QAction *openProject, QWidget *parent);
     static QString projectDirectoryForPath(const QString &path);
     void setExampleEnabled(bool enabled);
+    void setRecentProjects(const QStringList &directories);
     void retranslateUi();
     QSize sizeHint() const override;
 
@@ -34,6 +35,7 @@ private:
     QLabel *m_title;
     QLabel *m_hint;
     QPushButton *m_example;
+    QPushButton *m_recent;
     QHBoxLayout *m_actions;
     QWidget *m_shortcuts;
     QLabel *m_dropHint;

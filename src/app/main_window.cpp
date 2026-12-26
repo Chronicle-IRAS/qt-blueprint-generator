@@ -12,6 +12,7 @@
 #include "app/editor_example.h"
 #include "workspace/runtime_launcher.h"
 #include "ui/theme.h"
+#include "app/editor_chrome.h"
 
 #include "app/ai_settings_dialog.h"
 #include "app/candidate_review_dialog.h"
@@ -507,6 +508,18 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     };
     m_newV2Action = addFileAction(tr("New Project..."), QStringLiteral("newV2ProjectAction"), QKeySequence::New);
     m_openV2Action = addFileAction(tr("Open Project..."), QStringLiteral("openV2ProjectAction"), QKeySequence::Open);
+    m_recentMenu = m_fileMenu->addMenu(tr("Recent projects"));
+    m_recentMenu->setObjectName("recentProjectsMenu");
+    connect(m_recentMenu, &QMenu::aboutToShow, this, [this] {
+        m_recentMenu->clear();
+        for (const auto &directory : EditorChrome::recentDirectories()) {
+            auto *entry = m_recentMenu->addAction(QDir::toNativeSeparators(directory).replace("&", "&&"));
+            connect(entry, &QAction::triggered, this, [this, directory] {
+                if (m_openV2Action->isEnabled()) chooseOpenV2Project(directory);
+            });
+        }
+        if (m_recentMenu->isEmpty()) m_recentMenu->addAction(tr("No recent projects"))->setEnabled(false);
+    });
     m_saveV2LayoutAction = m_fileMenu->addAction(tr("Save Layout"));
     m_saveV2LayoutAction->setObjectName(QStringLiteral("saveV2LayoutAction"));
     connect(m_newV2Action, &QAction::triggered, this, &MainWindow::chooseNewV2Project);
@@ -516,6 +529,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     // The routing warning and the welcome panel share one viewport layout.
     auto *overlays = viewport->layout();
     m_welcome = new BlueprintWelcomePanel(m_newV2Action, m_openV2Action, viewport);
+    m_welcome->setRecentProjects(EditorChrome::recentDirectories());
     overlays->addWidget(m_welcome);
     overlays->setAlignment(m_welcome, Qt::AlignCenter);
     connect(m_welcome, &BlueprintWelcomePanel::projectDropped, this, [this](const QString &directory) {
@@ -541,6 +555,10 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
 
     m_blueprintToolbar = addToolBar(tr("Blueprint"));
     m_blueprintToolbar->setObjectName(QStringLiteral("blueprintToolbar"));
+    m_blueprintToolbar->setMovable(false);
+    m_blueprintToolbar->setIconSize(QSize(18, 18));
+    m_blueprintToolbar->addActions({m_newV2Action, m_openV2Action, m_saveProjectAction});
+    m_blueprintToolbar->addSeparator();
     m_checkAction = m_fileMenu->addAction(tr("Save and check"));
     m_checkAction->setObjectName("saveAndCheckAction");
     m_checkAction->setShortcut(Qt::Key_F5);
@@ -575,6 +593,8 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     connect(m_menuUndoAction, &QAction::triggered, this, &MainWindow::undoV2);
     connect(m_menuRedoAction, &QAction::triggered, this, &MainWindow::redoV2);
 
+    m_blueprintToolbar->insertActions(m_checkAction, {m_menuUndoAction, m_menuRedoAction});
+    m_blueprintToolbar->insertSeparator(m_checkAction);
     m_viewMenu = menuBar()->addMenu(tr("View"));
     m_viewMenu->setObjectName(QStringLiteral("viewMenu"));
 
@@ -623,11 +643,15 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_cancelGenerationAction->setObjectName(QStringLiteral("cancelGenerationAction"));
     m_resumeReviewAction = m_aiMenu->addAction(tr("Resume review"));
     m_resumeReviewAction->setObjectName(QStringLiteral("resumeReviewAction"));
-    m_blueprintToolbar->addSeparator();
-    m_blueprintToolbar->addAction(m_generateAction);
+    m_blueprintToolbar->insertAction(m_toolbarBuildAction, m_generateAction);
     m_blueprintToolbar->widgetForAction(m_generateAction)->setProperty("role", "primary");
-    m_blueprintToolbar->addAction(m_cancelGenerationAction);
-    m_blueprintToolbar->addAction(m_resumeReviewAction);
+    m_blueprintToolbar->insertActions(m_toolbarBuildAction, {m_cancelGenerationAction, m_resumeReviewAction});
+    m_blueprintToolbar->insertSeparator(m_toolbarBuildAction);
+    m_nextStep = new QLabel(this);
+    m_nextStep->setTextFormat(Qt::PlainText);
+    m_nextStep->setObjectName("workflowNextStep");
+    m_nextStep->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    statusBar()->addWidget(m_nextStep, 1);
     m_generationStatus = new QLabel(this);
     m_generationStatus->setObjectName(QStringLiteral("generationStatus"));
     m_generationStatus->setTextFormat(Qt::PlainText);
@@ -811,6 +835,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_buildLog->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
     m_buildLog->setPlaceholderText(tr("Configure, build, and export output appears here."));
     m_buildLog->setMaximumBlockCount(10000);
+    m_logHighlight = new EditorChrome::LogHighlight(m_buildLog->document());
     buildLayout->addWidget(m_buildLog);
     m_buildDock->setWidget(buildWidget);
     addDockWidget(Qt::BottomDockWidgetArea, m_buildDock);
@@ -824,7 +849,32 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_buildDockAction = m_buildDock->toggleViewAction();
     m_buildDockAction->setObjectName(QStringLiteral("buildExportDockAction"));
     m_viewMenu->addAction(m_buildDockAction);
-    m_blueprintToolbar->insertAction(m_toolbarBuildAction, m_buildDockAction);
+    m_blueprintToolbar->addSeparator();
+    m_blueprintToolbar->addAction(m_buildDockAction);
+    using EditorTheme::Icon;
+    using EditorChrome::tool;
+    tool(m_blueprintToolbar, m_newV2Action, Icon::New);
+    tool(m_blueprintToolbar, m_openV2Action, Icon::Open);
+    tool(m_blueprintToolbar, m_saveProjectAction, Icon::Save);
+    tool(m_blueprintToolbar, m_menuUndoAction, Icon::Undo);
+    tool(m_blueprintToolbar, m_menuRedoAction, Icon::Redo);
+    tool(m_blueprintToolbar, m_checkAction, Icon::Check, true);
+    tool(m_blueprintToolbar, m_planAction, Icon::Generate, true);
+    tool(m_blueprintToolbar, m_reviewCompute, Icon::Review, true);
+    tool(m_blueprintToolbar, m_reviewResult, Icon::Review, true);
+    tool(m_blueprintToolbar, m_generateAction, Icon::Generate);
+    tool(m_blueprintToolbar, m_cancelGenerationAction, Icon::Stop);
+    tool(m_blueprintToolbar, m_resumeReviewAction, Icon::History);
+    tool(m_blueprintToolbar, m_toolbarBuildAction, Icon::Build, true);
+    tool(m_blueprintToolbar, m_runAction, Icon::Run, true);
+    tool(m_blueprintToolbar, m_stopAction, Icon::Stop, true);
+    tool(m_blueprintToolbar, m_toolbarExportAction, Icon::Export, true);
+    tool(m_blueprintToolbar, m_buildDockAction, Icon::Settings);
+    m_recentMenu->setIcon(EditorTheme::icon(Icon::History));
+    m_saveProjectAsAction->setIcon(EditorTheme::icon(Icon::SaveAs));
+    m_buildProjectButton->setIcon(EditorTheme::icon(Icon::Build, true));
+    m_exportProjectButton->setIcon(EditorTheme::icon(Icon::Export));
+    m_advancedBuild->setIcon(EditorTheme::icon(Icon::Settings));
     m_workspaceDock = new QDockWidget(tr("Workspace Editor"), this);
     m_workspaceDock->setObjectName(QStringLiteral("workspaceEditorDock"));
     m_workspaceBrowser = new WorkspaceBrowserWidget(m_workspaceDock);
@@ -1038,6 +1088,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
             return;
         }
         if (!result.success) {
+            m_buildDock->show();
             m_advancedBuild->setChecked(true);
             const auto reported = [&result](const QString &token) {
                 return result.standardOutput.contains(token) || result.standardError.contains(token);
@@ -1083,11 +1134,47 @@ MainWindow::~MainWindow()
 }
 
 namespace {
-QString v2FailureDetail(const QJsonObject &reply,const QString &error) {
-    QString text=error;const auto result=reply["result"].toObject();
-    if(result.contains("code"))text+="\n"+result["code"].toString()+": "+result["message"].toString();
-    for(auto value:result["diagnostics"].toArray()){auto d=value.toObject();text+="\n"+d["path"].toString()+" "+d["code"].toString()+": "+d["message"].toString();}
-    if(result["cleanupFailed"].toBool())text+="\n"+MainWindow::tr("Cleanup failed; inspect retained staging file: %1").arg(result["retainedTempPath"].toString());
+QString projectHint(const QString &code, const QString &secondary = {})
+{
+    if (code.contains("NODE_COUNT"))
+        return MainWindow::tr("Keep one Start and one End node, connect the steps and press F5.");
+    if (code.contains("CONTROL_FLOW"))
+        return MainWindow::tr("Connect all steps in order without branches or loops, then press F5.");
+    if (code.contains("QT_DATA"))
+        return MainWindow::tr("Connect the input to a matching output of the previous step.");
+    if (code.contains("PROPERT"))
+        return MainWindow::tr("Check the property value and type in Edit properties.");
+    if (code.contains("CONFLICT"))
+        return MainWindow::tr("The project changed on disk. Save a copy before reopening it.");
+    if (code.contains("DIRECTORY"))
+        return MainWindow::tr("Choose an empty, writable project directory.");
+    if (code.contains("DUPLICATE"))
+        return MainWindow::tr("Fix duplicate identifiers in the project file or restore a backup.");
+    if (code.contains("COMPILE_"))
+        return MainWindow::tr("Check the editor installation and press F5 to retry.");
+    if (!secondary.isEmpty())
+        return projectHint(secondary);
+    return MainWindow::tr("Check the project file, node properties and connections, then retry.");
+}
+
+QString v2FailureDetail(const QJsonObject &reply, const QString &error, bool technical = false)
+{
+    const auto result = reply["result"].toObject();
+    const auto diagnostics = result["diagnostics"].toArray();
+    QString text = error;
+    if (!technical && (result.contains("code") || !diagnostics.isEmpty())) {
+        const auto first = diagnostics.isEmpty() ? QJsonObject{} : diagnostics.first().toObject();
+        text = projectHint(result["code"].toString(), first["code"].toString());
+    } else {
+        if (result.contains("code"))
+            text += "\n" + result["code"].toString() + ": " + result["message"].toString();
+        for (const auto &value : diagnostics) {
+            const auto d = value.toObject();
+            text += "\n" + d["path"].toString() + " " + d["code"].toString() + ": " + d["message"].toString();
+        }
+    }
+    if (result["cleanupFailed"].toBool())
+        text += "\n" + MainWindow::tr("Cleanup failed; inspect retained staging file: %1").arg(result["retainedTempPath"].toString());
     return text.trimmed();
 }
 struct SingleV2UnitInfo {
@@ -1311,6 +1398,13 @@ void MainWindow::recompileV2Project() {
     }
     startV2Compile();
 }
+QString MainWindow::compileHint() const
+{
+    if (m_v2CompileErrorCode.isEmpty() || m_v2CompileErrorCode == "SOURCE_CHANGED")
+        return m_v2CompileError;
+    return projectHint(m_v2CompileErrorCode);
+}
+
 void MainWindow::showCheckStatus(const QString &message)
 {
     // A disk conflict still matters after editing the in-memory blueprint.
@@ -1398,7 +1492,7 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
         m_v2CompileErrorCode = code;
         m_v2CompileError = detail;
         updateModePermissions();
-        showCheckStatus(tr("Check failed: %1").arg(detail.isEmpty() ? code : detail.left(240)));
+        showCheckStatus(tr("Check failed: %1").arg(projectHint(code)));
         emit v2CompileFinished(false);
     };
 
@@ -1411,7 +1505,7 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
         || result.value(QStringLiteral("status")).toString() != QLatin1String("compiled")) {
         const auto diagnostics = result.value(QStringLiteral("diagnostics")).toArray();
         m_v2CompileDiagnostic = diagnostics.isEmpty() ? QJsonObject{} : diagnostics.first().toObject();
-        failCompile(result.value(QStringLiteral("code")).toString(), v2FailureDetail(reply, error));
+        failCompile(result.value(QStringLiteral("code")).toString(), v2FailureDetail(reply, error, true));
         return;
     }
 
@@ -1946,7 +2040,9 @@ void MainWindow::updateV2LayoutUi()
 void MainWindow::editV2Values() {
     if(!m_v2Mode||!m_v2Operation.isEmpty()||m_v2Dialog||m_v2Uncertain||!m_v2Baseline["writable"].toBool())return;
     ++m_v2InteractionEpoch;
-    BlueprintV2EditDialog dialog(m_v2Accepted["editTargets"].toObject(),m_v2View->selectedSourceIndex(),m_v2Baseline["editTargets"].toObject(),m_v2Edits,this);m_v2Dialog=&dialog;
+    BlueprintV2EditDialog dialog(m_v2Accepted["editTargets"].toObject(),m_v2View->selectedSourceIndex(),m_v2Baseline["editTargets"].toObject(),m_v2Edits,this);
+    dialog.setNodeType(m_v2View->selectedNodeType());
+    m_v2Dialog=&dialog;
     const auto epoch=m_projectEpoch;
     connect(&dialog,&BlueprintV2EditDialog::previewRequested,this,[this,&dialog,epoch]{
         if(epoch!=m_projectEpoch||!m_v2Operation.isEmpty())return;
@@ -2134,6 +2230,8 @@ QString MainWindow::restoreProjectWorkspace(bool creatingExample)
         && !EditorExample::isOfflineDirectory(m_workspacePathEdit->text());
     m_outputProjectKey = key;
     const auto root = m_offlineProject ? QString() : ProjectPaths::managedRoot(m_v2Directory);
+    if (!m_offlineProject && !reloading)
+        EditorChrome::recentDirectories(root.isEmpty() ? m_v2Directory : root);
     const auto workspace = root.isEmpty() ? QString() : QDir(root).filePath("workspace");
     m_workspaceBrowser->setManagedWorkspace(workspace);
     if (!m_offlineProject) {
@@ -2479,6 +2577,7 @@ void MainWindow::updateModePermissions() {
     m_offlineExampleAction->setEnabled(canOpenProject && !m_plan && !m_reviewDialog);
     m_newV2Action->setEnabled(canOpenProject);
     m_openV2Action->setEnabled(canOpenProject);
+    m_recentMenu->setEnabled(canOpenProject);
     m_saveProjectAction->setEnabled(editable && !busy && isV2SemanticModified());
     m_saveProjectAsAction->setEnabled(editable && !busy && !m_buildService->isRunning() && !m_runtime->isRunning());
     m_v2View->setEditState(editable, busy, m_v2Uncertain
@@ -2488,7 +2587,7 @@ void MainWindow::updateModePermissions() {
     const bool missingInput = m_v2CompileState == V2CompileState::Failed
         && m_v2CompileErrorCode == QLatin1String("QT_DATA_INPUT_UNBOUND")
         && !isV2SemanticModified() && !m_v2Uncertain && !busy;
-    m_v2View->setGenerationCapability(canUseV2BuildExport(), m_v2CompileError,
+    m_v2View->setGenerationCapability(canUseV2BuildExport(), compileHint(),
                                       missingInput ? m_v2CompileDiagnostic : QJsonObject{});
     updateV2LayoutUi();
 }
@@ -2689,6 +2788,7 @@ void MainWindow::applyTheme(EditorTheme::Theme theme, bool persist)
     const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
     m_theme = theme;
     EditorTheme::setTheme(*qApp, theme);
+    m_logHighlight->rehighlight();
 
     if (m_v2View) m_v2View->refreshPresentation();
 
@@ -2730,6 +2830,15 @@ void MainWindow::retranslateUi()
     m_stopAction->setText(tr("Stop"));
     m_reviewCompute->setText(tr("Review Compute"));
     m_reviewResult->setText(tr("Review Result"));
+    if (m_v2View && !m_exampleProgress.isEmpty() && m_v2View->operationStatus() == m_exampleProgress)
+        showExampleReviewProgress();
+    if (!m_v2CheckMessage.isEmpty() && (m_v2CompileContext || !m_v2CompileErrorCode.isEmpty())) {
+        const auto previous = m_v2CheckMessage;
+        m_v2CheckMessage = !m_v2CompileErrorCode.isEmpty() ? tr("Check failed: %1").arg(compileHint())
+            : tr("Check passed. The blueprint is ready for generation.");
+        if (statusBar()->currentMessage() == previous) statusBar()->showMessage(m_v2CheckMessage);
+        if (m_v2View->operationStatus() == previous) m_v2View->setOperationStatus(m_v2CheckMessage);
+    }
     m_advancedBuild->setText(tr("Advanced settings"));
     m_openProjectFolder->setText(tr("Open folder"));
     m_copyProjectPath->setText(tr("Copy path"));
@@ -2744,12 +2853,18 @@ void MainWindow::retranslateUi()
     updateV2LayoutUi();
     updateProjectTitle();
     m_fileMenu->setTitle(tr("File"));
+    m_recentMenu->setTitle(tr("Recent projects"));
+    m_checkAction->setIconText(tr("Check"));
+    m_planAction->setIconText(tr("Generate"));
+    m_runAction->setIconText(tr("Run"));
     m_saveProjectAction->setText(tr("Save"));
     m_saveProjectAsAction->setText(tr("Save As..."));
     m_blueprintToolbar->setWindowTitle(tr("Blueprint"));
     m_editMenu->setTitle(tr("Edit"));
     m_menuUndoAction->setText(tr("Undo"));
     m_menuRedoAction->setText(tr("Redo"));
+    for (auto *action : {m_newV2Action, m_openV2Action, m_saveProjectAction, m_menuUndoAction, m_menuRedoAction})
+        action->setToolTip(tr("%1 (%2)").arg(action->text(), action->shortcut().toString(QKeySequence::NativeText)));
     m_viewMenu->setTitle(tr("View"));
     m_aiMenu->setTitle(tr("AI"));
     m_aiSettingsAction->setText(tr("AI Settings..."));
@@ -3145,7 +3260,7 @@ void MainWindow::generateNode(const QString &nodeId)
     if (!canUseV2BuildExport()) {
         const QString message = m_v2CompileError.isEmpty()
             ? tr("Blueprint cannot generate until compilation succeeds.")
-            : tr("Blueprint cannot generate: %1").arg(m_v2CompileError);
+            : tr("Blueprint cannot generate: %1").arg(compileHint());
         m_v2LastGenerationError = message;
         statusBar()->showMessage(message);
         m_v2View->setOperationStatus(message);
@@ -3423,7 +3538,7 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
     if (!canUseV2BuildExport()) {
         const QString message = m_v2CompileError.isEmpty()
             ? tr("Blueprint cannot resume review until compilation succeeds.")
-            : tr("Blueprint cannot resume review: %1").arg(m_v2CompileError);
+            : tr("Blueprint cannot resume review: %1").arg(compileHint());
         failV2(message);
         return;
     }
@@ -3591,10 +3706,8 @@ void MainWindow::updateGenerationUi()
         } else if (m_v2CompileState == V2CompileState::Compiling) {
             status = tr("Checking generation capability…");
         } else if (!compiledReady) {
-            status = m_v2CompileErrorCode.isEmpty()
-                ? tr("Generation unavailable")
-                : tr("Generation unavailable (%1)").arg(m_v2CompileErrorCode);
-            tooltip = m_v2CompileError;
+            status = tr("Generation unavailable");
+            tooltip = compileHint();
         } else if (!m_v2LastGenerationError.isEmpty() && state != GenerationController::State::Generating) {
             status = tr("Failed: %1").arg(m_v2LastGenerationError);
             tooltip = m_v2LastGenerationError;
@@ -3620,7 +3733,13 @@ void MainWindow::updateGenerationUi()
         if (m_plan)
             status = tr("Queue %1/%2 · %3").arg(m_plan->total - m_plan->remaining.size() + 1)
                          .arg(m_plan->total).arg(m_plan->remaining.first().nodeId);
-        const QString next = m_runAction->isEnabled() ? tr("Run or export the project")
+        const QString next = m_runtime->isRunning() ? tr("Stop the running app before rebuilding")
+            : m_buildService->isRunning() ? tr("Follow the build log in Output settings")
+            : m_reviewDialog ? tr("Review the changes before accepting")
+            : generating ? tr("Wait for the response or cancel generation")
+            : m_v2Uncertain ? tr("Reopen the project to verify the saved files")
+            : m_v2CompileState == V2CompileState::Compiling ? tr("Checking the blueprint…")
+            : m_runAction->isEnabled() ? tr("Run or export the project")
             : !compiledReady ? tr("Save and check (F5)")
             : workspace.isEmpty() ? tr("Prepare output folders")
             : offline ? tr("Review the example files, then build")
@@ -3629,6 +3748,20 @@ void MainWindow::updateGenerationUi()
                                  ["projectName"].toString(QFileInfo(m_v2Directory).fileName());
         m_buildSummary->setText(tr("%1 · %2 · Next: %3").arg(project, status, next));
         m_buildSummary->setToolTip(QDir::toNativeSeparators(m_v2Directory));
+        m_nextStep->setText(tr("Next: %1").arg(next));
+        m_nextStep->setToolTip(next);
+        m_checkAction->setToolTip(m_checkAction->isEnabled() ? tr("Save and check the blueprint (F5)") : next);
+        m_planAction->setToolTip(m_planAction->isEnabled() ? tr("Choose modules and confirm before generation") : next);
+        m_generateAction->setToolTip(m_generateAction->isEnabled() ? tr("Generate the selected module only")
+            : canStart ? tr("Select a logic module or page first") : next);
+        m_resumeReviewAction->setToolTip(m_resumeReviewAction->isEnabled() ? tr("Resume review for the selected module")
+            : canStart && !workspace.isEmpty() ? tr("Select a logic module or page first") : next);
+        m_runAction->setToolTip(m_runAction->isEnabled() ? tr("Run the last successful build")
+            : canBuild ? tr("Build this project before running it") : next);
+        for (auto *action : {m_toolbarBuildAction, m_toolbarExportAction})
+            action->setToolTip(canBuild ? action->text() : next);
+        m_buildProjectButton->setToolTip(m_toolbarBuildAction->toolTip());
+        m_exportProjectButton->setToolTip(m_toolbarExportAction->toolTip());
         m_generationStatus->setText(status);
         m_generationStatus->setToolTip(tooltip);
         return;
@@ -3638,6 +3771,7 @@ void MainWindow::updateGenerationUi()
     m_generateAction->setEnabled(false);
     m_cancelGenerationAction->setEnabled(false);
     m_resumeReviewAction->setEnabled(false);
+    m_nextStep->clear();
     m_generationStatus->clear();
 }
 
@@ -4033,7 +4167,7 @@ void MainWindow::exportProject()
     }
     const auto message = exported ? tr("Export finished successfully.\n") : tr("Export failed: %1\n").arg(error);
     if (inV2) m_v2View->setOperationStatus({});
-    if (!exported) m_advancedBuild->setChecked(true);
+    if (!exported) { m_buildDock->show(); m_advancedBuild->setChecked(true); }
     appendBuildLog(message);
     statusBar()->showMessage(message.trimmed());
 }
