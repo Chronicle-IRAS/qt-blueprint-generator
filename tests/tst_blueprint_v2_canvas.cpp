@@ -43,6 +43,7 @@
 #include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -1726,6 +1727,13 @@ private slots:
         QCOMPARE(gv->viewport()->size(), viewportSize);
         QCOMPARE(gv->mapFromScene(line.p2()), input);
         QVERIFY(edge->shape().isEmpty());
+        // The warning belongs to the window, not to the part of the canvas on display.
+        const auto place = warning->geometry();
+        const auto corner = gv->mapToScene(QPoint());
+        gv->verticalScrollBar()->setValue(gv->verticalScrollBar()->value() + 40);
+        gv->horizontalScrollBar()->setValue(gv->horizontalScrollBar()->value() + 40);
+        QVERIFY(gv->mapToScene(QPoint()) != corner);
+        QCOMPARE(warning->geometry(), place);
         other->setPos(480, 480);
         QVERIFY(warning->isHidden());
         QCOMPARE(edge->line(), line);

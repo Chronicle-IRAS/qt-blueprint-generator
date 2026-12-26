@@ -1,5 +1,6 @@
 #include "app/blueprint_v2_edit_dialog.h"
 #include "app/blueprint_v2_history.h"
+#include "app/plain_line_breaks.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -160,6 +161,7 @@ BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets, int sou
                 description->setObjectName("v2DescriptionEdit");
                 description->setAccessibleName(label);
                 description->setTabChangesFocus(true);
+                new PlainLineBreaks(description);
                 description->setPlainText(scalar.toString());
                 description->setFixedHeight(description->fontMetrics().lineSpacing() * 5 + 16);
                 editors->addWidget(description, 1);

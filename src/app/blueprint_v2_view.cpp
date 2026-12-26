@@ -1528,6 +1528,16 @@ public:
     }
 
 protected:
+    void scrollContentsBy(int dx, int dy) override
+    {
+        QGraphicsView::scrollContentsBy(dx, dy);
+        // Scrolling the viewport moves its child widgets too. Return the warning to its place.
+        if (auto *overlay = viewport()->layout()) {
+            overlay->invalidate();
+            overlay->activate();
+        }
+    }
+
     void dragEnterEvent(QDragEnterEvent *event) override
     {
         if (acceptsNodeDrop(event->mimeData())) {
