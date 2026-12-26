@@ -1489,18 +1489,27 @@ private slots:
         graphics->centerOn(item->sceneBoundingRect().center());
         QCoreApplication::processEvents();
         const QPointF beforePos = w.v2View()->nodePosition(0);
-        const QPoint start = graphics->mapFromScene(item->sceneBoundingRect().center());
-        const QPoint end = start + QPoint(80, 50);
-
         QSignalSpy savedAs(&w, &MainWindow::v2SaveAsFinished);
         QVERIFY(w.saveProjectAs(targetDir.path()));
-        // Immediately move node synchronously while save-as is still in flight.
-        QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        // Save As can relayout the viewport. Resolve the hit point after starting
+        // the write and dispatch the drag without pumping queued completion events.
+        const QPoint start = graphics->mapFromScene(item->sceneBoundingRect().center());
+        const QPoint end = start + QPoint(80, 50);
+        QVERIFY(graphics->viewport()->rect().contains(start));
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(start),
+                          QPointF(graphics->viewport()->mapToGlobal(start)),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(graphics->viewport(), &press);
+        QCOMPARE(graphics->scene()->mouseGrabberItem(), item);
         QMouseEvent move(QEvent::MouseMove, QPointF(end),
                          QPointF(graphics->viewport()->mapToGlobal(end)),
                          Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(graphics->viewport(), &move);
-        QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, end);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(end),
+                            QPointF(graphics->viewport()->mapToGlobal(end)),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(graphics->viewport(), &release);
+        QVERIFY(savedAs.isEmpty());
         const QPointF movedPos = w.v2View()->nodePosition(0);
         QVERIFY(qAbs(movedPos.x() - beforePos.x()) > 1.0 || qAbs(movedPos.y() - beforePos.y()) > 1.0);
 
