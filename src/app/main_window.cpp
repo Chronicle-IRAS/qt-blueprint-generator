@@ -565,7 +565,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_blueprintToolbar->addAction(m_checkAction);
     connect(m_checkAction, &QAction::triggered, this, [this] {
         if (isV2SemanticModified()) saveProject();
-        else startV2Compile(/*reportSuccess=*/true);
+        else startV2Compile(V2CompileTrigger::UserCheck);
     });
     m_prepareOutputAction = m_fileMenu->addAction(tr("Prepare output folders..."));
     m_prepareOutputAction->setObjectName("prepareOutputAction");
@@ -946,7 +946,11 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_buildService = new BuildService(this);
     m_runtime = new RuntimeLauncher(this);
     for (auto *field : {m_workspacePathEdit, m_buildDirectoryEdit, m_generatorEdit, m_qtPrefixEdit, m_cmakeExecutableEdit, m_configureArgumentsEdit})
-        connect(field, &QLineEdit::textChanged, this, &MainWindow::invalidateBuild);
+        connect(field, &QLineEdit::textChanged, this, [this] {
+            const bool hadBuild = !m_runtime->executablePath().isEmpty() || !m_runtime->unavailableReason().isEmpty();
+            invalidateBuild();
+            if (hadBuild) updateGenerationUi();
+        });
     connect(m_runAction, &QAction::triggered, this, &MainWindow::runApplication);
     connect(m_stopAction, &QAction::triggered, m_runtime, &RuntimeLauncher::stop);
     connect(m_runtime, &RuntimeLauncher::standardOutput, this, &MainWindow::appendBuildLog);
@@ -1368,7 +1372,7 @@ void MainWindow::applyV2HistoryState(const QJsonObject &reply, const QJsonArray 
     updateProjectTitle();
     if (m_v2Mode && !isV2SemanticModified() && !m_v2Uncertain
         && m_v2Operation.isEmpty() && !m_v2Dialog && m_v2CompileState == V2CompileState::None) {
-        startV2Compile();
+        startV2Compile(V2CompileTrigger::LoadOrRestore);
     }
 }
 void MainWindow::undoV2() {
@@ -1442,23 +1446,17 @@ QString MainWindow::compileHint() const
         return m_v2CompileError;
     return projectHint(m_v2CompileErrorCode);
 }
-QString MainWindow::checkFailure() const
-{
-    // Nothing has gone wrong in a new project. Only say what to add.
-    const auto hint = m_v2CompileErrorCode.isEmpty() ? projectHint({}) : compileHint();
-    const bool empty = m_v2Accepted["readResult"].toObject()["nodes"].toArray().isEmpty();
-    return empty && m_v2CompileErrorCode.contains("NODE_COUNT") ? hint : tr("Check failed: %1").arg(hint);
-}
 
-void MainWindow::showCheckStatus(const QString &message)
+void MainWindow::showCheckStatus(const QString &message, bool guidance)
 {
     // A disk conflict still matters after editing the in-memory blueprint.
     m_v2CheckMessage = m_v2CompileErrorCode == QLatin1String("SOURCE_CHANGED") ? QString() : message;
+    m_v2CheckGuidance = guidance;
     statusBar()->showMessage(message);
-    m_v2View->setOperationStatus(message);
+    if (!guidance) m_v2View->setOperationStatus(message);
 }
 
-void MainWindow::startV2Compile(bool reportSuccess, std::function<void()> prepareExample) {
+void MainWindow::startV2Compile(V2CompileTrigger trigger, std::function<void()> prepareExample) {
     if (!m_v2Mode || isV2SemanticModified() || m_v2Uncertain || !m_v2Operation.isEmpty() || m_v2Dialog) {
         return;
     }
@@ -1487,8 +1485,8 @@ void MainWindow::startV2Compile(bool reportSuccess, std::function<void()> prepar
 
     PendingV2Compile pending;
     pending.prepareExample = std::move(prepareExample);
-    pending.reportSuccess = reportSuccess;
-    if (reportSuccess) showCheckStatus(tr("Checking generation capability…"));
+    pending.trigger = trigger;
+    if (trigger == V2CompileTrigger::UserCheck) showCheckStatus(tr("Checking generation capability…"));
     pending.compileSerial = ++m_v2CompileSerial;
     pending.projectEpoch = m_projectEpoch;
     pending.documentEpoch = m_v2DocumentEpoch;
@@ -1522,7 +1520,7 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
         return;
     }
 
-    const auto failCompile = [this](const QString &code, const QString &detail) {
+    const auto failCompile = [this, restoring = pending->trigger == V2CompileTrigger::LoadOrRestore](const QString &code, const QString &detail) {
         m_v2CompileContext.reset();
         m_v2ActiveGeneration.reset();
         m_v2ReviewContext.reset();
@@ -1537,9 +1535,15 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
         m_v2CompileState = V2CompileState::Failed;
         m_v2CompileErrorCode = code;
         m_v2CompileError = detail;
-        updateModePermissions();
         m_v2View->setFailureDetail(detail);
-        showCheckStatus(checkFailure());
+        updateModePermissions();
+        // An empty canvas is expected while starting a project. Keep the
+        // failed check for generation gating and report it on an explicit F5.
+        const auto nodes = m_v2Accepted.value("readResult").toObject().value("nodes");
+        const bool emptyDraft = restoring && code.contains("NODE_COUNT")
+            && nodes.isArray() && nodes.toArray().isEmpty() && m_v2Baseline["writable"].toBool();
+        const auto hint = code.isEmpty() ? projectHint({}) : compileHint();
+        showCheckStatus(emptyDraft ? hint : tr("Check failed: %1").arg(hint), emptyDraft);
         emit v2CompileFinished(false);
     };
 
@@ -1592,7 +1596,7 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
     m_v2CompileErrorCode.clear();
     m_v2LastGenerationError.clear();
     updateModePermissions();
-    if (pending->reportSuccess) showCheckStatus(tr("Check passed. The blueprint is ready for generation."));
+    if (pending->trigger == V2CompileTrigger::UserCheck) showCheckStatus(tr("Check passed. The blueprint is ready for generation."));
     if (pending->prepareExample) pending->prepareExample();
     emit v2CompileFinished(true);
 }
@@ -2007,7 +2011,7 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
         && m_v2Operation.isEmpty() && !m_v2Dialog) {
         startV2Catalog();
         if (m_v2CompileState == V2CompileState::None) {
-            startV2Compile(false, std::move(prepareExample));
+            startV2Compile(V2CompileTrigger::LoadOrRestore, std::move(prepareExample));
         }
     }
 }
@@ -2892,8 +2896,11 @@ void MainWindow::retranslateUi()
         showExampleReviewProgress();
     if (!m_v2CheckMessage.isEmpty() && (m_v2CompileContext || !m_v2CompileErrorCode.isEmpty())) {
         const auto previous = m_v2CheckMessage;
-        m_v2CheckMessage = !m_v2CompileErrorCode.isEmpty() ? checkFailure()
-            : tr("Check passed. The blueprint is ready for generation.");
+        if (m_v2CheckGuidance)
+            m_v2CheckMessage = compileHint();
+        else
+            m_v2CheckMessage = !m_v2CompileErrorCode.isEmpty() ? tr("Check failed: %1").arg(compileHint())
+                : tr("Check passed. The blueprint is ready for generation.");
         if (statusBar()->currentMessage() == previous) statusBar()->showMessage(m_v2CheckMessage);
         if (m_v2View->operationStatus() == previous) m_v2View->setOperationStatus(m_v2CheckMessage);
     }
@@ -2965,7 +2972,10 @@ void MainWindow::retranslateUi()
     m_toolbarExportAction->setText(tr("Export"));
     m_buildLog->setPlaceholderText(tr("Configure, build, and export output appears here."));
 
-    statusBar()->clearMessage();
+    // The check result was already translated above. Retire only messages
+    // that still belong to the previous language.
+    if (statusBar()->currentMessage() != m_v2CheckMessage)
+        statusBar()->clearMessage();
 }
 
 void MainWindow::setBuildToolConfiguration(const QString &cmakeExecutable,
@@ -3802,7 +3812,9 @@ void MainWindow::updateGenerationUi()
             : m_runAction->isEnabled() ? tr("Run or export the project")
             : checkFailed ? tooltip
             : !compiledReady ? tr("Save and check (F5)")
-            : !runIssue.isEmpty() ? tr("Export, or rebuild with Ninja to run it here")
+            : !runIssue.isEmpty() && m_runtime->requiresSingleConfigBuild()
+                ? tr("Export, or rebuild with Ninja to run it here")
+            : !runIssue.isEmpty() ? tr("Build this project before running it")
             : workspace.isEmpty() ? tr("Prepare output folders")
             : offline ? tr("Review the example files, then build")
             : tr("Review the generation plan, then build");

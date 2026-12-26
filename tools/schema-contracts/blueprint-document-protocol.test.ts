@@ -26,6 +26,21 @@ it("loads an approved baseline, previews without disk writes, saves and loads a 
   expect(readFileSync(join(dir,"blueprint.json"),"utf8")).toBe(text().replace('"Reading pipeline"','"changed"').replace('"温度"','"new"').replace('"可编辑显示名"','"output"'));
   expect(hash(await request("load",{directory:dir}))).toBe(hash(saved));
 }, 30000);
+it.each([
+  ["invalid UTF-8", Buffer.from([0xc3, 0x28])],
+  ["a UTF-8 BOM", Buffer.from("\ufeff{}")],
+] as const)("identifies %s on load without touching the file", async (_, bytes) => {
+  const dir = directory();
+  const file = join(dir, "blueprint.json");
+  writeFileSync(file, bytes);
+  const reply = await request("load", { directory: dir });
+  expect(reply.result).toMatchObject({ status: "failed", code: "ENCODING_INVALID", writeState: "not-written" });
+  expect(readFileSync(file)).toEqual(bytes);
+});
+it("keeps missing-file load failures distinct from encoding errors", async () => {
+  const reply = await request("load", { directory: join(directory(), "missing") });
+  expect(reply.result).toMatchObject({ status: "failed", code: "IO_ERROR", writeState: "not-written" });
+});
 it("keeps policy rejected directories viewable with no writable baseline", async () => {
   const dir=directory();writeFileSync(join(dir,"README.md"),"protected");const reply=await request("load",{directory:dir});
   expect(reply).toMatchObject({writable:false,readOnlyReason:"DIRECTORY_UNSUITABLE",readResult:{status:"read"}});expect(reply.result).not.toHaveProperty("sha256");

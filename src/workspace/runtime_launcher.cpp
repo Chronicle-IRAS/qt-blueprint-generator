@@ -67,8 +67,9 @@ bool buildsApplication(const QStringList &arguments)
     }
     return true;
 }
+}
 
-bool matchesBuild(const QString &source, const QString &build)
+RuntimeLauncher::BuildIssue RuntimeLauncher::checkBuild(const QString &source, const QString &build)
 {
     if (source.isEmpty() || build.isEmpty() || QFileInfo(source).fileName() != "generated-project"
         || source.compare(build, pathCase) == 0 || source.startsWith(build + '/', pathCase)
@@ -76,37 +77,45 @@ bool matchesBuild(const QString &source, const QString &build)
         || !WorkspaceIo::checkPath(source, "CMakeLists.txt", nullptr)
         || !QFileInfo(QDir(source).filePath("CMakeLists.txt")).isFile()
         || !WorkspaceIo::checkPath(build, "CMakeCache.txt", nullptr))
-        return false;
+        return BuildIssue::Unverified;
 
     // A multi-config build or a custom output directory can leave a stale
     // executable at the build root. Do not search other directories or guess.
     QFile cache(QDir(build).filePath("CMakeCache.txt"));
     if (!QFileInfo(cache).isFile() || cache.size() > 4 * 1024 * 1024 || !cache.open(QIODevice::ReadOnly))
-        return false;
+        return BuildIssue::Unverified;
     bool foundSource = false;
     bool foundProject = false;
+    bool unsupportedLayout = false;
     while (!cache.atEnd()) {
         const auto line = cache.readLine().trimmed();
         if (line.startsWith("CMAKE_HOME_DIRECTORY:INTERNAL=")) {
             const auto home = QString::fromUtf8(line.mid(line.indexOf('=') + 1));
             if (foundSource || QDir::fromNativeSeparators(home).compare(source, pathCase) != 0)
-                return false;
+                return BuildIssue::Unverified;
             foundSource = true;
         } else if (line.startsWith("CMAKE_PROJECT_NAME:STATIC=")) {
             if (foundProject || line != "CMAKE_PROJECT_NAME:STATIC=GeneratedBlueprint")
-                return false;
+                return BuildIssue::Unverified;
             foundProject = true;
         } else if (line.startsWith("CMAKE_CONFIGURATION_TYPES:")
                    || line.startsWith("CMAKE_RUNTIME_OUTPUT_DIRECTORY")
                    || line.startsWith("EXECUTABLE_OUTPUT_PATH:")
                    || line.startsWith("CMAKE_EXECUTABLE_SUFFIX:")
                    || line.startsWith("CMAKE_EXECUTABLE_PREFIX:")) {
-            return false;
+            // Only recommend another generator for a cache that belongs to this project.
+            const auto equals = line.indexOf('=');
+            if (equals < 0 || equals + 1 == line.size())
+                return BuildIssue::Unverified;
+            unsupportedLayout = true;
         }
     }
-    return foundSource && foundProject && cache.error() == QFile::NoError;
+    if (!foundSource || !foundProject || cache.error() != QFile::NoError)
+        return BuildIssue::Unverified;
+    return unsupportedLayout ? BuildIssue::UnsupportedLayout : BuildIssue::None;
 }
 
+namespace {
 // As in WorkspaceIo, assume a local single-writer workspace. Check links,
 // identity and bytes again after the user confirms and immediately before launch.
 QByteArray fingerprint(const QString &path)
@@ -157,7 +166,7 @@ void RuntimeLauncher::invalidate()
 {
     m_executable.clear();
     m_fingerprint.clear();
-    m_unavailable = nullptr;
+    m_buildIssue = BuildIssue::None;
 }
 
 bool RuntimeLauncher::recordBuild(const BuildRequest &request, const BuildResult &result, QString *error)
@@ -169,19 +178,27 @@ bool RuntimeLauncher::recordBuild(const BuildRequest &request, const BuildResult
     if (!result.success || !result.configureStarted || result.configureExitCode != 0
         || !result.buildStarted || result.buildExitCode != 0 || !buildsApplication(request.buildArguments))
         return WorkspaceIo::fail(error, tr("Build the generated application successfully before running it."));
-    const auto unavailable = [&](const char *reason) {
-        m_unavailable = reason;
-        return WorkspaceIo::fail(error, tr(reason));
-    };
     const auto build = checkedDirectory(request.buildDirectory);
-    if (!matchesBuild(checkedDirectory(request.sourceDirectory), build))
-        return unavailable(QT_TR_NOOP("The editor can only run a single-configuration build with the default output path. Set the generator to Ninja in Advanced settings, choose a new build directory and rebuild."));
+    m_buildIssue = checkBuild(checkedDirectory(request.sourceDirectory), build);
+    if (m_buildIssue != BuildIssue::None)
+        return WorkspaceIo::fail(error, unavailableReason());
     const QString path = QDir(build).filePath(executableName);
     m_fingerprint = fingerprint(path);
-    if (m_fingerprint.isEmpty())
-        return unavailable(QT_TR_NOOP("Could not verify generated_app in the build directory. Rebuild before running."));
+    if (m_fingerprint.isEmpty()) {
+        m_buildIssue = BuildIssue::Unverified;
+        return WorkspaceIo::fail(error, unavailableReason());
+    }
     m_executable = path;
     return true;
+}
+
+QString RuntimeLauncher::unavailableReason() const
+{
+    if (requiresSingleConfigBuild())
+        return tr("The editor can only run a single-configuration build with the default output path. Set the generator to Ninja in Advanced settings, choose a new build directory and rebuild.");
+    if (m_buildIssue == BuildIssue::Unverified)
+        return tr("Could not verify generated_app in the build directory. Rebuild before running.");
+    return {};
 }
 
 bool RuntimeLauncher::start(QString *error)

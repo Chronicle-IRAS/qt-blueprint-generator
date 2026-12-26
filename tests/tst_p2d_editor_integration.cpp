@@ -651,11 +651,60 @@ private slots:
         // An empty canvas is a start, not a failed check.
         QCOMPARE(w.statusBar()->currentMessage(),
                  "Keep one Start and one End node, connect the steps and press F5.");
-        QVERIFY(!w.findChild<QLabel *>("v2OperationStatus")->text().contains("Check failed"));
+        auto *operation = w.findChild<QLabel *>("v2OperationStatus");
+        QVERIFY(operation && !operation->text().contains("Check failed"));
+        auto *check = w.findChild<QAction *>("saveAndCheckAction");
+        QVERIFY(check && check->isEnabled());
+        QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+        check->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(!checked.first().first().toBool());
+        QVERIFY(operation->text().contains("Check failed"));
+        QVERIFY(operation->text().contains("F5"));
+    }
+
+    void diskChangedDuringCheckKeepsReloadAdvice()
+    {
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        copyQtProject(project);
+        MainWindow w;
+        configure(w);
+        QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+        w.show();
+        w.openV2Project(project.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(checked.takeFirst().first().toBool());
+
+        const auto file = project.filePath("blueprint.json");
+        const auto changed = readBytes(file) + "\n";
+        auto *check = w.findChild<QAction *>("saveAndCheckAction");
+        QVERIFY(check && check->isEnabled());
+        check->trigger();
+        // Change the file after the preflight, before Qt can deliver the compile reply.
+        QCOMPARE(checked.size(), 0);
+        writeBytes(file, changed);
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(!checked.first().first().toBool());
+        QVERIFY(!w.isV2GenerationAvailable());
+        QVERIFY(w.v2CompileError().contains("Explicitly reload"));
+        const auto message = w.statusBar()->currentMessage();
+        QVERIFY2(message.contains(w.v2CompileError()), qPrintable(message));
+        auto *status = w.findChild<QLabel *>("v2OperationStatus");
+        QVERIFY(status && status->text().contains(w.v2CompileError()));
+        QCOMPARE(readBytes(file), changed);
+    }
+
+    void finishedBuildThatCannotRunSaysWhatToChange_data()
+    {
+        QTest::addColumn<bool>("multiConfig");
+        QTest::newRow("multi-config") << true;
+        QTest::newRow("missing executable") << false;
     }
 
     void finishedBuildThatCannotRunSaysWhatToChange()
     {
+        QFETCH(bool, multiConfig);
         QTemporaryDir project, output;
         QVERIFY(project.isValid() && output.isValid());
         copyQtProject(project);
@@ -672,7 +721,7 @@ private slots:
         QVERIFY(run && next && runtime);
         QCOMPARE(run->toolTip(), "Build this project before running it");
 
-        // What CMake leaves behind when it uses Visual Studio, its default on many Windows computers.
+        // A multi-config build needs different advice from a missing single-config executable.
         BuildRequest request;
         request.sourceDirectory = output.filePath("generated-project");
         request.buildDirectory = output.filePath("build");
@@ -680,19 +729,32 @@ private slots:
         writeBytes(request.sourceDirectory + "/CMakeLists.txt", "project(GeneratedBlueprint)\n");
         writeBytes(request.buildDirectory + "/CMakeCache.txt",
                    "CMAKE_HOME_DIRECTORY:INTERNAL=" + request.sourceDirectory.toUtf8()
-                   + "\nCMAKE_PROJECT_NAME:STATIC=GeneratedBlueprint\nCMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n");
+                   + "\nCMAKE_PROJECT_NAME:STATIC=GeneratedBlueprint\n"
+                   + (multiConfig ? "CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n" : "CMAKE_GENERATOR:INTERNAL=Ninja\n"));
         BuildResult built;
         built.success = built.configureStarted = built.buildStarted = true;
         built.configureExitCode = built.buildExitCode = 0;
         QVERIFY(!runtime->recordBuild(request, built));
         emit w.findChild<BuildService *>()->finished(built);
         QVERIFY(!run->isEnabled());
-        QVERIFY2(run->toolTip().contains("Set the generator to Ninja"), qPrintable(run->toolTip()));
-        QCOMPARE(next->text(), "Next: Export, or rebuild with Ninja to run it here");
+        auto *summary = w.findChild<QLabel *>("buildProjectSummary");
+        QVERIFY(summary);
+        if (multiConfig) {
+            QVERIFY2(run->toolTip().contains("Set the generator to Ninja"), qPrintable(run->toolTip()));
+            QCOMPARE(next->text(), "Next: Export, or rebuild with Ninja to run it here");
+        } else {
+            QVERIFY2(run->toolTip().contains("Could not verify generated_app"), qPrintable(run->toolTip()));
+            QVERIFY2(!next->text().contains("Ninja"), qPrintable(next->text()));
+            QVERIFY(!summary->text().contains("Ninja"));
+        }
 
-        // The advice belongs to that build only.
+        // The advice belongs to that build only, including all visible labels.
         w.findChild<QLineEdit *>("buildDirectoryEdit")->setText(output.filePath("another"));
         QVERIFY(runtime->unavailableReason().isEmpty());
+        QCOMPARE(run->toolTip(), "Build this project before running it");
+        QVERIFY(!next->text().contains("Ninja"));
+        QVERIFY(!next->toolTip().contains("Ninja"));
+        QVERIFY(!summary->text().contains("Ninja"));
     }
 
     void newProjectSuggestsAUsableParentFolder()
