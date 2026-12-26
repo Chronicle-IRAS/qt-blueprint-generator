@@ -1503,7 +1503,7 @@ void MainWindow::finishV2Compile(const QJsonObject &reply, const QString &error,
         const auto nodes = m_v2Accepted.value("readResult").toObject().value("nodes");
         const bool emptyDraft = restoring && code.contains("NODE_COUNT")
             && nodes.isArray() && nodes.toArray().isEmpty() && m_v2Baseline["writable"].toBool();
-        const auto hint = projectHint(code);
+        const auto hint = code.isEmpty() ? projectHint({}) : compileHint();
         showCheckStatus(emptyDraft ? hint : tr("Check failed: %1").arg(hint), emptyDraft);
         emit v2CompileFinished(false);
     };
