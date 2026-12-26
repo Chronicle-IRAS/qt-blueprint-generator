@@ -640,8 +640,15 @@ private slots:
             auto *button = window.findChild<QPushButton *>(buttonName);
             QVERIFY(button && button->isVisible() && button->isEnabled());
         }
-        for (auto action : {"toolbarBuildAction", "toolbarExportAction", "runGeneratedAction"})
-            QVERIFY(!window.findChild<QAction *>(action)->isEnabled());
+        const auto repair = MainWindow::tr("Keep one Start and one End node, connect the steps and press F5.");
+        QCOMPARE(window.findChild<QLabel *>("generationStatus")->toolTip(), repair);
+        for (auto name : {"toolbarBuildAction", "toolbarExportAction", "runGeneratedAction",
+                          "generateSelectedNodeAction", "generationPlanAction", "resumeReviewAction",
+                          "prepareOutputAction"}) {
+            auto *action = window.findChild<QAction *>(name);
+            QVERIFY(action && !action->isEnabled());
+            QCOMPARE(action->toolTip(), repair);
+        }
         QVERIFY(!window.findChild<QPushButton *>("buildProjectButton")->isEnabled());
         QVERIFY(!window.findChild<QPushButton *>("exportProjectButton")->isEnabled());
         QVERIFY(window.findChild<QLabel *>("buildProjectSummary")->text().contains(name));
@@ -856,6 +863,53 @@ private slots:
             check("workspacePathEdit", "browseWorkspaceButton", "Workspace root");
             check("buildDirectoryEdit", "buildDirectoryEditBrowse", "Build directory");
             check("exportTargetEdit", "exportTargetEditBrowse", "Empty export directory");
+        }
+    }
+
+    void advancedOutputFitsShortOfflineWindow()
+    {
+        QTemporaryDir parent;
+        QVERIFY(parent.isValid());
+        MainWindow window;
+        window.resize(1024, 640);
+        window.show();
+        window.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY), 25000);
+        QSignalSpy compiled(&window, &MainWindow::v2CompileFinished);
+        window.openOfflineExample(parent.path());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+        QVERIFY(compiled.first().first().toBool());
+
+        auto *dock = window.findChild<QDockWidget *>("buildExportDock");
+        auto *options = window.findChild<QPushButton *>("advancedBuildButton");
+        auto *area = window.findChild<QScrollArea *>("buildFormScrollArea");
+        auto *log = window.findChild<QPlainTextEdit *>("buildLog");
+        auto *add = window.findChild<QPushButton *>("v2AddNodeButton");
+        auto *prepare = window.findChild<QAction *>("prepareOutputAction");
+        QVERIFY(dock && options && area && log && add && prepare);
+        QVERIFY(!prepare->isEnabled());
+        dock->show();
+        for (const auto *language : {"zh_CN", "en"}) {
+            QVERIFY(window.setLanguage(language));
+            QCOMPARE(prepare->toolTip(), MainWindow::tr("The offline example uses its own output folders."));
+            QVERIFY(!add->isEnabled());
+            QCOMPARE(add->toolTip(), language == QStringLiteral("zh_CN")
+                ? QStringLiteral("请先在节点库中选择一种节点。")
+                : QStringLiteral("Select a node type in the library first."));
+            QTRY_VERIFY(options->isVisible());
+            QTest::mouseClick(options, Qt::LeftButton);
+            QTRY_VERIFY(area->isVisible() && area->verticalScrollBar()->maximum() > 0);
+            auto *viewport = area->viewport();
+            for (const auto *name : {"workspacePathEdit", "buildDirectoryEdit", "exportTargetEdit"}) {
+                auto *field = window.findChild<QLineEdit *>(name);
+                QVERIFY(field);
+                auto *row = field->parentWidget();
+                QTRY_VERIFY(viewport->rect().contains(QRect(row->mapTo(viewport, QPoint()), row->size())));
+            }
+            QTRY_VERIFY(window.minimumSizeHint().height() <= 640);
+            QVERIFY(window.width() <= 1024 && window.height() <= 640);
+            QVERIFY(log->isVisible() && log->height() >= log->minimumHeight());
+            QTest::mouseClick(options, Qt::LeftButton);
+            QTRY_VERIFY(!area->isVisible());
         }
     }
 

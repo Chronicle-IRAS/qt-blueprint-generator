@@ -731,8 +731,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_buildForm->addRow(tr("CMake executable"), m_cmakeExecutableEdit);
     m_buildForm->addRow(tr("Configure arguments"), m_configureArgumentsEdit);
     auto *buildFormContents = new QWidget(buildWidget);
-    m_buildForm->setContentsMargins(EditorTheme::SpaceSmall, EditorTheme::SpaceSmall,
-                                   EditorTheme::SpaceSmall, EditorTheme::SpaceSmall);
+    m_buildForm->setContentsMargins(EditorTheme::SpaceSmall, 0, EditorTheme::SpaceSmall, 0);
     m_buildForm->setSpacing(EditorTheme::SpaceMedium);
     m_buildForm->setVerticalSpacing(EditorTheme::SpaceSmall);
     m_buildForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
@@ -744,7 +743,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_buildFormScroll->setWidget(buildFormContents);
     buildLayout->setContentsMargins(EditorTheme::SpaceMedium, EditorTheme::SpaceSmall,
                                     EditorTheme::SpaceMedium, EditorTheme::SpaceSmall);
-    buildLayout->setSpacing(EditorTheme::SpaceMedium);
+    buildLayout->setSpacing(EditorTheme::SpaceSmall);
     auto *summaryRow = new QHBoxLayout;
     m_buildSummary = new QLabel(buildWidget);
     m_buildSummary->setObjectName("buildProjectSummary");
@@ -771,7 +770,6 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     summaryRow->addWidget(m_openProjectFolder);
     summaryRow->addWidget(m_copyProjectPath);
     buildLayout->addLayout(summaryRow);
-    buildLayout->addWidget(m_buildFormScroll);
     auto *buttons = new QHBoxLayout;
     m_buildProjectButton = new QPushButton(tr("Build"), buildWidget);
     m_buildProjectButton->setObjectName(QStringLiteral("buildProjectButton"));
@@ -819,9 +817,11 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_advancedBuild->setObjectName(QStringLiteral("advancedBuildButton"));
     m_advancedBuild->setCheckable(true);
     buttons->addWidget(m_advancedBuild);
-    const auto showOptions = [this](bool expanded) {
+    const auto showOptions = [this, buildLayout](bool expanded) {
         m_buildFormScroll->setVisible(expanded);
-        if (!expanded) m_buildFormScroll->verticalScrollBar()->setValue(0);
+        // Apply the measured directory rows before the dock requests space for all settings.
+        if (expanded) buildLayout->activate();
+        else m_buildFormScroll->verticalScrollBar()->setValue(0);
     };
     connect(m_advancedBuild, &QPushButton::toggled, this, showOptions);
     showOptions(false);
@@ -836,7 +836,11 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_buildLog->setPlaceholderText(tr("Configure, build, and export output appears here."));
     m_buildLog->setMaximumBlockCount(10000);
     m_logHighlight = new EditorChrome::LogHighlight(m_buildLog->document());
-    buildLayout->addWidget(m_buildLog);
+    // Keep the directory rows and the log visible together on short screens.
+    auto *outputRow = new QHBoxLayout;
+    outputRow->addWidget(m_buildFormScroll, 2);
+    outputRow->addWidget(m_buildLog, 1);
+    buildLayout->addLayout(outputRow);
     m_buildDock->setWidget(buildWidget);
     addDockWidget(Qt::BottomDockWidgetArea, m_buildDock);
     m_buildDock->hide();
@@ -3740,6 +3744,7 @@ void MainWindow::updateGenerationUi()
             : m_v2Uncertain ? tr("Reopen the project to verify the saved files")
             : m_v2CompileState == V2CompileState::Compiling ? tr("Checking the blueprint…")
             : m_runAction->isEnabled() ? tr("Run or export the project")
+            : m_v2CompileState == V2CompileState::Failed && !tooltip.isEmpty() ? tooltip
             : !compiledReady ? tr("Save and check (F5)")
             : workspace.isEmpty() ? tr("Prepare output folders")
             : offline ? tr("Review the example files, then build")
@@ -3751,6 +3756,9 @@ void MainWindow::updateGenerationUi()
         m_nextStep->setText(tr("Next: %1").arg(next));
         m_nextStep->setToolTip(next);
         m_checkAction->setToolTip(m_checkAction->isEnabled() ? tr("Save and check the blueprint (F5)") : next);
+        m_prepareOutputAction->setToolTip(m_offlineProject
+            ? tr("The offline example uses its own output folders.")
+            : m_prepareOutputAction->isEnabled() ? m_prepareOutputAction->text() : next);
         m_planAction->setToolTip(m_planAction->isEnabled() ? tr("Choose modules and confirm before generation") : next);
         m_generateAction->setToolTip(m_generateAction->isEnabled() ? tr("Generate the selected module only")
             : canStart ? tr("Select a logic module or page first") : next);
@@ -3766,6 +3774,7 @@ void MainWindow::updateGenerationUi()
         m_generationStatus->setToolTip(tooltip);
         return;
     }
+    m_prepareOutputAction->setToolTip(tr("Open a project to prepare its output folders."));
     m_buildSummary->setText(tr("Open a project or choose a workspace in Advanced settings."));
     m_generationStatus->setToolTip({});
     m_generateAction->setEnabled(false);

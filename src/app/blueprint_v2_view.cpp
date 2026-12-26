@@ -2928,7 +2928,8 @@ void BlueprintV2View::updateNodeLibraryVisibilityAndState()
     }
     const bool available = !m_catalogNodes.isEmpty() || (m_hasEditorState && m_topologyEditable);
     m_libraryToggle->setVisible(available && m_hasDocument);
-    m_libraryGuide->setText(libraryHint(selectedLibraryTypeId()));
+    const QString typeId = selectedLibraryTypeId();
+    m_libraryGuide->setText(libraryHint(typeId));
     const bool shouldShow = available && m_libraryToggle->isChecked();
     const bool wasVisible = m_nodeLibraryPanel->isVisibleTo(this);
     m_nodeLibraryPanel->setVisible(shouldShow);
@@ -2949,7 +2950,25 @@ void BlueprintV2View::updateNodeLibraryVisibilityAndState()
         m_libraryTree->setDragEnabled(editable && hasUnit);
     }
     if (m_addNodeButton) {
-        m_addNodeButton->setEnabled(editable && hasUnit && !selectedLibraryTypeId().isEmpty());
+        m_addNodeButton->setEnabled(editable && hasUnit && !typeId.isEmpty());
+        const auto *firstGroup = m_libraryTree->topLevelItem(0);
+        QString hint;
+        if (m_busy)
+            hint = tr("Wait for the current operation to finish.");
+        else if (!editable)
+            hint = tr("This blueprint does not allow adding nodes.");
+        else if (!hasUnit)
+            hint = tr("Choose a project with a single editable unit.");
+        else if (m_catalogNodes.isEmpty())
+            hint = tr("No node types available");
+        else if (!firstGroup || firstGroup->childCount() == 0)
+            hint = tr("Clear the search or choose another category.");
+        else if (typeId.isEmpty())
+            hint = tr("Select a node type in the library first.");
+        else
+            hint = tr("Add the selected node to the canvas.");
+        m_addNodeButton->setToolTip(hint);
+        m_addNodeButton->setAccessibleDescription(hint);
     }
 }
 

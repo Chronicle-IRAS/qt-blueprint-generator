@@ -193,6 +193,12 @@ Drag a node from the library or right-click the canvas.</source><translation>添
         <message><source>Edit properties…</source><translation>编辑属性…</translation></message>
         <message><source>Node Library</source><translation>节点库</translation></message>
         <message><source>Add to Canvas</source><translation>添加到画布</translation></message>
+        <message><source>Wait for the current operation to finish.</source><translation>请等待当前操作完成。</translation></message>
+        <message><source>This blueprint does not allow adding nodes.</source><translation>当前蓝图不允许添加节点。</translation></message>
+        <message><source>Choose a project with a single editable unit.</source><translation>请选择只有一个可编辑单元的工程。</translation></message>
+        <message><source>Clear the search or choose another category.</source><translation>请清空搜索或选择其他分类。</translation></message>
+        <message><source>Select a node type in the library first.</source><translation>请先在节点库中选择一种节点。</translation></message>
+        <message><source>Add the selected node to the canvas.</source><translation>将选中的节点添加到画布。</translation></message>
         <message><source>Properties</source><translation>属性</translation></message>
         <message><source>General</source><translation>常规</translation></message>
         <message><source>Search nodes…</source><translation>搜索节点…</translation></message>
@@ -499,6 +505,8 @@ Read-only snapshot
         <message><source>Local project ready to build. No AI requests were sent.</source><translation>本地工程已就绪，可以构建。未发送 AI 请求。</translation></message>
         <message><source>Save and check</source><translation>保存并检查</translation></message>
         <message><source>Prepare output folders...</source><translation>准备输出目录…</translation></message>
+        <message><source>The offline example uses its own output folders.</source><translation>离线示例使用自带的输出目录。</translation></message>
+        <message><source>Open a project to prepare its output folders.</source><translation>请先打开工程，再为它准备输出目录。</translation></message>
         <message><source>Run...</source><translation>运行…</translation></message>
         <message><source>Stop</source><translation>停止</translation></message>
         <message><source>Generation plan...</source><translation>生成计划…</translation></message>
