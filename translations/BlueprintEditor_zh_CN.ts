@@ -485,7 +485,6 @@ Read-only snapshot
         <message><source>No recent projects</source><translation>暂无最近的工程</translation></message>
         <message><source>Recent projects</source><translation>最近的工程</translation></message>
         <message><source>Choose separate build and export folders. Neither folder can contain the other.</source><translation>构建目录和导出目录必须分开，不能相同或互相包含。</translation></message>
-        <message><source>Cannot start CMake. Check the executable name or enter its full path.</source><translation>无法启动 CMake。请检查程序名或填写可执行文件的完整路径。</translation></message>
         <message><source>Enter cmake or the full path to the CMake executable.</source><translation>请填写 cmake 或 CMake 可执行文件的完整路径。</translation></message>
         <message><source>Remove the reserved CMake option. Use the directory fields for source and build paths.</source><translation>请移除 CMake 保留参数。源码和构建路径由上方的目录设置指定。</translation></message>
         <message><source>Open export folder</source><translation>打开导出目录</translation></message>
@@ -735,15 +734,30 @@ Read-only snapshot
         <message><source>Copy path</source><translation>复制路径</translation></message>
         <message><source>Open folder</source><translation>打开目录</translation></message>
         <message><source>Advanced settings</source><translation>高级设置</translation></message>
-        <message><source>Check the CMake executable in Advanced settings.
-</source><translation>请在高级设置中检查 CMake 可执行文件。
+        <message><source>Cannot start CMake. Check the CMake executable in Advanced settings. Install CMake 3.22 or later and enter the full path to cmake.
+</source><translation>无法启动 CMake。请安装或升级到 CMake 3.22 及以上版本，在高级设置中填写 CMake 可执行文件的完整路径。
 </translation></message>
-        <message><source>Install a C++ compiler and build tool, add them to PATH and select a matching generator.
-</source><translation>请安装 C++ 编译器和构建工具，将它们加入 PATH 并选择匹配的生成器。
+        <message><source>Upgrade to CMake 3.22 or later. Check cmake --version and select the new executable in Advanced settings.
+</source><translation>请升级到 CMake 3.22 或更高版本。用 cmake --version 核对版本，在高级设置中选择新的 CMake 可执行文件。
 </translation></message>
-        <message><source>Qt 6 was not found. Set Qt installation in Advanced settings.
-</source><translation>未找到 Qt 6，请在高级设置中指定 Qt 安装目录。
+        <message><source>CMake cached a different source or generator. Choose a new empty build directory and retry.
+</source><translation>构建缓存使用了其他工程或生成器。请改用新的空构建目录，再次构建。
 </translation></message>
+        <message><source>Unknown generator. Run cmake --help for available names and enter one name, such as Ninja.
+</source><translation>生成器名称无效。运行 cmake --help 查看可选名称，填写其中一个，例如 Ninja。
+</translation></message>
+        <message><source>Build tool unavailable. Install the selected generator's tool and add it to PATH. For Ninja, check ninja --version and restart the editor.
+</source><translation>找不到构建工具。请安装所选生成器对应的工具，并将其目录加入 PATH。使用 Ninja 时，运行 ninja --version 检查后重启编辑器。
+</translation></message>
+        <message><source>Qt 6 was not found or is incomplete. Set Qt installation to the matching kit root containing lib/cmake/Qt6. Check Qt Widgets and Qt Test.
+</source><translation>未找到 Qt 6 或组件不齐。请将 Qt 安装目录设为与编译器匹配、含 lib/cmake/Qt6 的套件根目录，并检查 Qt Widgets 和 Qt Test。
+</translation></message>
+        <message><source>Install a C++ compiler matching your Qt kit and add it to PATH. For MinGW, check g++ --version and restart the editor.
+</source><translation>请安装与 Qt 套件匹配的 C++ 编译器，将其目录加入 PATH。使用 MinGW 时，运行 g++ --version 检查后重启编辑器。
+</translation></message>
+        <message><source>Use CMake 3.22 or later from PATH, or enter its full executable path.</source><translation>使用 PATH 中的 CMake 3.22 或更高版本，也可填写可执行文件的完整路径。</translation></message>
+        <message><source>For Ninja, add the directory containing ninja to PATH before opening the editor.</source><translation>使用 Ninja 时，请先将其所在目录加入 PATH，再打开编辑器。</translation></message>
+        <message><source>Choose the Qt 6 kit root containing lib/cmake/Qt6/Qt6Config.cmake.</source><translation>选择含有 lib/cmake/Qt6/Qt6Config.cmake 的 Qt 6 套件根目录。</translation></message>
         <message><source>Qt installation</source><translation>Qt 安装目录</translation></message>
         <message><source>Generator</source><translation>生成器</translation></message>
         <message><source>Enter a CMake generator name such as Ninja, without command-line options.</source><translation>请填写 CMake 生成器名称，例如 Ninja，无需添加命令行参数。</translation></message>

@@ -269,6 +269,7 @@ private:
     void finishAbortedWorkspaceOperationClick();
     bool prepareWorkspaceOperation();
     void focusOutputField(QLineEdit *field);
+    void reportBuildFailure(const BuildResult &result);
     void reportOutputIssue(QLineEdit *field, const QString &message);
     bool validateOutputDirectories(QLineEdit *destination);
     void clearCompletedExport();

@@ -93,7 +93,7 @@ ctest --test-dir $buildRoot -C Debug --output-on-failure
 
 正常情况下会运行全部已注册的 CTest。测试使用 Fake AI 或离线网络替身，不读取真实 API 密钥，也不会产生模型费用。人工真实集成程序从不注册为 CTest。
 
-正式编辑器和测试都需要 Reader。若提示 `Blueprint Reader unavailable`，先用 `node -v` 核对版本，重新执行上面的 npm 安装及 CMake 配置、构建命令。若切换了 Node 安装路径，在配置命令中加上 `-U BLUEPRINT_NODE_EXECUTABLE`。运行时请保留可执行文件旁的 `v2-reader` 目录，并确保 PATH 中能找到 Node。
+正式编辑器和测试都需要 Reader。若提示 `Blueprint Reader unavailable`，先用 `node -v` 核对版本，重新执行上面的 npm 安装及 CMake 配置、构建命令。若切换了 Node 安装路径，在配置命令中加上 `-U BLUEPRINT_NODE_EXECUTABLE`。源码构建版需要保留可执行文件旁的 `v2-reader` 目录，并确保 PATH 中能找到 Node。第 4.1 节的独立预览包自带 Node。
 
 仅构建 C++ 库时，可使用独立构建目录跳过 Reader。该模式不提供编辑器或回归测试。
 
@@ -111,13 +111,32 @@ cmake --build $buildRoot
 
 ### 4.1 在 Windows 上生成可直接启动的预览版
 
-在已配置的构建目录上执行以下命令。构建会调用 Qt 的 `windeployqt`，复制编辑器、Qt 运行库和插件、Node 及 Reader，并用随附的 Node 验证 Reader 能读取目录。
+参见[Windows 预览版复验记录与截图](releases/p2e6-windows.md)。组织试用时，观察员可下载[离线计时表](first-use-trial.html)或使用[空白记录表](first-use-trial.md)。
+
+在已配置的 Windows 构建目录中运行以下命令。
 
 ```powershell
 cmake --build $buildRoot --target stage_windows_editor
 ```
 
-首次输出到 `$buildRoot/windows-preview`，已有预览版时会新建带时间戳的目录。按构建日志末尾的路径启动 `BlueprintEditor.exe`，请保留整个目录。预览版打开和编辑蓝图无需单独设置 Node 的 PATH。构建生成的应用仍需要本机安装 CMake、编译器、Qt 开发包和构建工具。使用本节开头配置好的 PowerShell 环境时，可先设置 `$env:CMAKE_GENERATOR = 'Ninja'` 和 `$env:CMAKE_PREFIX_PATH = $qtRoot`，再启动预览版。
+目标使用 `windeployqt` 部署 Qt 运行库和 Windows 插件，在新目录里重新生成 Reader，并附带 Node 和[双语上手说明](windows-preview.md)。打包前的自检只在子进程中保留 Windows 系统 PATH，临时隔离编辑器设置，加载 Windows Schannel TLS 插件，启动原生 Qt 主窗口（不在屏幕显示）并用随包 Reader 读取内置节点库。它不打开用户工程，也不调用 AI。
+
+Reader 只部署编译后的脚本、两个运行时 schema 和 `tools/schema-contracts/reader-runtime-files.json` 中列出的依赖文件与许可证。更新锁定的依赖版本后，请复核 `ajv/dist/2020.js` 实际加载的文件，并重跑 Reader 测试和解压自检。
+
+首次输出为 `$buildRoot/windows-preview` 和 `$buildRoot/windows-preview.zip`。如果目录或 ZIP 已存在，新包会附带时间戳。请按日志中的实际文件名和 SHA256 核对。完整解压 ZIP，先读 `START-HERE.md`，再双击 `BlueprintEditor.exe`。预览版可直接编辑蓝图和打开离线示例，无需额外安装 Node。
+
+复验 ZIP 时，在仓库根目录运行以下命令。请把 `$zip` 换成日志中的实际路径。命令使用新的临时目录，保留解压后的文件供检查。
+
+```powershell
+$zip = Join-Path $buildRoot 'windows-preview.zip'
+Get-FileHash -LiteralPath $zip -Algorithm SHA256
+$checkRoot = Join-Path $buildRoot ("unpacked-" + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath $zip -DestinationPath $checkRoot
+$preview = Join-Path $checkRoot ([IO.Path]::GetFileNameWithoutExtension($zip))
+cmake "-Dpreview=$preview" -P cmake/CheckWindowsEditor.cmake
+```
+
+若提示文件缺失，请检查整个 ZIP 是否完整解压。若自检失败，请核对 Qt 平台插件、编译器运行库、可写临时目录和随包 Reader，查看第 3 节的开发环境说明后重新打包。启动检查只验证编辑器和 Reader。构建生成的应用仍需本机安装 CMake、编译器、Qt 开发包和构建工具。可在第 3 节的 PowerShell 窗口中设置 `$env:CMAKE_GENERATOR = 'Ninja'` 和 `$env:CMAKE_PREFIX_PATH = $qtRoot`，再启动预览版。
 
 ## 5. 编辑蓝图
 
@@ -324,6 +343,17 @@ Qt 的 `bin` 与构建所用 Qt 版本、编译器及架构必须匹配。带 UI
 点击 **导出**。如果还没有指定导出目录，请在弹出的窗口中选择一个空文件夹。也可以提前在 **高级设置** 中填好路径。请为构建和导出选择两个独立的目录，避免一个包含另一个。若目标里已有文件，编辑器会保留原文件并选中路径，方便另选空目录。如果提示工作区正忙或导出期间发生变化，请等另一窗口完成保存，核对文件后再重试。
 
 目录有误、CMake 无法启动或配置参数使用了保留选项时，面板会展开 **高级设置** 并定位到需要修改的字段。可执行文件填 `cmake` 或完整路径。工具会自动提供 `-S` 和 `-B`，请从配置参数中移除它们。
+
+遇到以下配置错误时，先根据日志最后一条提示解决工具问题，再重新构建。编辑器会保留原来的参数。更改 PATH 后需从更新过的终端重启。
+
+| 现象 | 处理方法 |
+| --- | --- |
+| CMake 无法启动或版本过低 | 运行 `cmake --version`，确认版本至少为 3.22。必要时在 CMake 可执行文件一栏填写 `cmake.exe` 的完整路径。 |
+| 不认识生成器名称 | 运行 `cmake --help` 查看可用名称。在生成器栏中填写名称，例如 `Ninja`。 |
+| 找不到构建工具 | 使用 Ninja 时，检查 `ninja --version`。请将包含 `ninja.exe` 的目录加入 PATH。 |
+| 找不到 C++ 编译器 | 安装与 Qt 套件匹配的编译器。MinGW 可用 `g++ --version` 检查，确认编译器的 `bin` 目录在 PATH 中。 |
+| 找不到 Qt 6 或组件 | 核对 Qt 安装目录下是否有 `lib/cmake/Qt6/Qt6Config.cmake`，并检查 Widgets 和 Test 开发组件。 |
+| 缓存使用了其他工程或生成器 | 改用新的空构建目录，原目录和产物可以保留。 |
 
 导出成功后，点击 **打开导出目录** 查看结果。更换工作区、导出路径或工程后，这个按钮会隐藏。导出的工程可独立构建和运行。以下命令中的 `$runtimeExport` 指向导出目录本身。
 

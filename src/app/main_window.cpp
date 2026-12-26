@@ -1082,26 +1082,10 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
         m_pendingBuild.reset();
         updateModePermissions();
         m_openBuildFolder->setVisible(result.success && !m_lastBuildDirectory.isEmpty());
-        if (result.cmakeFailedToStart && !m_lastBuildDirectory.isEmpty()) {
-            appendBuildLog(tr("Build failed: %1\n").arg(result.error));
-            reportOutputIssue(m_cmakeExecutableEdit, tr("Cannot start CMake. Check the executable name or enter its full path."));
-            return;
-        }
-        if (!result.success) {
-            m_buildDock->show();
-            m_advancedBuild->setChecked(true);
-            const auto reported = [&result](const QString &token) {
-                return result.standardOutput.contains(token) || result.standardError.contains(token);
-            };
-            if (result.cmakeFailedToStart)
-                appendBuildLog(tr("Check the CMake executable in Advanced settings.\n"));
-            else if (reported("Qt6Config.cmake") || reported("Qt6_FOUND"))
-                appendBuildLog(tr("Qt 6 was not found. Set Qt installation in Advanced settings.\n"));
-            else if (reported("CMAKE_MAKE_PROGRAM") || reported("CMAKE_CXX_COMPILER"))
-                appendBuildLog(tr("Install a C++ compiler and build tool, add them to PATH and select a matching generator.\n"));
-        }
-        appendBuildLog(result.success ? tr("Build finished successfully.\n")
-                                      : tr("Build failed: %1\n").arg(result.error));
+        if (result.success)
+            appendBuildLog(tr("Build finished successfully.\n"));
+        else
+            reportBuildFailure(result);
     });
     const QString savedLanguage = QSettings().value(QStringLiteral("ui/language"),
                                                      QStringLiteral("en")).toString();
@@ -2887,6 +2871,9 @@ void MainWindow::retranslateUi()
     m_buildDockAction->setToolTip(tr("Show or hide workspace paths, CMake options and build output"));
     m_resetLayoutAction->setText(tr("Reset Layout"));
     m_workspacePathEdit->setToolTip(tr("Workspace root containing generated-project"));
+    m_cmakeExecutableEdit->setToolTip(tr("Use CMake 3.22 or later from PATH, or enter its full executable path."));
+    m_generatorEdit->setToolTip(tr("For Ninja, add the directory containing ninja to PATH before opening the editor."));
+    m_qtPrefixEdit->setToolTip(tr("Choose the Qt 6 kit root containing lib/cmake/Qt6/Qt6Config.cmake."));
     m_browseWorkspaceButton->setToolTip(tr("Choose an existing workspace directory"));
     m_configureArgumentsEdit->setPlaceholderText(
         tr("For example: -G Ninja -DCMAKE_PREFIX_PATH=C:/Qt/6.x/mingw_64"));
@@ -3846,6 +3833,46 @@ void MainWindow::focusOutputField(QLineEdit *field)
         const auto center = field->mapTo(m_buildFormScroll->widget(), field->rect().center());
         m_buildFormScroll->ensureVisible(center.x(), center.y(), 0, field->height() / 2 + EditorTheme::SpaceSmall);
     });
+}
+
+void MainWindow::reportBuildFailure(const BuildResult &result)
+{
+    m_buildDock->show();
+    m_advancedBuild->setChecked(true);
+    appendBuildLog(tr("Build failed: %1\n").arg(result.error));
+    const auto hint = [this](QLineEdit *field, const QString &message) {
+        // A changed project or tool setting invalidates the old build context.
+        if (m_lastBuildDirectory.isEmpty())
+            appendBuildLog(message);
+        else
+            reportOutputIssue(field, message);
+    };
+    if (result.cmakeFailedToStart) {
+        hint(m_cmakeExecutableEdit, tr("Cannot start CMake. Check the CMake executable in Advanced settings. Install CMake 3.22 or later and enter the full path to cmake.\n"));
+        return;
+    }
+    // Build output includes both stages. Do not turn an earlier configure warning
+    // into the diagnosis for an unrelated compiler or linker failure.
+    if (result.buildStarted)
+        return;
+    const auto reported = [&result](const QString &token) {
+        return result.standardOutput.contains(token, Qt::CaseInsensitive)
+            || result.standardError.contains(token, Qt::CaseInsensitive);
+    };
+    if (reported("CMake 3.22 or higher is required"))
+        hint(m_cmakeExecutableEdit, tr("Upgrade to CMake 3.22 or later. Check cmake --version and select the new executable in Advanced settings.\n"));
+    else if (reported("does not match the generator used previously")
+             || reported("does not match the source") || reported("where CMakeCache.txt was created"))
+        hint(m_buildDirectoryEdit, tr("CMake cached a different source or generator. Choose a new empty build directory and retry.\n"));
+    else if (reported("could not create named generator"))
+        hint(m_generatorEdit, tr("Unknown generator. Run cmake --help for available names and enter one name, such as Ninja.\n"));
+    else if (reported("CMAKE_MAKE_PROGRAM") || reported("unable to find a build program"))
+        hint(m_generatorEdit, tr("Build tool unavailable. Install the selected generator's tool and add it to PATH. For Ninja, check ninja --version and restart the editor.\n"));
+    else if (reported("Qt6Config.cmake") || reported("qt6-config.cmake") || reported("Qt6_FOUND")
+             || reported("Qt6WidgetsConfig.cmake") || reported("Qt6TestConfig.cmake"))
+        hint(m_qtPrefixEdit, tr("Qt 6 was not found or is incomplete. Set Qt installation to the matching kit root containing lib/cmake/Qt6. Check Qt Widgets and Qt Test.\n"));
+    else if (reported("CMAKE_CXX_COMPILER") || reported("C++ compiler identification is unknown"))
+        hint(m_configureArgumentsEdit, tr("Install a C++ compiler matching your Qt kit and add it to PATH. For MinGW, check g++ --version and restart the editor.\n"));
 }
 
 void MainWindow::reportOutputIssue(QLineEdit *field, const QString &message)
