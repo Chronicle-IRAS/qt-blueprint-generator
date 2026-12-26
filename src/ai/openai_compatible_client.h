@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ai/ai_client.h"
+#include "ai/ai_credential_store.h"
 
 #include <QHash>
 #include <QPointer>
@@ -29,6 +30,11 @@ public:
                            QObject *parent = nullptr);
     ~OpenAiCompatibleClient() override;
 
+    // The store must outlive the client. A connection test can supply a
+    // one-request override (including an explicitly empty, cleared draft).
+    void setCredentialSource(AiCredentialSource source,
+                             AiCredentialStore &store = AiCredentialStore::instance(),
+                             std::optional<QByteArray> testKey = std::nullopt);
     void generate(const AiRequest &request) override;
 
 private:
@@ -37,6 +43,7 @@ private:
         QUuid requestId;
         qint64 maxBytes = 0;
         QByteArray body;
+        QByteArray credential;
         QTimer *deadlineTimer = nullptr;
     };
 
@@ -49,6 +56,9 @@ private:
     bool takePending(QNetworkReply *reply, PendingResponse &pending);
     bool appendWithinLimit(PendingResponse &pending, const QByteArray &chunk) const;
 
+    AiCredentialSource m_source = AiCredentialSource::Environment;
+    AiCredentialStore *m_credentials = &AiCredentialStore::instance();
+    std::optional<QByteArray> m_testKey;
     QUrl m_endpoint;
     QString m_model;
     QPointer<QNetworkAccessManager> m_networkAccessManager;

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ai/ai_client.h"
-#include "ai/ai_provider_settings.h"
+#include "ai/ai_credential_store.h"
 
 #include <QDialog>
 #include <QPointer>
@@ -27,6 +27,9 @@ public:
     explicit AiSettingsDialog(QWidget *parent = nullptr);
     explicit AiSettingsDialog(ClientFactory clientFactory, QWidget *parent = nullptr);
 
+    AiSettingsDialog(ClientFactory clientFactory, AiCredentialStore &credentials,
+                     QWidget *parent = nullptr);
+
 protected:
     void changeEvent(QEvent *event) override;
 
@@ -39,9 +42,15 @@ private:
         Failure,
         InvalidConfiguration,
         SaveFailure,
+        InvalidKey,
+        StorageFailure,
+        RollbackFailure,
     };
 
     AiProviderSettings formSettings() const;
+    std::optional<QByteArray> keyEdit() const;
+    void refreshCredentialControls();
+    QString storageErrorText(unsigned long code) const;
     void testConnection();
     void saveSettings();
     void resetConnectionState();
@@ -50,11 +59,20 @@ private:
     QString connectionStatusText() const;
 
     ClientFactory m_clientFactory;
+    AiCredentialStore &m_credentials;
+    AiCredentialStore::Status m_windows;
+    unsigned long m_storageError = 0;
+    bool m_clearPending = false;
+    QString m_draftOrigin;
     QFormLayout *m_form = nullptr;
     QComboBox *m_providerCombo = nullptr;
     QLineEdit *m_endpointEdit = nullptr;
     QLineEdit *m_modelEdit = nullptr;
     QComboBox *m_apiKeySourceCombo = nullptr;
+    QLabel *m_sourceHelp = nullptr;
+    QWidget *m_keyRow = nullptr;
+    QLineEdit *m_apiKeyEdit = nullptr;
+    QPushButton *m_clearKeyButton = nullptr;
     QLabel *m_apiKeyStatusLabel = nullptr;
     QPushButton *m_testConnectionButton = nullptr;
     QLabel *m_connectionStatusLabel = nullptr;

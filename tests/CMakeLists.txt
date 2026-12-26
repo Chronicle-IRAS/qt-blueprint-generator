@@ -140,7 +140,9 @@ qt_add_executable(tst_ai_settings_dialog
     "${ai_settings_dialog_moc}")
 set_target_properties(tst_ai_settings_dialog PROPERTIES AUTOMOC OFF)
 target_include_directories(tst_ai_settings_dialog PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(tst_ai_settings_dialog PRIVATE BlueprintEditorCore Qt6::Test)
+target_link_libraries(tst_ai_settings_dialog PRIVATE BlueprintEditorCore Qt6::Network Qt6::Test)
+target_compile_definitions(tst_ai_settings_dialog PRIVATE
+    AI_SETTINGS_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/login-demo")
 add_test(NAME ai_settings_dialog COMMAND tst_ai_settings_dialog)
 set_tests_properties(ai_settings_dialog PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"

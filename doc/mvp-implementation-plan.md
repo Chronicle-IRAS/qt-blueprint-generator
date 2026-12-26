@@ -248,7 +248,7 @@ IR 不是第二份可编辑数据，而是从 `blueprint.json` 确定性编译�
 - `FakeAiClient`：测试和离线演示使用，返回固定响应。
 - `OpenAiCompatibleClient`：调用用户配置的 OpenAI-compatible HTTPS 接口。
 
-API 密钥只从 `BLUEPRINT_AI_API_KEY` 环境变量读取，不写入工程文件或日志。接口地址和模型名称存入本地设置，但导出项目时不携带。
+MVP 阶段只从 `BLUEPRINT_AI_API_KEY` 环境变量读取密钥。P2E.5 的 GUI 还支持 Windows 凭据和进程内会话，详见[密钥设置](project-usage-guide.md#81-gui-设置与连接测试)。密钥不写入工程文件或日志，导出项目不携带本地服务配置。
 
 ## 6. 生成代码、人工修改和重新生成
 

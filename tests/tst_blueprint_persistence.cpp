@@ -1,4 +1,7 @@
 #include "app/project_paths.h"
+#include "ai/ai_credential_store.h"
+#include <QProcessEnvironment>
+#include <QUuid>
 #include "editor_fixture.h"
 #include "app/candidate_review_dialog.h"
 #include "app/editor_example.h"
@@ -1641,6 +1644,90 @@ private slots:
         // The link resolves to the original identity but must not be restored.
         check({}, {});
         QCOMPARE(EditorFixture::read(marker), original);
+    }
+
+    void offlineExampleWithWindowsCredentialAfterRestart()
+    {
+#ifdef Q_OS_WIN
+        const auto childId = QUuid::fromString(qEnvironmentVariable("BLUEPRINT_TEST_VAULT_ID"));
+        const auto id = childId.isNull() ? QUuid::createUuid() : childId;
+        const auto app = QStringLiteral("Restart-") + id.toString(QUuid::WithoutBraces);
+        const auto windows = AiCredentialSource::WindowsCredential;
+        const auto session = AiCredentialSource::Session;
+        int requests = 0;
+        auto factory = [&](const AiProviderSettings &, QObject *owner) {
+            return new CountingClient(requests, owner);
+        };
+
+        if (!childId.isNull()) {
+            // Only the random test application name crosses the process boundary.
+            // Load the four persisted settings and resolve the credential afresh.
+            QCoreApplication::setApplicationName(app);
+            const QSettings persisted(QDir::current().filePath("restart.ini"), QSettings::IniFormat);
+            const auto provider = AiProviderSettings::load(persisted);
+            QCOMPARE(provider.credentialSource, windows);
+            auto &fresh = AiCredentialStore::instance();
+            QCOMPARE(fresh.key(windows, provider.endpoint), QByteArray("restart-key"));
+            QVERIFY(fresh.key(session, provider.endpoint).isEmpty());
+            QSettings local;
+            QVERIFY(provider.save(local));
+            QVERIFY(AiProviderSettings::load(local).credentialAvailable());
+            MainWindow restarted(factory);
+            QVERIFY(reopenExample(restarted, persisted.value("example").toString()));
+            checkOfflineGeneration(restarted, requests);
+            QCOMPARE(requests, 0);
+            return;
+        }
+
+        struct TestTarget : AiCredentialStore {
+            using AiCredentialStore::AiCredentialStore;
+            unsigned long remove() { return writeWindows(std::nullopt); }
+        } store(QCoreApplication::organizationName() + '/' + app + "/AI");
+        const auto initial = store.status(windows);
+        if (initial.error) QSKIP("Windows credential set unavailable for this logon");
+        QVERIFY(!initial.present);
+        const auto cleanup = qScopeGuard([&] { store.remove(); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QSettings settings(dir.filePath("restart.ini"), QSettings::IniFormat);
+        AiProviderSettings provider;
+        provider.credentialSource = session;
+        QCOMPARE(store.save(settings, provider, QByteArray("volatile-key")).failure, AiCredentialStore::Failure::None);
+        QCOMPARE(store.key(session, provider.endpoint), QByteArray("volatile-key"));
+        provider.credentialSource = windows;
+        QCOMPARE(store.save(settings, provider, QByteArray("first-key")).failure, AiCredentialStore::Failure::None);
+        QCOMPARE(store.key(windows, provider.endpoint), QByteArray("first-key"));
+        QCOMPARE(store.save(settings, provider, QByteArray("restart-key")).failure, AiCredentialStore::Failure::None);
+        {
+            MainWindow first(factory);
+            first.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), QStringLiteral(V2_READER_ENTRY), 25000);
+            QSignalSpy compiled(&first, &MainWindow::v2CompileFinished);
+            first.openOfflineExample(dir.path());
+            QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
+            QVERIFY(compiled.first().first().toBool());
+            checkOfflineGeneration(first, requests);
+            settings.setValue("example", first.projectDirectory());
+            settings.sync();
+        }
+        QCOMPARE(requests, 0);
+        QProcess child;
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.remove("BLUEPRINT_AI_API_KEY");
+        environment.insert("BLUEPRINT_TEST_VAULT_ID", id.toString());
+        child.setWorkingDirectory(dir.path());
+        child.setProcessEnvironment(environment);
+        child.start(QCoreApplication::applicationFilePath(),
+                    {"offlineExampleWithWindowsCredentialAfterRestart", "-o", "reopen.txt,txt"});
+        QVERIFY(child.waitForFinished(90000));
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        const auto report = EditorFixture::read(dir.filePath("reopen.txt"));
+        QVERIFY2(child.exitCode() == 0 && report.contains("0 failed, 0 skipped"), report.constData());
+        QCOMPARE(store.save(settings, provider, QByteArray{}).failure, AiCredentialStore::Failure::None);
+        QVERIFY(!store.status(windows).present);
+        QCOMPARE(store.remove(), 0ul);
+#else
+        QSKIP("Windows Credential Manager integration requires Windows");
+#endif
     }
 
     void offlineExampleSurvivesReopenAndWorkspaceChanges_data()

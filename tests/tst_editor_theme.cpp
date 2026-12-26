@@ -177,7 +177,7 @@ private slots:
         QVERIFY(label);
         QVERIFY(!label->text().isEmpty());
         QCOMPARE(label->text(), QCoreApplication::translate("AiSettingsDialog", "Chat Completions Endpoint"));
-        QCOMPARE(form->rowCount(), 6);
+        QCOMPARE(form->rowCount(), 7);
         for (int row = 0; row < form->rowCount(); ++row) {
             auto *item = form->itemAt(row, QFormLayout::LabelRole);
             QVERIFY(item);

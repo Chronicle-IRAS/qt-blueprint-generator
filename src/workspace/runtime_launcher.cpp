@@ -1,4 +1,5 @@
 #include "workspace/runtime_launcher.h"
+#include "ai/ai_credential_store.h"
 
 #include "generation/workspace_io.h"
 #include "workspace/build_service.h"
@@ -9,7 +10,6 @@
 #include <QFileInfo>
 #include <QPointer>
 #include <QProcess>
-#include <QProcessEnvironment>
 #include <QTimer>
 #include <filesystem>
 
@@ -186,9 +186,9 @@ bool RuntimeLauncher::start(QString *error)
     m_stopping = false;
     m_stdout = QStringDecoder(QStringDecoder::Utf8);
     m_stderr = QStringDecoder(QStringDecoder::Utf8);
-    // Keep the same credential boundary as BuildService::startStage.
-    auto environment = QProcessEnvironment::systemEnvironment();
-    environment.remove(QStringLiteral("BLUEPRINT_AI_API_KEY"));
+    // Strip the environment key as in BuildService. This is not a sandbox:
+    // the same Windows user can still read that user's generic credentials.
+    const auto environment = AiCredentialStore::childEnvironment(QProcessEnvironment::systemEnvironment());
     m_process->setProcessEnvironment(environment);
     m_process->setWorkingDirectory(QFileInfo(m_executable).absolutePath());
     m_process->setStandardInputFile(QProcess::nullDevice());

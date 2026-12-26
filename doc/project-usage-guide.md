@@ -226,17 +226,29 @@ cmake --build $buildRoot --target stage_windows_editor
 
 ### 8.1 GUI 设置与连接测试
 
-从主窗口打开 `AI > AI Settings... / AI 设置...`。Provider 固定为 `openai-compatible`；默认端点为 `https://api.deepseek.com/chat/completions`，默认模型为 `deepseek-flash`。端点必须是没有用户名、密码、查询串或片段的 HTTPS URL。修改后可先点 `Test Connection / 测试连接`，再决定是否保存非敏感设置。
+从主窗口打开 **AI → AI 设置**。默认使用 OpenAI 兼容接口，端点为 `https://api.deepseek.com/chat/completions`，模型为 `deepseek-flash`。端点必须是没有用户名、密码、查询串或片段的 HTTPS URL。
 
-连接测试只验证当前端点、模型和凭据是否能够完成一个受限请求。成功不表示后续代码一定正确；失败可能来自网络、超时、认证、余额或计费、限流、端点、模型、响应格式或服务暂时不可用。界面不会显示原始服务商响应，也不会保存密钥。
+**只使用所选来源。** 首次打开时，若已设置环境变量，默认选用环境变量。否则，Windows 上默认选择“保存到 Windows”，其他系统选择“仅本次会话”。手动选择并保存后优先使用该选择。密钥缺失、清除或无法读取时不会自动切换来源。
 
-真实模型密钥只从当前进程的 `BLUEPRINT_AI_API_KEY` 环境变量读取。在启动编辑器或人工工具的同一个 PowerShell 窗口中临时设置：
+| 密钥来源 | 设置方法 | 退出编辑器后 |
+| --- | --- | --- |
+| 环境变量 `BLUEPRINT_AI_API_KEY` | 在启动编辑器的环境中设置。修改后从新的环境重新启动编辑器。 | 取决于启动环境。人工集成工具也只读取这个变量。 |
+| 保存到 Windows | 粘贴密钥，点击**保存**。若凭据管理器不可用，查看错误码，可改选“仅本次会话”。 | 保留在 Windows 凭据管理器的普通凭据 `QtBlueprintGenerator/BlueprintEditor/AI` 中。 |
+| 仅本次会话 | 粘贴密钥，点击**保存**。 | 退出后密钥失效，下次需重新输入。 |
 
-```powershell
-$env:BLUEPRINT_AI_API_KEY = '<paste the key only in this terminal>'
-```
+| 首次输入 | Windows 凭据不可用时 |
+| --- | --- |
+| ![浅色主题下的密钥输入框](screenshots/credentials/windows-key.png) | ![深色主题下的本次会话选项提示](screenshots/credentials/session-fallback.png) |
 
-不要把密钥写入 `.env`、PowerShell/CMD 启动脚本、CMake 参数、蓝图、生成工程、候选、测试夹具或其他项目文件。使用完毕后执行 `Remove-Item Env:BLUEPRINT_AI_API_KEY`，关闭终端也会清除该进程环境。密钥疑似泄露时，应立即在服务商控制台撤销并创建新密钥；不要只修改本地字符串。
+**替换与清除**　Windows 和会话分别保留一把密钥。打开窗口时不会回填原密钥。输入新密钥后点击**保存**即可替换。点击**清除密钥 → 保存**才会删除该来源的密钥，点击**取消**可放弃修改。切换来源或删除编辑器目录都不会清除 Windows 凭据。卸载前请在编辑器里清除，或在系统凭据管理器中删除上述条目。
+
+两种输入的密钥均绑定保存时的 HTTPS 主机和端口，省略端口等同于 443。切换到新服务器需重新输入。环境变量不绑定主机，请在测试前仔细核对端点。密钥会去掉首尾空白，只接受 1 至 2048 个可见 ASCII 字符，中间不能有空格或换行。
+
+**测试连接**会按当前窗口中的端点、模型和密钥发送一次受限请求，包括尚未保存的输入。测试本身不保存修改，成功也不能保证生成的代码正确。身份验证失败时请检查服务地址、所选来源和密钥。请求超时后可以重试。界面不会显示原始服务商响应。
+
+**使用范围**　同一 Windows 账户下运行的程序，包括通过“运行”启动的生成程序，可以读取该账户的[普通凭据](https://learn.microsoft.com/en-us/windows/win32/api/wincred/nf-wincred-credreadw)。运行不信任的工程前，请先清除已保存的 Windows 密钥，再选“仅本次会话”。编辑器不会把输入的密钥写入环境变量，也会从 Reader、构建和运行子进程的环境中移除 `BLUEPRINT_AI_API_KEY` 以及值与它完全相同的副本。不要把密钥拼入路径、命令行或其他变量。
+
+不要把密钥写入脚本、CMake 参数、工程、候选代码、测试夹具或命令历史。若临时使用 PowerShell 进程环境变量，请在用完后执行 `Remove-Item Env:BLUEPRINT_AI_API_KEY`。密钥疑似泄露时，应立即在服务商控制台撤销并重新创建。
 
 <a id="825-blueprint-v2-生成"></a>
 

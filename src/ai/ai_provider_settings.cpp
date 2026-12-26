@@ -1,4 +1,5 @@
 #include "ai/ai_provider_settings.h"
+#include "ai/ai_credential_store.h"
 
 #include <QList>
 #include <QSettings>
@@ -61,6 +62,25 @@ void restoreModifiedSettings(QSettings &settings, const QList<SettingSnapshot> &
 
 } // namespace
 
+QString AiProviderSettings::credentialSourceId() const
+{
+    switch (credentialSource) {
+    case AiCredentialSource::Environment: return EnvironmentCredentialSource;
+    case AiCredentialSource::WindowsCredential: return QStringLiteral("windows");
+    case AiCredentialSource::Session: return QStringLiteral("session");
+    case AiCredentialSource::Unknown: break;
+    }
+    return {};
+}
+
+AiCredentialSource AiProviderSettings::sourceFromId(const QString &source)
+{
+    if (source == EnvironmentCredentialSource) return AiCredentialSource::Environment;
+    if (source == QStringLiteral("windows")) return AiCredentialSource::WindowsCredential;
+    if (source == QStringLiteral("session")) return AiCredentialSource::Session;
+    return AiCredentialSource::Unknown;
+}
+
 bool AiProviderSettings::validate(QString *errorMessage) const
 {
     if (errorMessage != nullptr) {
@@ -69,7 +89,7 @@ bool AiProviderSettings::validate(QString *errorMessage) const
     if (providerId != QStringLiteral("openai-compatible")) {
         return fail(errorMessage, QStringLiteral("Unsupported AI provider"));
     }
-    if (credentialSource != AiCredentialSource::Environment) {
+    if (credentialSourceId().isEmpty()) {
         return fail(errorMessage, QStringLiteral("Unsupported AI credential source"));
     }
     if (!endpoint.isValid() || endpoint.scheme().compare(QStringLiteral("https"),
@@ -98,8 +118,7 @@ QString AiProviderSettings::displayOrigin() const
 
 bool AiProviderSettings::credentialAvailable() const
 {
-    return credentialSource == AiCredentialSource::Environment
-           && !qEnvironmentVariableIsEmpty("BLUEPRINT_AI_API_KEY");
+    return !AiCredentialStore::instance().key(credentialSource, endpoint).isEmpty();
 }
 
 bool AiProviderSettings::save(QSettings &settings, QString *errorMessage) const
@@ -111,24 +130,12 @@ bool AiProviderSettings::save(QSettings &settings, QString *errorMessage) const
         return false;
     }
 
-    QString storedCredentialSource;
-    switch (credentialSource) {
-    case AiCredentialSource::Unknown:
-        break;
-    case AiCredentialSource::Environment:
-        storedCredentialSource = EnvironmentCredentialSource;
-        break;
-    }
-    if (storedCredentialSource.isEmpty()) {
-        return fail(errorMessage, QStringLiteral("Unsupported AI credential source"));
-    }
-
     const QList<SettingSnapshot> before = snapshotModifiedSettings(settings);
     settings.remove(LegacyApiKey);
     settings.setValue(ProviderIdKey, providerId);
     settings.setValue(EndpointKey, endpoint.toString(QUrl::FullyEncoded));
     settings.setValue(ModelKey, model);
-    settings.setValue(CredentialSourceKey, storedCredentialSource);
+    settings.setValue(CredentialSourceKey, credentialSourceId());
     settings.sync();
     if (settings.status() != QSettings::NoError) {
         restoreModifiedSettings(settings, before);
@@ -147,10 +154,6 @@ AiProviderSettings AiProviderSettings::load(const QSettings &settings)
     result.model = settings.value(ModelKey, result.model).toString();
     const QString credentialSource =
         settings.value(CredentialSourceKey, EnvironmentCredentialSource).toString();
-    if (credentialSource == EnvironmentCredentialSource) {
-        result.credentialSource = AiCredentialSource::Environment;
-    } else {
-        result.credentialSource = AiCredentialSource::Unknown;
-    }
+    result.credentialSource = sourceFromId(credentialSource);
     return result;
 }

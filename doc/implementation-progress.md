@@ -1,8 +1,14 @@
 # 实现进度
 
-更新时间：2026-12-18（Asia/Shanghai）
+更新时间：2026-12-26（Asia/Shanghai）
 
 ## 当前状态
+
+### P2E.5 AI 凭据
+
+在 [P2E.4](https://github.com/Chronicle-IRAS/qt-blueprint-generator/pull/86) 的界面上增加三种凭据来源。环境变量路径继续可用，用户也可以选择 Windows 凭据管理器或仅限本次会话。连接测试、生成和重新生成按明确选中的来源取值。操作步骤和安全边界见[使用指南第 8.1 节](project-usage-guide.md#81-gui-设置与连接测试)。
+
+下方是各阶段当时的开发记录。早期版本只读环境变量的限制仍适用于命令行人工集成工具。
 
 ### P2E.0 单一编辑器
 

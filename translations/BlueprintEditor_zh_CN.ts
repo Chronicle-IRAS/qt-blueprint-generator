@@ -3,6 +3,29 @@
 <TS version="2.1" language="zh_CN" sourcelanguage="en">
     <context>
         <name>AiSettingsDialog</name>
+        <message><source>Undo Clear</source><translation>撤销清除</translation></message>
+        <message><source>Clear Key</source><translation>清除密钥</translation></message>
+        <message><source>Paste to replace the existing key</source><translation>输入新密钥即可替换现有密钥</translation></message>
+        <message><source>Paste an API key</source><translation>请粘贴 API 密钥</translation></message>
+        <message><source>Select a key source.</source><translation>请先选择密钥来源。</translation></message>
+        <message><source>Save to clear this key. Cancel keeps the existing key.</source><translation>保存后清除此密钥。取消则保留原密钥。</translation></message>
+        <message><source>Test uses the new key. Save to apply it.</source><translation>测试将使用新密钥。保存后生效。</translation></message>
+        <message><source>Invalid key. Copy the key again without spaces or line breaks.</source><translation>密钥格式错误。请重新复制，确保中间没有空格或换行。</translation></message>
+        <message><source>No key entered.</source><translation>尚未输入密钥。</translation></message>
+        <message><source>Key belongs to %1. Enter a key for this server.</source><translation>已有密钥属于 %1。请为当前服务输入新密钥。</translation></message>
+        <message><source>Saved for %1.</source><translation>已为 %1 保存密钥。</translation></message>
+        <message><source>Available for %1 until the editor closes.</source><translation>%1 的密钥可用，退出编辑器后失效。</translation></message>
+        <message><source>A Windows key is still saved and will not be used.</source><translation>Windows 中仍存有密钥，当前不会使用它。</translation></message>
+        <message><source>Only the selected source is used. Switching sources does not delete saved keys.</source><translation>只使用所选来源。切换来源不会删除已保存的密钥。</translation></message>
+        <message><source>Programs under your Windows account can read saved keys. For untrusted projects, clear the Windows key and use Session only.</source><translation>同一 Windows 账户下的程序能读取已保存的密钥。运行不信任的工程前，请先清除 Windows 密钥，再选“仅本次会话”。</translation></message>
+        <message><source>The key is kept in memory until you exit the editor.</source><translation>密钥仅保留在内存中，退出编辑器后清除。</translation></message>
+        <message><source>To change the environment variable, restart the editor from the updated environment.</source><translation>修改环境变量后，请从更新后的环境重新启动编辑器。</translation></message>
+        <message><source>Use 1 to 2048 printable ASCII characters with no internal spaces. Copy the key again.</source><translation>请重新复制密钥。仅支持 1 到 2048 个可见 ASCII 字符，中间不能有空格。</translation></message>
+        <message><source>Settings were not saved and the previous key could not be restored (error %1). Check Windows Credential Manager.</source><translation>设置保存失败，原密钥也未能恢复（错误 %1）。请检查 Windows 凭据管理器。</translation></message>
+        <message><source>Windows Credential Manager is unavailable (error %1). Choose Session only to continue.</source><translation>Windows 凭据管理器不可用（错误 %1）。可选择“仅本次会话”继续。</translation></message>
+        <message><source>Save to Windows</source><translation>保存到 Windows</translation></message>
+        <message><source>Session only</source><translation>仅本次会话</translation></message>
+        <message><source>API Key</source><translation>API 密钥</translation></message>
         <message><source>Not tested</source><translation>未测试</translation></message>
         <message><source>Testing</source><translation>正在测试</translation></message>
         <message><source>Success</source><translation>成功</translation></message>
@@ -11,7 +34,7 @@
         <message><source>API key is not available</source><translation>API 密钥不可用</translation></message>
         <message><source>Network error</source><translation>网络错误</translation></message>
         <message><source>Request timed out</source><translation>请求超时</translation></message>
-        <message><source>Authentication failed</source><translation>身份验证失败</translation></message>
+        <message><source>Authentication failed. Replace the key for the selected source.</source><translation>身份验证失败。请更换所选来源的密钥。</translation></message>
         <message><source>Payment required</source><translation>需要付费</translation></message>
         <message><source>Endpoint not found</source><translation>未找到端点</translation></message>
         <message><source>Model not found</source><translation>未找到模型</translation></message>
@@ -413,10 +436,10 @@ Read-only snapshot
         <message><source>The workspace scaffold changed during generation.</source><translation>生成期间工程骨架发生了变化。</translation></message>
         <message><source>The generated candidate could not be safely saved.</source><translation>无法安全保存生成的候选文件。</translation></message>
         <message><source>AI generation failed. Check provider settings and try again.</source><translation>AI 生成失败，请检查服务设置后重试。</translation></message>
-        <message><source>AI provider credentials are unavailable.</source><translation>AI 服务凭据不可用，请检查环境变量中的密钥。</translation></message>
+        <message><source>AI provider credentials are unavailable. Check the selected source in AI &gt; AI Settings.</source><translation>AI 服务凭据不可用。请在“AI → AI 设置”检查所选密钥来源。</translation></message>
         <message><source>AI generation failed due to a network error.</source><translation>网络错误导致 AI 生成失败。</translation></message>
         <message><source>AI generation timed out. Try again.</source><translation>AI 生成超时，请重试。</translation></message>
-        <message><source>AI provider authentication failed.</source><translation>AI 服务身份验证失败。</translation></message>
+        <message><source>AI provider authentication failed. Replace the key in AI &gt; AI Settings.</source><translation>AI 服务身份验证失败。请在“AI → AI 设置”更换密钥。</translation></message>
         <message><source>AI provider payment or quota is required.</source><translation>AI 服务需要付费或补充额度。</translation></message>
         <message><source>AI provider endpoint was not found.</source><translation>未找到 AI 服务端点。</translation></message>
         <message><source>The configured AI model was not found.</source><translation>未找到配置的 AI 模型。</translation></message>

@@ -94,6 +94,53 @@ bool parseProviderResponse(const QByteArray &body, QByteArray &modelResponse)
     return true;
 }
 
+bool includesKey(const QString &text, const QString &key)
+{
+    if (text.contains(key)) return true;
+    // A blueprint property edit may carry one more string literal in
+    // valueLiteral. Decode it once. Never recursively interpret user code.
+    if (!text.contains(QLatin1Char('\\'))) return false;
+    const auto literal = text.trimmed();
+    if (!literal.startsWith(QLatin1Char('"')) || !literal.endsWith(QLatin1Char('"')))
+        return false;
+    const auto values = QJsonDocument::fromJson('[' + literal.toUtf8() + ']').array();
+    return values.size() == 1 && values.first().isString() && values.first().toString().contains(key);
+}
+
+// A chat response contains a second JSON document. A JSON escape inside
+// that document may become the original key only when generation parses
+// the model output. Inspect all decoded keys and values at this boundary.
+bool containsCredential(const QJsonValue &value, const QString &key)
+{
+    if (value.isString()) return includesKey(value.toString(), key);
+    if (value.isArray()) {
+        const auto array = value.toArray();
+        for (const auto &item : array)
+            if (containsCredential(item, key)) return true;
+    } else if (value.isObject()) {
+        const auto object = value.toObject();
+        for (auto it = object.constBegin(); it != object.constEnd(); ++it)
+            if (includesKey(it.key(), key) || containsCredential(it.value(), key)) return true;
+    }
+    return false;
+}
+
+bool echoesCredential(const QByteArray &response, const QByteArray &key)
+{
+    if (response.contains(key)) return true;
+    if (!response.contains('\\')) return false;
+    QByteArray json = response.trimmed();
+    if (json.startsWith("```") && json.endsWith("```")) {
+        const auto firstLine = json.indexOf('\n');
+        if (firstLine >= 0 && firstLine + 4 <= json.size())
+            json = json.mid(firstLine + 1, json.size() - firstLine - 4);
+    }
+    const auto document = QJsonDocument::fromJson(json);
+    const auto secret = QString::fromLatin1(key);
+    return document.isArray() ? containsCredential(document.array(), secret)
+                              : containsCredential(document.object(), secret);
+}
+
 bool hasTrustedMissingModelCode(const QByteArray &body)
 {
     QJsonParseError parseError;
@@ -201,6 +248,15 @@ OpenAiCompatibleClient::~OpenAiCompatibleClient()
     }
 }
 
+void OpenAiCompatibleClient::setCredentialSource(AiCredentialSource source,
+                                                   AiCredentialStore &store,
+                                                   std::optional<QByteArray> testKey)
+{
+    m_source = source;
+    m_credentials = &store;
+    m_testKey = std::move(testKey);
+}
+
 void OpenAiCompatibleClient::generate(const AiRequest &request)
 {
     if (request.requestId.isNull()) {
@@ -232,7 +288,9 @@ void OpenAiCompatibleClient::generate(const AiRequest &request)
         return;
     }
 
-    const QByteArray apiKey = qgetenv("BLUEPRINT_AI_API_KEY");
+    const auto testKey = std::exchange(m_testKey, std::nullopt);
+    const QByteArray apiKey = testKey ? AiCredentialStore::normalizedKey(*testKey)
+                                      : m_credentials->key(m_source, m_endpoint);
     if (apiKey.isEmpty()) {
         failLater(request.requestId, clientError(AiErrorKind::CredentialUnavailable));
         return;
@@ -272,6 +330,7 @@ void OpenAiCompatibleClient::generate(const AiRequest &request)
 
     PendingResponse pending;
     pending.requestId = request.requestId;
+    pending.credential = apiKey;
     pending.maxBytes = request.maxWireResponseBytes;
     pending.deadlineTimer = new QTimer(this);
     pending.deadlineTimer->setSingleShot(true);
@@ -417,5 +476,10 @@ void OpenAiCompatibleClient::finish(QNetworkReply *reply)
         return;
     }
 
+    // Check the key used for this request, even if it was replaced in flight.
+    if (echoesCredential(modelResponse, pending.credential)) {
+        emit requestFailed(pending.requestId, clientError(AiErrorKind::InvalidResponse, status));
+        return;
+    }
     emit responseReady(pending.requestId, modelResponse);
 }
