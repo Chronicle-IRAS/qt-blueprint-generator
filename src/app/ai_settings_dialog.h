@@ -63,6 +63,7 @@ private:
     AiCredentialStore::Status m_windows;
     unsigned long m_storageError = 0;
     bool m_clearPending = false;
+    bool m_draftClearedForServerChange = false;
     QString m_draftOrigin;
     QFormLayout *m_form = nullptr;
     QComboBox *m_providerCombo = nullptr;

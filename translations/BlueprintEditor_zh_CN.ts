@@ -12,6 +12,8 @@
         <message><source>Test uses the new key. Save to apply it.</source><translation>测试将使用新密钥。保存后生效。</translation></message>
         <message><source>Invalid key. Copy the key again without spaces or line breaks.</source><translation>密钥格式错误。请重新复制，确保中间没有空格或换行。</translation></message>
         <message><source>No key entered.</source><translation>尚未输入密钥。</translation></message>
+        <message><source>The server changed. Paste the key again.</source><translation>服务器已更改，请重新粘贴密钥。</translation></message>
+        <message><source>Changing the server cleared the unsaved key. %1</source><translation>服务器已更改，未保存的密钥已清空。%1</translation></message>
         <message><source>Key belongs to %1. Enter a key for this server.</source><translation>已有密钥属于 %1。请为当前服务输入新密钥。</translation></message>
         <message><source>Saved for %1.</source><translation>已为 %1 保存密钥。</translation></message>
         <message><source>Available for %1 until the editor closes.</source><translation>%1 的密钥可用，退出编辑器后失效。</translation></message>

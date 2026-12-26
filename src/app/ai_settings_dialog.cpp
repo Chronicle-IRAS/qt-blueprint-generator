@@ -183,12 +183,17 @@ AiSettingsDialog::AiSettingsDialog(ClientFactory clientFactory, AiCredentialStor
         // its undo history immediately, including a cancelled connection test.
         m_clearPending = false;
         m_apiKeyEdit->setText({});
+        if (m_draftClearedForServerChange) {
+            m_draftClearedForServerChange = false;
+            refreshCredentialControls();
+        }
         resetConnectionState();
     });
     connect(m_endpointEdit, &QLineEdit::textChanged, this, [this] {
         if (!m_apiKeyEdit->text().isEmpty()
             && m_draftOrigin != AiCredentialStore::origin(formSettings().endpoint)) {
             m_apiKeyEdit->clear();
+            m_draftClearedForServerChange = true;
         }
         resetConnectionState();
         refreshCredentialControls();
@@ -206,6 +211,7 @@ AiSettingsDialog::AiSettingsDialog(ClientFactory clientFactory, AiCredentialStor
         const bool retryInSession = source == AiCredentialSource::Session
                                     && (m_windows.error || m_displayState == DisplayState::StorageFailure);
         m_clearPending = false;
+        m_draftClearedForServerChange = false;
         if (!retryInSession) m_apiKeyEdit->clear();
         resetConnectionState();
         refreshCredentialControls();
@@ -213,6 +219,7 @@ AiSettingsDialog::AiSettingsDialog(ClientFactory clientFactory, AiCredentialStor
     });
     connect(m_apiKeyEdit, &QLineEdit::textChanged, this, [this] {
         m_clearPending = false;
+        m_draftClearedForServerChange = false;
         m_draftOrigin = AiCredentialStore::origin(formSettings().endpoint);
         resetConnectionState();
         refreshCredentialControls();
@@ -220,6 +227,7 @@ AiSettingsDialog::AiSettingsDialog(ClientFactory clientFactory, AiCredentialStor
     connect(m_clearKeyButton, &QPushButton::clicked, this, [this] {
         const bool clear = !m_clearPending;
         m_apiKeyEdit->clear();
+        m_draftClearedForServerChange = false;
         m_clearPending = clear;
         resetConnectionState();
         refreshCredentialControls();
@@ -290,13 +298,16 @@ void AiSettingsDialog::refreshCredentialControls()
     } else if (source == AiCredentialSource::Environment) {
         status = state.present ? tr("Available") : tr("Not available");
     } else if (!state.present) {
-        status = tr("No key entered.");
+        status = m_draftClearedForServerChange ? tr("The server changed. Paste the key again.")
+                                              : tr("No key entered.");
     } else if (state.origin != AiCredentialStore::origin(provider.endpoint)) {
         status = tr("Key belongs to %1. Enter a key for this server.").arg(state.origin);
     } else {
         status = windows ? tr("Saved for %1.").arg(state.origin)
                          : tr("Available for %1 until the editor closes.").arg(state.origin);
     }
+    if (m_draftClearedForServerChange && (state.present || state.error || state.invalid))
+        status = tr("Changing the server cleared the unsaved key. %1").arg(status);
     if (!windows && m_windows.present)
         status += QStringLiteral(" ") + tr("A Windows key is still saved and will not be used.");
     m_apiKeyStatusLabel->setText(status);

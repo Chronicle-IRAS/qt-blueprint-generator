@@ -492,6 +492,14 @@ void AiSettingsDialogTest::stagedKeyUsesDialogBeforeSaveAndSupportsCancel()
     QVERIFY(!visibleTexts(edit).join(' ').contains("probe-key"));
     auto *saved = requiredChild<QLabel>(&edit, "aiApiKeyStatusLabel");
     QVERIFY(saved->text().contains(url.host()));
+    auto *endpoint = requiredChild<QLineEdit>(&edit, "aiEndpointEdit");
+    key->setText("discarded-draft");
+    endpoint->setText("https://other.example/chat/completions");
+    QVERIFY(key->text().isEmpty());
+    QVERIFY(saved->text().contains("cleared the unsaved key"));
+    QVERIFY(saved->text().contains(url.host()));
+    QVERIFY(!visibleTexts(edit).join(' ').contains("discarded-draft"));
+    endpoint->setText(url.toString());
     test = requiredChild<QPushButton>(&edit, "aiTestConnectionButton");
     status = requiredChild<QLabel>(&edit, "aiConnectionStatusLabel");
     key->setText("replacement-key");
@@ -620,8 +628,29 @@ void AiSettingsDialogTest::endpointAndLanguageChangesGuardDraftKey()
     auto *endpoint = requiredChild<QLineEdit>(&dialog, "aiEndpointEdit");
     endpoint->setText("https://api.deepseek.com:443/same-origin");
     QCOMPARE(key->text(), QStringLiteral("language-draft"));
+    auto *status = requiredChild<QLabel>(&dialog, "aiApiKeyStatusLabel");
+    QCOMPARE(status->text(), QStringLiteral("Test uses the new key. Save to apply it."));
     endpoint->setText("https://new.example:443/new-origin");
     QVERIFY(key->text().isEmpty());
+    const auto hint = QStringLiteral("The server changed. Paste the key again.");
+    QCOMPARE(status->text(), hint);
+    endpoint->setText("https://new.example:443/new-origin/v1");
+    QCOMPARE(status->text(), hint);
+    QVERIFY(window.setLanguage("zh_CN"));
+    QTRY_COMPARE(status->text(), QStringLiteral("服务器已更改，请重新粘贴密钥。"));
+    QVERIFY(!visibleTexts(dialog).join(' ').contains("language-draft"));
+    QVERIFY(window.setLanguage("en"));
+    QTRY_COMPARE(status->text(), hint);
+    key->setText("replacement-draft");
+    QCOMPARE(status->text(), QStringLiteral("Test uses the new key. Save to apply it."));
+    endpoint->setText("https://new.example:8443/new-origin/v1");
+    QVERIFY(key->text().isEmpty());
+    QCOMPARE(status->text(), hint);
+    source->setCurrentIndex(source->findData("windows"));
+    QCOMPARE(status->text(), QStringLiteral("No key entered."));
+    source->setCurrentIndex(source->findData("session"));
+    QCOMPARE(status->text(), QStringLiteral("No key entered."));
+    QCOMPARE(probe.calls, 0);
     QCOMPARE(store.writes, 0);
 }
 
