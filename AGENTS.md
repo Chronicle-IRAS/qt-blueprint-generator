@@ -325,6 +325,12 @@ In `tools/schema-contracts`, use the Node and npm versions from `package.json`. 
 - Use `qbg compile FILE -o OUT --dry-run --json`. Check `data.files` for protected paths and conflicts. After review, drop `--dry-run` to generate the Qt Widgets scaffold. Keep implementation files and the manifest. Review the generated and retained sources before building.
 - Exit 0 means success, 1 internal failure, 2 arguments, 3 I/O or invalid trust, 4 invalid encoding, JSON or schema, 5 invalid semantics, 6 an edit or output conflict and 7 compile failure.
 
+### Developing a declarative node plugin
+
+- From a workspace with an empty or absent `demo` directory, preview `qbg plugins create demo --id org.example.demo --type node --non-interactive --dry-run --json`. Check the destination and file list before removing `--dry-run`.
+- Run `qbg plugins doctor demo --json`, `qbg plugins validate demo --json` and `qbg plugins test demo --json`. Check both the process exit code and `ok`. Keep the expected ports and properties in `tests.json` in sync with `plugin.json`.
+- Preview `qbg plugins pack demo --out dist --dry-run --json`. Review the three source files for sensitive content before writing the archive. Keep the archive digest and the descriptor digest separate. Follow the [offline verification steps](doc/qbg-plugins.md) before selecting a test catalog with `--trust FILE`. Never use an archive as its own trust source.
+
 ### Using qbg as an MCP server
 
 Start `qbg mcp --root WORKSPACE` over stdio with an existing workspace directory. To pin an independently verified catalog, pass `--trust FILE` at startup and restart after changing it. Use regular files inside the workspace. Keep stdout reserved for JSON-RPC.

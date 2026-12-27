@@ -22,6 +22,8 @@ qbg plugins describe org.blueprint.qt --json
 
 运行 `qbg guide` 可查看初始化、提案、预览和生成步骤。脚本可执行 `qbg guide --json` 读取 `data.text`。需要在客户端中直接使用工具时，请参阅[通过 MCP 调用](#通过-mcp-调用)。
 
+开发节点插件时，执行 `qbg plugins create` 启动向导，或用 `qbg plugins --help` 查看无交互参数。参照[节点插件开发指南](qbg-plugins.md)检查声明、运行样例、打包并核对解包结果。创建和打包都不会自动授信。
+
 ## 先了解工程，再判断能否生成
 
 下面的示例从仓库根目录运行。第一次检查时，工具只使用内置节点库，可以查看未知节点和缺失的信任记录。确认示例声明的来源后，再显式传入 `--trust`。

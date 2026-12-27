@@ -1,0 +1,36 @@
+{
+  "cases": [
+    {
+      "typeId": "org.example.demo/echo",
+      "nodeDefinitionVersion": "1.0.0",
+      "ports": [
+        {
+          "id": "in",
+          "name": "Input",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "org.example.demo/text"
+        },
+        {
+          "id": "out",
+          "name": "Output",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "org.example.demo/text"
+        }
+      ],
+      "properties": {
+        "label": "Hello"
+      },
+      "expect": "pass"
+    },
+    {
+      "typeId": "org.example.demo/echo",
+      "nodeDefinitionVersion": "1.0.0",
+      "properties": {
+        "label": 42
+      },
+      "expect": "fail"
+    }
+  ]
+}
