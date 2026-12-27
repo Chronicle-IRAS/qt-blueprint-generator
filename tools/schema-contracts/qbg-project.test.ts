@@ -53,6 +53,12 @@ it("previews a typed workflow, applies its ops on stdin and proposes a single fo
   expect(change.status, change.stdout).toBe(0);
   expect(change.json.data).toMatchObject({ mode: "modify", ops: [{ kind: "node-property" }] });
   expect(await fs.readFile(file, "utf8")).toBe(saved);
+
+  const plan = await runQbg(["compile", file, "--dry-run"]);
+  expect(plan.status, plan.stdout).toBe(0);
+  expect(plan.json.data).toMatchObject({ steps: 4, hasUiPage: true, dryRun: true });
+  expect(plan.json.data.files.filter((entry: { protected: boolean }) => entry.protected)).toHaveLength(4);
+  expect((await fs.readdir(dir)).sort()).toEqual(["blueprint", "trust.json"]);
 });
 
 it("accepts an empty directory, reports ambiguous requests and preserves the original on retries", async () => {

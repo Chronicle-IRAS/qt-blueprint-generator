@@ -63,6 +63,7 @@ qbg validate examples/blueprint-v2-readonly/blueprint.json --trust examples/blue
 | 4 | 编码、JSON 或 Schema 错误 | 先修复结构，重复的 JSON 键也会被拒绝 |
 | 5 | 语义校验失败 | 核对锁、节点定义、端口、方向和连接 |
 | 6 | 编辑冲突或写入保护 | 检查 `writeState` 后重新读取，先预览再决定是否提交 |
+| 7 | 编译失败 | 检查构建单元、目标支持及生成限制 |
 
 ## 初始化与无损修改
 
@@ -162,3 +163,40 @@ qbg init legacy --trust "../qt-blueprint-generator/examples/blueprint-v2-editor/
 qbg plugins describe org.blueprint.qt --trust "../qt-blueprint-generator/examples/blueprint-v2-editor/trust.json" --json
 qbg validate legacy/blueprint/blueprint.json --trust "../qt-blueprint-generator/examples/blueprint-v2-editor/trust.json" --json
 ```
+
+## 编译与生成 Qt 工程
+
+接着上面的观测站示例，先看变更清单。默认目录是 `stations/generated`。独立蓝图文件可通过 `-o` 指定新的输出目录。用 `--dry-run` 时，即使目标目录不存在也不会创建。
+
+```sh
+qbg compile stations/blueprint/blueprint.json --dry-run --json
+qbg compile stations/blueprint/blueprint.json --json
+```
+
+编译器核对原始摘要和独立信任声明，检查 Schema 与语义，再将单个构建单元转换为 Qt Widgets 目标 IR。命令输出 `data.unitId`、`data.targetId`、`data.steps`、`data.hasUiPage` 和 `data.files`。结构和语义都正确的蓝图仍可能缺少可执行入口，或包含当前目标不支持的多个构建单元。这类编译失败返回 7。
+
+`compile` 生成可构建的 C++17 骨架，包括 CMake 工程、目标 IR、类型、模块契约、入口和各模块的初始实现。生成时无需 Qt 或模型服务。业务规则需在 `src/modules/<nodeId>/implementation/` 中实现。例如观测站示例还需实现读取、去重、排序和显示。初始程序通过运行测试只说明模块能按类型接通。
+
+每项生成计划包含相对路径 `path`、手写保护标志 `protected` 和动作 `action`。
+
+| 动作 | 执行时发生什么 |
+| --- | --- |
+| `create` | 创建缺失的文件，含首次生成的手写实现 |
+| `preserve` | 保留已有的手写实现，接口变更后由开发者对照新契约调整 |
+| `unchanged` | 保持现有文件 |
+| `update` | 只有与上次记录一致的自动生成文件才会更新 |
+| `conflict` | 发现手工修改或来源不明，整次停止并返回 6 |
+
+`.qbg-manifest.json` 保存自动生成文件摘要。保留该文件，避免把现有代码当作可覆盖的生成物。工具不会自动清理失去引用的文件。遇到冲突时，先输出到另一个空目录再比较。若出现 `OUTPUT_RECOVERY_REQUIRED`，保留 `.qbg-stage`，按 `data.recovery` 的路径核对原文件和暂存副本，恢复前先另行备份。
+
+### 在本机编译并运行测试
+
+安装 Qt 6 Widgets、匹配的 C++17 工具链、CMake 3.22 或更高版本和 Ninja。将 Qt 的 `bin` 加入当前进程的 PATH，把示例中的 `/path/to/Qt` 替换为对应的 Qt 安装目录。使用独立的构建目录。
+
+```sh
+cmake -S stations/generated -B stations/build -G Ninja -DCMAKE_PREFIX_PATH="/path/to/Qt"
+cmake --build stations/build
+ctest --test-dir stations/build --output-on-failure
+```
+
+程序目标名为 `generated_app`。内置 `blueprint_runtime` 测试以离屏模式启动程序。运行前先审查 C++ 源码，特别是上次保留的手写实现。
