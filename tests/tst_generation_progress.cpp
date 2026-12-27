@@ -42,7 +42,8 @@ class ManualClient final : public IAiClient
 public:
     using IAiClient::IAiClient;
     int requests = 0;
-    void generate(const AiRequest &) override { ++requests; }
+    QUuid current;
+    void generate(const AiRequest &request) override { current = request.requestId; ++requests; }
     void reply(const QByteArray &bytes = goodResponse())
     {
         emit responseReady(QUuid::createUuid(), bytes);
@@ -153,6 +154,58 @@ private slots:
         QVERIFY(labelText(widget, "generationProgressBillingNotice").contains("charges"));
         // Still indeterminate: never a fake percentage.
         QCOMPARE(bar->maximum(), 0);
+    }
+
+    void transferTraceUsesOnlyObservedEvents()
+    {
+        using Transfer = IAiClient::Transfer;
+        using Phase = GenerationController::Phase;
+        GenerationProgressWidget widget;
+        qint64 now = 0;
+        widget.setClock([&now] { return now; });
+        GenerationProgressState state;
+        state.nodeId = "logic";
+        state.phase = Phase::Preparing;
+        widget.setState(state);
+        now = 200;
+        state.phase = Phase::Composing;
+        widget.setState(state);
+        now = 400;
+        state.phase = Phase::Waiting;
+        widget.setState(state);
+        QCOMPARE(widget.elapsedMs(), 400);
+        widget.setTransferProgress(Transfer::Started, 0);
+        QVERIFY(!labelShown(widget, "generationProgressWaitHint"));
+        now = 15000;
+        widget.tickElapsed();
+        QCOMPARE(widget.longWaitTier(), 0);
+        widget.setTransferProgress(Transfer::Sent, 0);
+        QVERIFY(labelText(widget, "generationProgressWaitHint").contains("Request sent"));
+        now = 46000;
+        widget.tickElapsed();
+        QCOMPARE(widget.longWaitTier(), 2);
+        const auto steps = [&] { return labelText(widget, "generationProgressSteps"); };
+        QVERIFY(steps().contains("31s"));
+        QVERIFY(!steps().contains("TLS"));
+        QVERIFY(steps().contains("Composing prompt"));
+        widget.setTransferProgress(Transfer::Receiving, 3);
+        widget.setTransferProgress(Transfer::Receiving, 456);
+        widget.tickElapsed();
+        QVERIFY(steps().contains("456 bytes"));
+        QVERIFY(!labelShown(widget, "generationProgressWaitHint"));
+        widget.setTransferProgress(Transfer::Received, 789);
+        state.phase = Phase::Parsing;
+        widget.setState(state);
+        state.phase = Phase::Validating;
+        widget.setState(state);
+        state.phase = Phase::Reviewing;
+        widget.setState(state);
+        QVERIFY(steps().contains("789 bytes"));
+        QVERIFY(steps().contains("Parsing and checking code"));
+        QVERIFY(steps().contains("Preparing candidate files"));
+        state.phase = Phase::Preparing;
+        widget.setState(state);
+        QVERIFY(steps().isEmpty());
     }
 
     void phasesDriveBusyBarAndActions()
@@ -421,7 +474,18 @@ private slots:
             QVERIFY(client && client->requests == 1);
             QVERIFY(dispatchedInWaiting);
             QVERIFY(c.wasRequestDispatched());
+            QSignalSpy transfers(&c, &GenerationController::transferProgress);
+            emit client->transferProgress(QUuid::createUuid(), IAiClient::Transfer::Receiving, 12);
+            client->reply(); // wrong request ID
+            QCOMPARE(c.phase(), Phase::Waiting);
+            QCOMPARE(transfers.count(), 0);
+            emit client->transferProgress(client->current, IAiClient::Transfer::Sent, 0);
+            QCOMPARE(transfers.count(), 1);
             c.cancel();
+            emit client->transferProgress(client->current, IAiClient::Transfer::Received, 54);
+            client->replyTo(client->current);
+            QCOMPARE(transfers.count(), 1);
+            QCOMPARE(client->requests, 1);
             QCOMPARE(c.state(), GenerationController::State::Cancelled);
             const QList<int> expected{int(Phase::Preparing), int(Phase::Composing), int(Phase::Waiting),
                                       int(Phase::Cancelled)};

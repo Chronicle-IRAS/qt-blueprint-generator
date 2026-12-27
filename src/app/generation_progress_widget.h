@@ -45,6 +45,7 @@ public:
 
     explicit GenerationProgressWidget(QWidget *parent = nullptr);
 
+    void setTransferProgress(IAiClient::Transfer stage, qint64 receivedBytes);
     void setState(const GenerationProgressState &state);
     const GenerationProgressState &state() const { return m_state; }
 
@@ -81,11 +82,16 @@ private:
     QElapsedTimer m_defaultClock;
     Clock m_clock;
     QTimer *m_elapsedTimer = nullptr;
-    bool m_waitingActive = false;
-    qint64 m_waitStartMs = 0;
+    bool m_timingActive = false;
+    qint64 m_startMs = 0;
     qint64 m_elapsedMs = 0;
     int m_lastStyledTier = -1;
 
+    QList<GenerationController::Phase> m_phases;
+    QList<IAiClient::Transfer> m_transfers;
+    qint64 m_receivedBytes = 0;
+    qint64 m_transferStartMs = 0;
+    QLabel *m_steps = nullptr;
     QLabel *m_phaseBadge = nullptr;
     QLabel *m_contextLabel = nullptr;
     QLabel *m_countLabel = nullptr;

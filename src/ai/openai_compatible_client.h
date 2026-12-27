@@ -42,6 +42,7 @@ private:
     {
         QUuid requestId;
         qint64 maxBytes = 0;
+        Transfer stage = Transfer::Started;
         QByteArray body;
         QByteArray credential;
         QTimer *deadlineTimer = nullptr;

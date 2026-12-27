@@ -17,6 +17,26 @@
 #include <utility>
 
 namespace {
+const char *providerFailureMessage(AiErrorKind kind)
+{
+    const char *message = QT_TRANSLATE_NOOP("GenerationController", "AI generation failed. Check provider settings and try again.");
+    switch (kind) {
+    case AiErrorKind::InvalidConfiguration: message = QT_TRANSLATE_NOOP("GenerationController", "AI provider settings are invalid."); break;
+    case AiErrorKind::CredentialUnavailable: message = QT_TRANSLATE_NOOP("GenerationController", "AI provider credentials are unavailable. Check the selected source in AI > AI Settings."); break;
+    case AiErrorKind::Network: message = QT_TRANSLATE_NOOP("GenerationController", "AI generation failed due to a network error."); break;
+    case AiErrorKind::Timeout: message = QT_TRANSLATE_NOOP("GenerationController", "AI generation timed out. No source was applied. Check the connection before retrying. A retry may incur charges."); break;
+    case AiErrorKind::Authentication: message = QT_TRANSLATE_NOOP("GenerationController", "AI provider authentication failed. Replace the key in AI > AI Settings."); break;
+    case AiErrorKind::PaymentRequired: message = QT_TRANSLATE_NOOP("GenerationController", "AI provider payment or quota is required."); break;
+    case AiErrorKind::EndpointNotFound: message = QT_TRANSLATE_NOOP("GenerationController", "AI provider endpoint was not found."); break;
+    case AiErrorKind::ModelNotFound: message = QT_TRANSLATE_NOOP("GenerationController", "The configured AI model was not found. Check the model name in AI Settings. Existing source is unchanged."); break;
+    case AiErrorKind::RateLimited: message = QT_TRANSLATE_NOOP("GenerationController", "AI provider rate limit reached. Try again later."); break;
+    case AiErrorKind::InvalidResponse: message = QT_TRANSLATE_NOOP("GenerationController", "AI returned an invalid or unsafe generation response. No source was applied. Check model compatibility in AI Settings before retrying."); break;
+    case AiErrorKind::ProviderUnavailable: message = QT_TRANSLATE_NOOP("GenerationController", "AI provider is unavailable. Try again later."); break;
+    case AiErrorKind::Unknown: break;
+    }
+    return message;
+}
+
 // Match GenerationService's platform rule: a case-only rename must not pass as the
 // same reviewed path on case-sensitive filesystems.
 #ifdef Q_OS_WIN
@@ -131,6 +151,19 @@ QString GenerationController::sanitizeSafeText(const QString &text)
     safe.replace(secretKvRe, QStringLiteral(R"(\1=[REDACTED])"));
 
     return safe;
+}
+
+void GenerationController::watchProgress(GenerationService *service, const QUuid &token)
+{
+    connect(service, &GenerationService::transferProgress, this,
+            [this, token](const QUuid &, IAiClient::Transfer stage, qint64 bytes) {
+        if (m_token == token && m_state == State::Generating)
+            emit transferProgress(stage, bytes);
+    });
+    connect(service, &GenerationService::parsingResponse, this, [this, token] {
+        if (m_token == token && m_state == State::Generating)
+            setPhase(Phase::Parsing);
+    });
 }
 
 void GenerationController::setPhase(Phase phase)
@@ -272,12 +305,8 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
             [providerFailure](const QUuid &id, const AiClientError &error) {
         *providerFailure = {id, error.kind};
     });
-    connect(client, &IAiClient::responseReady, session,
-            [this, token](const QUuid &, const QByteArray &) {
-        if (m_token != token || m_state != State::Generating) return;
-        setPhase(Phase::Parsing);
-    });
     auto *service = new GenerationService(client, session);
+    watchProgress(service, token);
     const QString generationId = QStringLiteral("generation_") + token.toString(QUuid::Id128);
     const QString capturedWorkspace = m_workspace;
     const auto reviewUnchanged = [mode, capturedWorkspace, nodeId, initialRevision](QString *error) {
@@ -327,22 +356,7 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
         if (m_token != token || m_state != State::Generating) return;
         if (!clientGuard) { finish(State::Failed, QT_TR_NOOP("AI client is unavailable.")); return; }
         const auto kind = providerFailure->first == id ? providerFailure->second : AiErrorKind::InvalidResponse;
-        const char *message = QT_TR_NOOP("AI generation failed. Check provider settings and try again.");
-        switch (kind) {
-        case AiErrorKind::InvalidConfiguration: message = QT_TR_NOOP("AI provider settings are invalid."); break;
-        case AiErrorKind::CredentialUnavailable: message = QT_TR_NOOP("AI provider credentials are unavailable. Check the selected source in AI > AI Settings."); break;
-        case AiErrorKind::Network: message = QT_TR_NOOP("AI generation failed due to a network error."); break;
-        case AiErrorKind::Timeout: message = QT_TR_NOOP("AI generation timed out. Try again."); break;
-        case AiErrorKind::Authentication: message = QT_TR_NOOP("AI provider authentication failed. Replace the key in AI > AI Settings."); break;
-        case AiErrorKind::PaymentRequired: message = QT_TR_NOOP("AI provider payment or quota is required."); break;
-        case AiErrorKind::EndpointNotFound: message = QT_TR_NOOP("AI provider endpoint was not found."); break;
-        case AiErrorKind::ModelNotFound: message = QT_TR_NOOP("The configured AI model was not found."); break;
-        case AiErrorKind::RateLimited: message = QT_TR_NOOP("AI provider rate limit reached. Try again later."); break;
-        case AiErrorKind::InvalidResponse: message = QT_TR_NOOP("AI returned an invalid or unsafe generation response."); break;
-        case AiErrorKind::ProviderUnavailable: message = QT_TR_NOOP("AI provider is unavailable. Try again later."); break;
-        case AiErrorKind::Unknown: break;
-        }
-        finish(State::Failed, message);
+        finish(State::Failed, providerFailureMessage(kind));
     });
     if (!startGuard || m_state != State::Generating) return false;
     const QPointer<GenerationController> guard(this);
@@ -499,12 +513,8 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
             [providerFailure](const QUuid &id, const AiClientError &error) {
         *providerFailure = {id, error.kind};
     });
-    connect(client, &IAiClient::responseReady, session,
-            [this, token](const QUuid &, const QByteArray &) {
-        if (m_token != token || m_state != State::Generating) return;
-        setPhase(Phase::Parsing);
-    });
     auto *service = new GenerationService(client, session);
+    watchProgress(service, token);
     const QString generationId = QStringLiteral("generation_") + token.toString(QUuid::Id128);
     const QString capturedWorkspace = m_workspace;
     connect(service, &GenerationService::generationSucceeded, this,
@@ -566,22 +576,7 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
         if (m_token != token || m_state != State::Generating) return;
         if (!clientGuard) { finish(State::Failed, QT_TR_NOOP("AI client is unavailable.")); return; }
         const auto kind = providerFailure->first == id ? providerFailure->second : AiErrorKind::InvalidResponse;
-        const char *message = QT_TR_NOOP("AI generation failed. Check provider settings and try again.");
-        switch (kind) {
-        case AiErrorKind::InvalidConfiguration: message = QT_TR_NOOP("AI provider settings are invalid."); break;
-        case AiErrorKind::CredentialUnavailable: message = QT_TR_NOOP("AI provider credentials are unavailable. Check the selected source in AI > AI Settings."); break;
-        case AiErrorKind::Network: message = QT_TR_NOOP("AI generation failed due to a network error."); break;
-        case AiErrorKind::Timeout: message = QT_TR_NOOP("AI generation timed out. Try again."); break;
-        case AiErrorKind::Authentication: message = QT_TR_NOOP("AI provider authentication failed. Replace the key in AI > AI Settings."); break;
-        case AiErrorKind::PaymentRequired: message = QT_TR_NOOP("AI provider payment or quota is required."); break;
-        case AiErrorKind::EndpointNotFound: message = QT_TR_NOOP("AI provider endpoint was not found."); break;
-        case AiErrorKind::ModelNotFound: message = QT_TR_NOOP("The configured AI model was not found."); break;
-        case AiErrorKind::RateLimited: message = QT_TR_NOOP("AI provider rate limit reached. Try again later."); break;
-        case AiErrorKind::InvalidResponse: message = QT_TR_NOOP("AI returned an invalid or unsafe generation response."); break;
-        case AiErrorKind::ProviderUnavailable: message = QT_TR_NOOP("AI provider is unavailable. Try again later."); break;
-        case AiErrorKind::Unknown: break;
-        }
-        finish(State::Failed, message);
+        finish(State::Failed, providerFailureMessage(kind));
     });
     if (!regenGuard || m_state != State::Generating) return false;
     const QPointer<GenerationController> guard(this);

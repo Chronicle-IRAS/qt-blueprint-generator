@@ -537,10 +537,24 @@ void OpenAiCompatibleClientTest::handlesChunkedBoundaryAndCumulativeOverflowOnce
                                   &manager);
     QSignalSpy successSpy(&client, &IAiClient::responseReady);
     QSignalSpy failureSpy(&client, &IAiClient::requestFailed);
+    QSignalSpy transfers(&client, &IAiClient::transferProgress);
     const QUuid boundaryId = QUuid::createUuid();
     const QUuid oversizedId = QUuid::createUuid();
 
     client.generate({boundaryId, QStringLiteral("request-prompt-secret"), envelope.size()});
+    auto *reply = manager.findChild<QNetworkReply *>();
+    QVERIFY(reply);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+    emit reply->socketStartedConnecting();
+#endif
+#ifndef QT_NO_SSL
+    emit reply->encrypted();
+#endif
+    emit reply->uploadProgress(1, 4);
+    emit reply->uploadProgress(4, 4);
+    connect(reply, &QNetworkReply::readyRead, this, [reply] {
+        emit reply->uploadProgress(4, 4); // late completion cannot move back to waiting
+    });
     client.generate({oversizedId,
                      QStringLiteral("request-prompt-secret"),
                      envelope.size() - 1});
@@ -550,6 +564,30 @@ void OpenAiCompatibleClientTest::handlesChunkedBoundaryAndCumulativeOverflowOnce
     QCOMPARE(failureSpy.count(), 1);
     QCOMPARE(successSpy.constFirst().at(0).toUuid(), boundaryId);
     QCOMPARE(failureSpy.constFirst().at(0).toUuid(), oversizedId);
+    using Transfer = IAiClient::Transfer;
+    QList<Transfer> observed;
+    QList<qint64> sizes;
+    for (const auto &event : transfers) {
+        const auto stage = event.at(1).value<Transfer>();
+        if (event.at(0).toUuid() == oversizedId) {
+            QVERIFY(stage != Transfer::Received);
+            continue;
+        }
+        QCOMPARE(event.at(0).toUuid(), boundaryId);
+        observed.append(stage);
+        if (stage == Transfer::Receiving) sizes.append(event.at(2).toLongLong());
+    }
+    QList<Transfer> expected{Transfer::Started};
+#if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+    expected.append(Transfer::Connecting);
+#endif
+#ifndef QT_NO_SSL
+    expected.append(Transfer::Encrypted);
+#endif
+    expected << Transfer::Uploading << Transfer::Sent << Transfer::Receiving
+             << Transfer::Receiving << Transfer::Receiving << Transfer::Received;
+    QCOMPARE(observed, expected);
+    QCOMPARE(sizes, QList<qint64>({firstBreak, secondBreak, envelope.size()}));
     QCOMPARE(errorAt(failureSpy).kind, AiErrorKind::InvalidResponse);
     verifySanitized(errorAt(failureSpy));
     QTest::qWait(25);

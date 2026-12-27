@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QtGlobal>
+#include <utility>
 
 GenerationProgressWidget::GenerationProgressWidget(QWidget *parent)
     : QFrame(parent)
@@ -94,6 +95,10 @@ GenerationProgressWidget::GenerationProgressWidget(QWidget *parent)
     m_busyBar->setValue(0);
     rootLayout->addWidget(m_busyBar);
 
+    m_steps = makeLabel(QStringLiteral("generationProgressSteps"));
+    m_steps->setWordWrap(true);
+    rootLayout->addWidget(m_steps);
+
     // Row 2: wait guidance, sanitized detail message, and cancel billing notice.
     m_waitHintLabel = makeLabel(QStringLiteral("generationProgressWaitHint"));
     m_waitHintLabel->setWordWrap(true);
@@ -142,16 +147,20 @@ qint64 GenerationProgressWidget::currentTimeMs() const
 void GenerationProgressWidget::setClock(Clock clock)
 {
     m_clock = std::move(clock);
-    if (m_waitingActive) {
-        m_waitStartMs = currentTimeMs() - m_elapsedMs;
+    if (m_timingActive) {
+        m_startMs = currentTimeMs() - m_elapsedMs;
     }
 }
 
 int GenerationProgressWidget::longWaitTier() const
 {
-    if (m_elapsedMs >= 30000)
+    if (m_state.phase != GenerationController::Phase::Waiting) return 0;
+    const auto waitMs = !m_transfers.isEmpty()
+        ? (m_transfers.last() == IAiClient::Transfer::Sent ? currentTimeMs() - m_transferStartMs : 0)
+        : m_elapsedMs;
+    if (waitMs >= 30000)
         return 2;
-    if (m_elapsedMs >= 10000)
+    if (waitMs >= 10000)
         return 1;
     return 0;
 }
@@ -161,11 +170,11 @@ QString GenerationProgressWidget::phaseLabel(GenerationController::Phase phase)
     using Phase = GenerationController::Phase;
     switch (phase) {
     case Phase::Idle: return tr("Idle");
-    case Phase::Preparing: return tr("Preparing");
+    case Phase::Preparing: return tr("Preparing workspace");
     case Phase::Composing: return tr("Composing prompt");
     case Phase::Waiting: return tr("Waiting for model");
-    case Phase::Parsing: return tr("Parsing response");
-    case Phase::Validating: return tr("Validating candidate");
+    case Phase::Parsing: return tr("Parsing and checking code");
+    case Phase::Validating: return tr("Preparing candidate files");
     case Phase::Reviewing: return tr("Awaiting review");
     case Phase::Accepted: return tr("Accepted");
     case Phase::Rejected: return tr("Rejected");
@@ -186,6 +195,33 @@ QString GenerationProgressWidget::formatElapsed(qint64 ms)
     return tr("%1m %2s").arg(mins).arg(secs, 2, 10, QLatin1Char('0'));
 }
 
+static QString transferLabel(IAiClient::Transfer stage)
+{
+    using Transfer = IAiClient::Transfer;
+
+    switch (stage) {
+    case Transfer::Started: return GenerationProgressWidget::tr("Request started");
+    case Transfer::Connecting: return GenerationProgressWidget::tr("Connecting");
+    case Transfer::Encrypted: return GenerationProgressWidget::tr("TLS established");
+    case Transfer::Uploading: return GenerationProgressWidget::tr("Sending request");
+    case Transfer::Sent: return GenerationProgressWidget::tr("Request sent");
+    case Transfer::Receiving: return GenerationProgressWidget::tr("Receiving response");
+    case Transfer::Received: return GenerationProgressWidget::tr("Response received");
+    }
+    return {};
+}
+
+void GenerationProgressWidget::setTransferProgress(IAiClient::Transfer stage, qint64 receivedBytes)
+{
+    if (m_state.phase != GenerationController::Phase::Waiting) return;
+    m_receivedBytes = receivedBytes;
+    // Repeated chunks are painted by the existing 250 ms timer.
+    if (!m_transfers.isEmpty() && m_transfers.last() == stage) return;
+    m_transfers.append(stage);
+    m_transferStartMs = currentTimeMs();
+    tickElapsed();
+}
+
 void GenerationProgressWidget::setState(const GenerationProgressState &state)
 {
     using Phase = GenerationController::Phase;
@@ -193,36 +229,33 @@ void GenerationProgressWidget::setState(const GenerationProgressState &state)
     const QString previousNode = m_prevNodeId;
     const qint64 previousInputElapsed = m_state.elapsedMs;
     m_state = state;
+    if (state.phase == Phase::Idle || previousNode != state.nodeId || state.fromCache
+        || (state.phase == Phase::Preparing && previousPhase != state.phase)) {
+        m_phases.clear();
+        m_transfers.clear();
+        m_receivedBytes = 0;
+    }
+    if (isInFlightPhase(state.phase) && !m_phases.contains(state.phase))
+        m_phases.append(state.phase);
 
+    const auto now = currentTimeMs();
+    const bool inFlight = isInFlightPhase(state.phase);
     if (state.phase == Phase::Idle) {
-        m_waitingActive = false;
-        m_elapsedTimer->stop();
         m_elapsedMs = 0;
-    } else if (state.phase == Phase::Preparing
-               && (previousPhase != Phase::Preparing || previousNode != state.nodeId)) {
-        m_waitingActive = false;
-        m_elapsedTimer->stop();
+    } else if (inFlight && (!m_timingActive || previousNode != state.nodeId
+                          || (state.phase == Phase::Preparing && previousPhase != state.phase))) {
         m_elapsedMs = qMax<qint64>(0, state.elapsedMs);
-    } else if (state.phase == Phase::Waiting) {
-        if (!m_waitingActive || previousNode != state.nodeId) {
-            m_waitingActive = true;
-            m_elapsedMs = qMax<qint64>(0, state.elapsedMs);
-            m_waitStartMs = currentTimeMs() - m_elapsedMs;
-            m_elapsedTimer->start();
-        } else if (state.elapsedMs > 0 && state.elapsedMs != previousInputElapsed) {
-            m_elapsedMs = state.elapsedMs;
-            m_waitStartMs = currentTimeMs() - m_elapsedMs;
-        } else {
-            m_elapsedMs = qMax<qint64>(0, currentTimeMs() - m_waitStartMs);
-        }
-    } else {
-        if (m_waitingActive) {
-            m_elapsedMs = qMax<qint64>(0, currentTimeMs() - m_waitStartMs);
-            m_waitingActive = false;
-            m_elapsedTimer->stop();
-        } else if (state.elapsedMs > 0 && state.elapsedMs != previousInputElapsed) {
-            m_elapsedMs = state.elapsedMs;
-        }
+        m_startMs = now - m_elapsedMs;
+    } else if (state.elapsedMs > 0 && state.elapsedMs != previousInputElapsed) {
+        m_elapsedMs = state.elapsedMs;
+        m_startMs = now - m_elapsedMs;
+    } else if (m_timingActive) {
+        m_elapsedMs = qMax<qint64>(0, now - m_startMs);
+    }
+    if (m_timingActive != inFlight) {
+        m_timingActive = inFlight;
+        if (inFlight) m_elapsedTimer->start();
+        else m_elapsedTimer->stop();
     }
 
     m_prevPhase = state.phase;
@@ -234,10 +267,10 @@ void GenerationProgressWidget::setState(const GenerationProgressState &state)
 
 void GenerationProgressWidget::tickElapsed()
 {
-    if (m_state.phase != GenerationController::Phase::Waiting || !m_waitingActive)
+    if (!m_timingActive)
         return;
-    const int previousTier = longWaitTier();
-    m_elapsedMs = qMax<qint64>(0, currentTimeMs() - m_waitStartMs);
+    const int previousTier = m_lastStyledTier;
+    m_elapsedMs = qMax<qint64>(0, currentTimeMs() - m_startMs);
     updateElapsedAndWaitHint();
     if (previousTier != longWaitTier())
         refreshTheme();
@@ -266,8 +299,6 @@ void GenerationProgressWidget::retranslateUi()
 void GenerationProgressWidget::updatePresentation()
 {
     using Phase = GenerationController::Phase;
-
-    m_phaseBadge->setText(phaseLabel(m_state.phase));
 
     QStringList contextParts;
     const QString safeProject = GenerationController::sanitizeSafeText(m_state.projectName).trimmed();
@@ -358,7 +389,39 @@ void GenerationProgressWidget::updateElapsedAndWaitHint()
     m_elapsedLabel->setText(tr("Elapsed: %1").arg(formatElapsed(m_elapsedMs)));
     m_elapsedLabel->setVisible(m_state.phase != Phase::Idle);
 
-    if (m_state.phase == Phase::Waiting) {
+    using Transfer = IAiClient::Transfer;
+    const bool activeTransfer = m_state.phase == Phase::Waiting && !m_transfers.isEmpty();
+    QString badge = phaseLabel(m_state.phase);
+    if (activeTransfer && m_transfers.last() != Transfer::Sent)
+        badge = transferLabel(m_transfers.last());
+    m_phaseBadge->setText(badge);
+
+    // A bounded trace of observed events keeps short phases readable after a
+    // fast reply. An interrupted stage is never marked as successful.
+    QStringList steps;
+    for (const auto phase : std::as_const(m_phases)) {
+        if (phase == Phase::Waiting) {
+            for (const auto stage : std::as_const(m_transfers)) {
+                if (stage == Transfer::Started && m_transfers.size() > 1) continue;
+                if (stage == Transfer::Receiving && m_transfers.last() == Transfer::Received) continue;
+                auto label = transferLabel(stage);
+                if (stage == m_transfers.last() && m_receivedBytes > 0)
+                    label += QStringLiteral(" · ") + tr("%1 bytes").arg(m_receivedBytes);
+                steps.append(label);
+            }
+        } else if (phase != m_state.phase) {
+            steps.append(phaseLabel(phase));
+        }
+    }
+    if (activeTransfer)
+        steps.append(tr("Stage: %1").arg(formatElapsed(currentTimeMs() - m_transferStartMs)));
+    m_steps->setText(steps.join(QStringLiteral("  →  ")));
+    m_steps->setVisible(!steps.isEmpty());
+
+    if (activeTransfer && m_transfers.last() != Transfer::Sent) {
+        m_waitHintLabel->clear();
+        m_waitHintLabel->hide();
+    } else if (m_state.phase == Phase::Waiting) {
         const int tier = longWaitTier();
         if (tier >= 2) {
             m_waitHintLabel->setText(
@@ -367,7 +430,9 @@ void GenerationProgressWidget::updateElapsedAndWaitHint()
             m_waitHintLabel->setText(
                 tr("Waiting over 10s — model generation can take longer. You can keep waiting or cancel."));
         } else {
-            m_waitHintLabel->setText(tr("Waiting for model response..."));
+            m_waitHintLabel->setText(activeTransfer
+                ? tr("Request sent. Waiting for model response...")
+                : tr("Waiting for model response..."));
         }
         m_waitHintLabel->setVisible(true);
     } else if (m_state.fromCache && m_state.phase != Phase::Idle) {

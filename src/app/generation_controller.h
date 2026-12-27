@@ -83,6 +83,7 @@ signals:
     void stateChanged(GenerationController::State state);
     void phaseChanged(GenerationController::Phase phase, const QString &nodeId,
                       const QString &model);
+    void transferProgress(IAiClient::Transfer stage, qint64 receivedBytes);
     void candidateReady(const CandidateBatch &batch);
     void candidateRegenerated(const CandidateBatch &batch);
 private:
@@ -90,6 +91,7 @@ private:
                      AiProviderSettings provider, ProjectScaffolder::Mode mode,
                      ContextGuard contextGuard = {});
     bool contextStillValid(const QUuid &token, const ContextGuard &contextGuard);
+    void watchProgress(GenerationService *service, const QUuid &token);
     void setPhase(Phase phase);
     void finish(State state, const char *safeError = nullptr, const QString &localDetail = {});
     ClientFactory m_factory;

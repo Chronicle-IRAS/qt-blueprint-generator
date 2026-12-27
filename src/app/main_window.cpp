@@ -1322,6 +1322,8 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
                    || phase == GenerationController::Phase::Composing
                    || phase == GenerationController::Phase::Waiting
                    || phase == GenerationController::Phase::Parsing
+    connect(m_generationController, &GenerationController::transferProgress,
+            m_generationProgress, &GenerationProgressWidget::setTransferProgress);
                    || phase == GenerationController::Phase::Validating) {
             m_generationProgressDetail.clear();
         } else if (phase == GenerationController::Phase::Reviewing) {
