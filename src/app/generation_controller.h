@@ -5,7 +5,11 @@
 #include "blueprint/blueprint_validator.h"
 #include "generation/generation_service.h"
 #include "generation/project_scaffolder.h"
+#include <QByteArray>
+#include <QLockFile>
+#include <QVector>
 #include <functional>
+#include <memory>
 
 struct CandidateBatch
 {
@@ -25,9 +29,24 @@ class GenerationController final : public QObject
 public:
     enum class State { Idle, Generating, Success, Failed, Cancelled };
     Q_ENUM(State)
+    enum class Phase {
+        Idle,
+        Preparing,
+        Composing,
+        Waiting,
+        Parsing,
+        Validating,
+        Reviewing,
+        Accepted,
+        Rejected,
+        Cancelled,
+        Failed,
+        Completed
+    };
+    Q_ENUM(Phase)
     // The returned client is owned by the controller, even if the factory omits its parent.
     using ClientFactory = std::function<IAiClient *(const AiProviderSettings &, QObject *)>;
-    // Optional guard rechecked before scaffold/candidate persistence (omitted by legacy callers).
+    // Runtime generation rechecks this guard before scaffolding, dispatch and persistence.
     using ContextGuard = std::function<bool(QString *error)>;
     explicit GenerationController(QObject *parent = nullptr);
     explicit GenerationController(ClientFactory factory, QObject *parent = nullptr);
@@ -44,29 +63,47 @@ public:
     // A project identity switch ends the session even if its semantic content is equal.
     void resetContext();
     void invalidateContext(const BlueprintDocument &document, const QString &workspace);
+
+
     State state() const { return m_state; }
+    Phase phase() const { return m_phase; }
+    QString activeNodeId() const { return m_activeNodeId; }
+    QString activeModel() const { return m_activeModel; }
+    bool wasRequestDispatched() const { return m_requestDispatched; }
     QString errorMessage() const {
         if (!m_error) return {};
         return m_errorDetail.isEmpty() ? tr(m_error) : tr(m_error).arg(m_errorDetail);
     }
+    static QString sanitizeSafeText(const QString &text);
     // Blueprint validation diagnostics of the last failed start(); empty for every
     // other failure (provider, workspace, selection) and for a successful session.
     QVector<BlueprintDiagnostic> diagnostics() const { return m_diagnostics; }
     std::optional<CandidateBatch> candidateBatch() const { return m_batch; }
 signals:
     void stateChanged(GenerationController::State state);
+    void phaseChanged(GenerationController::Phase phase, const QString &nodeId,
+                      const QString &model);
+    void transferProgress(IAiClient::Transfer stage, qint64 receivedBytes);
     void candidateReady(const CandidateBatch &batch);
     void candidateRegenerated(const CandidateBatch &batch);
 private:
     bool startInMode(BlueprintDocument document, QString nodeId, QString workspace,
                      AiProviderSettings provider, ProjectScaffolder::Mode mode,
                      ContextGuard contextGuard = {});
+    bool contextStillValid(const QUuid &token, const ContextGuard &contextGuard);
+    void watchProgress(GenerationService *service, const QUuid &token);
+    void setPhase(Phase phase);
     void finish(State state, const char *safeError = nullptr, const QString &localDetail = {});
     ClientFactory m_factory;
     State m_state = State::Idle;
+    Phase m_phase = Phase::Idle;
     const char *m_error = nullptr;
     QString m_errorDetail;
+    QString m_activeNodeId;
+    QString m_activeModel;
+    bool m_requestDispatched = false;
     QPointer<QObject> m_session;
+    std::unique_ptr<QLockFile> m_regenerationLock;
     QUuid m_token;
     BlueprintDocument m_document;
     QString m_workspace;

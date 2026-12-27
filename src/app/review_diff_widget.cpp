@@ -1,4 +1,5 @@
 #include "app/review_diff_widget.h"
+#include "app/plain_line_breaks.h"
 #include "ui/theme.h"
 
 #include <QAbstractItemView>
@@ -6,19 +7,28 @@
 #include <QFont>
 #include <QFontMetrics>
 #include <QHeaderView>
+#include <QInputMethodEvent>
 #include <QItemSelection>
 #include <QItemSelectionModel>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QMimeData>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QResizeEvent>
+#include <QScopedValueRollback>
+#include <QScrollBar>
 #include <QSignalBlocker>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTextBlock>
+#include <QTextDocument>
+#include <QTextOption>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace {
 constexpr int kColLeftLine = 0;
@@ -27,6 +37,41 @@ constexpr int kColRightLine = 2;
 constexpr int kColRightCode = 3;
 constexpr int kColumnCount = 4;
 } // namespace
+
+// Pan only the source text. The comparison divider and both line/comment
+// gutters stay in view, even when one side has a very long line.
+class ReviewDiffWidget::CodeDelegate final : public QStyledItemDelegate
+{
+public:
+    explicit CodeDelegate(QScrollBar *scrollBar, QObject *parent)
+        : QStyledItemDelegate(parent), m_scrollBar(scrollBar) {}
+
+    void setContentWidth(int width) { m_contentWidth = width; }
+    int maximumOffset(int width) const
+    {
+        return std::max(0, m_contentWidth - std::max(0, width - EditorTheme::SpaceLarge));
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        const int offset = std::min(m_scrollBar->value(), maximumOffset(option.rect.width()));
+        if (!offset) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        auto shifted = option;
+        shifted.rect.adjust(-offset, 0, 0, 0);
+        painter->save();
+        painter->setClipRect(option.rect, Qt::IntersectClip);
+        QStyledItemDelegate::paint(painter, shifted, index);
+        painter->restore();
+    }
+
+private:
+    QScrollBar *m_scrollBar;
+    int m_contentWidth = 0;
+};
 
 // ============================================================================
 // ReviewCodeEdit
@@ -63,13 +108,149 @@ ReviewCodeEdit::ReviewCodeEdit(QWidget *parent)
     , m_lineNumberArea(new LineNumberArea(this))
 {
     setFont(EditorTheme::codeFont());
+    new PlainLineBreaks(this);
 
     connect(this, &QPlainTextEdit::blockCountChanged,
             this, &ReviewCodeEdit::updateLineNumberAreaWidth);
     connect(this, &QPlainTextEdit::updateRequest,
             this, &ReviewCodeEdit::updateLineNumberArea);
+    connect(document(), &QTextDocument::contentsChange, this, &ReviewCodeEdit::trackEdit);
+    connect(document(), &QTextDocument::undoCommandAdded, this, [this] { m_redo.clear(); });
 
     updateLineNumberAreaWidth(0);
+}
+
+void ReviewCodeEdit::setSourceText(const QString &text)
+{
+    m_literals.clear();
+    m_pending.clear();
+    m_removed.clear();
+    m_redo.clear();
+    setPlainText(text);
+    m_undoSteps = document()->availableUndoSteps();
+    m_literals = literalPositions(text, 0);
+    m_lineNumberArea->update();
+}
+
+QString ReviewCodeEdit::sourceText() const
+{
+    QString text = document()->toRawText();
+    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    for (const auto &[pos, character] : m_literals)
+        if (pos >= 0 && pos < text.size() && text.at(pos) == '\n') text[pos] = character;
+    return text;
+}
+
+void ReviewCodeEdit::keyPressEvent(QKeyEvent *event)
+{
+    // Qt's default Enter can reformat an empty paragraph as a separate
+    // replacement of its boundary. Keep each newline a single text edit.
+    if (!isReadOnly() && event->matches(QKeySequence::InsertParagraphSeparator)
+        && textCursor().block().length() == 1) {
+        insertPlainText(QStringLiteral("\n"));
+        ensureCursorVisible();
+        event->accept();
+        return;
+    }
+    QPlainTextEdit::keyPressEvent(event);
+}
+
+QMimeData *ReviewCodeEdit::createMimeDataFromSelection() const
+{
+    auto *data = new QMimeData;
+    const auto cursor = textCursor();
+    if (cursor.hasSelection()) {
+        // sourceText restores literal characters in document coordinates,
+        // with a single LF at each original CRLF.
+        const int start = cursor.selectionStart();
+        data->setText(sourceText().mid(start, cursor.selectionEnd() - start));
+    }
+    return data;
+}
+
+void ReviewCodeEdit::insertFromMimeData(const QMimeData *data)
+{
+    const auto text = data->text();
+    // A drop may finish its edit block after this call returns. Let trackEdit
+    // consume the positions when the document reports the completed insert.
+    m_pending = literalPositions(text, textCursor().selectionStart());
+    // A document fragment can also mark the adjacent paragraph as
+    // replaced. Plain text keeps both the edit and its undo range exact.
+    if (!text.isEmpty() && (!m_pending.isEmpty() || !m_literals.isEmpty()))
+        insertPlainText(text);
+    else
+        QPlainTextEdit::insertFromMimeData(data);
+}
+
+void ReviewCodeEdit::inputMethodEvent(QInputMethodEvent *event)
+{
+    const auto cursor = textCursor();
+    const int start = cursor.selectionStart() + event->replacementStart();
+    const int removed = cursor.selectionEnd() - cursor.selectionStart() + event->replacementLength();
+    QScopedValueRollback replacing(m_inputRange, qMakePair(start, removed));
+    QScopedValueRollback pending(m_pending, literalPositions(event->commitString(), start));
+    QPlainTextEdit::inputMethodEvent(event);
+}
+
+QVector<ReviewCodeEdit::Literal> ReviewCodeEdit::literalPositions(const QString &text, int start)
+{
+    QVector<Literal> positions;
+    int position = start;
+    for (qsizetype i = 0; i < text.size(); ++i, ++position) {
+        const QChar c = text.at(i);
+        if (isLiteralBoundary(c)) positions.append({position, c});
+        else if (c == '\r' && i + 1 < text.size() && text.at(i + 1) == '\n') ++i;
+    }
+    return positions;
+}
+
+qsizetype ReviewCodeEdit::literalIndex(int position) const
+{
+    const auto it = std::lower_bound(m_literals.cbegin(), m_literals.cend(), position,
+        [](const Literal &literal, int pos) { return literal.position < pos; });
+    return it - m_literals.cbegin();
+}
+
+void ReviewCodeEdit::trackEdit(int start, int removed, int added)
+{
+    const int previousSteps = std::exchange(m_undoSteps, document()->availableUndoSteps());
+    if (m_literals.isEmpty() && m_removed.isEmpty() && m_redo.isEmpty() && m_pending.isEmpty()) return;
+    // Preedit and commit can notify the entire block. Use the input
+    // method's replacement range and the document's actual length delta.
+    if (m_inputRange.first >= 0) {
+        start = m_inputRange.first;
+        added += m_inputRange.second - removed;
+        removed = m_inputRange.second;
+    }
+    // Keep only the affected literals in the undo history. Editing after the
+    // last one requires no copying or sorting of the existing positions.
+    const auto first = literalIndex(start);
+    const auto count = removed ? literalIndex(start + removed) - first : 0;
+    if (count) {
+        if (m_undoSteps > previousSteps) m_removed[m_undoSteps].append(m_literals.sliced(first, count));
+        else if (m_undoSteps < previousSteps) m_redo[previousSteps].append(m_literals.sliced(first, count));
+        m_literals.remove(first, count);
+    }
+    if (added != removed) {
+        for (auto i = first; i < m_literals.size(); ++i) m_literals[i].position += added - removed;
+    }
+    QVector<Literal> inserted;
+    if (m_undoSteps < previousSteps) inserted = m_removed.take(previousSteps);
+    else if (m_undoSteps > previousSteps) inserted = m_redo.take(m_undoSteps);
+    if (added && !m_pending.isEmpty()) inserted = std::exchange(m_pending, {});
+    if (!inserted.isEmpty()) {
+        m_literals.insert(first, inserted.size(), Literal{});
+        std::copy(inserted.cbegin(), inserted.cend(), m_literals.begin() + first);
+    }
+    if (count || !inserted.isEmpty()) m_lineNumberArea->update();
+}
+
+int ReviewCodeEdit::lineNumberForBlock(const QTextBlock &block) const
+{
+    if (!block.isValid()) return 0;
+    const auto index = literalIndex(block.position());
+    if (index && m_literals.at(index - 1).position == block.position() - 1) return 0;
+    return block.blockNumber() + 1 - static_cast<int>(index);
 }
 
 int ReviewCodeEdit::lineNumberAreaWidth() const
@@ -141,22 +322,21 @@ void ReviewCodeEdit::paintLineNumberArea(QPaintEvent *event)
     painter.setPen(c.textMuted);
 
     QTextBlock block = firstVisibleBlock();
-    int blockNumber = block.blockNumber();
     qreal top = blockBoundingGeometry(block).translated(contentOffset()).top();
     qreal bottom = top + blockBoundingRect(block).height();
     const int textHeight = fontMetrics().height();
     const int textWidth = std::max(0, m_lineNumberArea->width() - EditorTheme::SpaceMedium);
 
     while (block.isValid() && top <= event->rect().bottom()) {
-        if (block.isVisible() && bottom >= event->rect().top()) {
-            const QString number = QString::number(blockNumber + 1);
+        const int line = lineNumberForBlock(block);
+        if (line && block.isVisible() && bottom >= event->rect().top()) {
+            const QString number = QString::number(line);
             painter.drawText(0, qRound(top), textWidth, textHeight,
                              Qt::AlignRight | Qt::AlignVCenter, number);
         }
         block = block.next();
         top = bottom;
         bottom = top + blockBoundingRect(block).height();
-        ++blockNumber;
     }
 }
 
@@ -206,6 +386,21 @@ ReviewDiffWidget::ReviewDiffWidget(QWidget *parent)
 
     layout->addWidget(m_table, 1);
 
+    m_codeScrollBar = new QScrollBar(Qt::Horizontal, this);
+    m_codeScrollBar->setObjectName(QStringLiteral("reviewDiffCodeScrollBar"));
+    m_codeScrollBar->setFocusPolicy(Qt::TabFocus);
+    m_codeScrollBar->hide();
+    layout->addWidget(m_codeScrollBar);
+    m_leftCode = new CodeDelegate(m_codeScrollBar, m_table);
+    m_rightCode = new CodeDelegate(m_codeScrollBar, m_table);
+    m_table->setItemDelegateForColumn(kColLeftCode, m_leftCode);
+    m_table->setItemDelegateForColumn(kColRightCode, m_rightCode);
+    connect(m_codeScrollBar, &QScrollBar::valueChanged, m_table->viewport(),
+            qOverload<>(&QWidget::update));
+    // Read both stretched widths after the header has finished laying out the sections.
+    connect(hHeader, &QHeaderView::sectionResized, this, &ReviewDiffWidget::updateCodeScrollRange,
+            Qt::QueuedConnection);
+
     connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged,
             this, [this](const QItemSelection &, const QItemSelection &) {
                 handleSelectionChanged();
@@ -244,6 +439,10 @@ void ReviewDiffWidget::setDiff(const QString &leftText, const QString &rightText
         const QSignalBlocker selectionBlocker(m_table->selectionModel());
         m_table->setUpdatesEnabled(false);
         m_table->clearSelection();
+        m_codeScrollBar->setValue(0);
+        const bool candidateOnly = leftText.isEmpty() && m_candidateLineCount > 0;
+        m_table->setColumnHidden(kColLeftLine, candidateOnly);
+        m_table->setColumnHidden(kColLeftCode, candidateOnly);
         m_table->setRowCount(static_cast<int>(m_diff.rows.size()));
 
         for (int r = 0; r < m_diff.rows.size(); ++r) {
@@ -287,6 +486,7 @@ void ReviewDiffWidget::setDiff(const QString &leftText, const QString &rightText
     m_noticeLabel->setVisible(m_diff.boundedFallback);
     applyRowStyles();
     updateGutterWidths();
+    measureCodeWidths();
 
     const std::pair<int, int> emptySelection{0, 0};
     if (m_lastEmittedSelection != emptySelection) {
@@ -339,6 +539,7 @@ void ReviewDiffWidget::setHighlightedCandidateRange(int firstLine, int lastLine)
     lastLine = std::clamp(lastLine, 1, m_candidateLineCount);
 
     m_highlightedRange = {firstLine, lastLine};
+    m_codeScrollBar->setValue(0);
     applyRowStyles();
     selectCandidateLines(firstLine, lastLine);
 }
@@ -415,7 +616,10 @@ void ReviewDiffWidget::refreshTheme()
 
     const auto &c = EditorTheme::colors();
     const QFont codeFont = EditorTheme::codeFont();
-    m_table->setFont(codeFont);
+    if (m_table->font() != codeFont) {
+        m_table->setFont(codeFont);
+        measureCodeWidths();
+    }
 
     const int rowHeight = QFontMetrics(codeFont).height() + EditorTheme::SpaceSmall;
     m_table->verticalHeader()->setMinimumSectionSize(rowHeight);
@@ -596,6 +800,39 @@ void ReviewDiffWidget::updateGutterWidths()
 
     m_table->setColumnWidth(kColLeftLine, leftWidth);
     m_table->setColumnWidth(kColRightLine, rightWidth);
+}
+
+void ReviewDiffWidget::measureCodeWidths()
+{
+    // Measure once per diff/font. Selection, comments, scroll and resize only
+    // need the cached width, regardless of the number of rows in the file.
+    const QFontMetrics metrics = m_table->fontMetrics();
+    const QTextOption option;
+    int left = 0;
+    int right = 0;
+    for (const auto &row : m_diff.rows) {
+        const int leftWidth = row.leftLine ? metrics.horizontalAdvance(row.leftText, option) : 0;
+        left = std::max(left, leftWidth);
+        if (row.rightLine) {
+            const int rightWidth = row.rightText == row.leftText
+                ? leftWidth : metrics.horizontalAdvance(row.rightText, option);
+            right = std::max(right, rightWidth);
+        }
+    }
+    m_leftCode->setContentWidth(left);
+    m_rightCode->setContentWidth(right);
+    m_codeScrollBar->setSingleStep(metrics.horizontalAdvance(QLatin1Char('M')));
+    updateCodeScrollRange();
+}
+
+void ReviewDiffWidget::updateCodeScrollRange()
+{
+    const int width = m_table->columnWidth(kColRightCode);
+    const int leftLimit = m_table->isColumnHidden(kColLeftCode)
+        ? 0 : m_leftCode->maximumOffset(m_table->columnWidth(kColLeftCode));
+    m_codeScrollBar->setPageStep(std::max(0, width - EditorTheme::SpaceLarge));
+    m_codeScrollBar->setRange(0, std::max(leftLimit, m_rightCode->maximumOffset(width)));
+    m_codeScrollBar->setVisible(m_codeScrollBar->maximum() > 0);
 }
 
 void ReviewDiffWidget::handleSelectionChanged()

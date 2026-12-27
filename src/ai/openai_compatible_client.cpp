@@ -94,6 +94,53 @@ bool parseProviderResponse(const QByteArray &body, QByteArray &modelResponse)
     return true;
 }
 
+bool includesKey(const QString &text, const QString &key)
+{
+    if (text.contains(key)) return true;
+    // A blueprint property edit may carry one more string literal in
+    // valueLiteral. Decode it once. Never recursively interpret user code.
+    if (!text.contains(QLatin1Char('\\'))) return false;
+    const auto literal = text.trimmed();
+    if (!literal.startsWith(QLatin1Char('"')) || !literal.endsWith(QLatin1Char('"')))
+        return false;
+    const auto values = QJsonDocument::fromJson('[' + literal.toUtf8() + ']').array();
+    return values.size() == 1 && values.first().isString() && values.first().toString().contains(key);
+}
+
+// A chat response contains a second JSON document. A JSON escape inside
+// that document may become the original key only when generation parses
+// the model output. Inspect all decoded keys and values at this boundary.
+bool containsCredential(const QJsonValue &value, const QString &key)
+{
+    if (value.isString()) return includesKey(value.toString(), key);
+    if (value.isArray()) {
+        const auto array = value.toArray();
+        for (const auto &item : array)
+            if (containsCredential(item, key)) return true;
+    } else if (value.isObject()) {
+        const auto object = value.toObject();
+        for (auto it = object.constBegin(); it != object.constEnd(); ++it)
+            if (includesKey(it.key(), key) || containsCredential(it.value(), key)) return true;
+    }
+    return false;
+}
+
+bool echoesCredential(const QByteArray &response, const QByteArray &key)
+{
+    if (response.contains(key)) return true;
+    if (!response.contains('\\')) return false;
+    QByteArray json = response.trimmed();
+    if (json.startsWith("```") && json.endsWith("```")) {
+        const auto firstLine = json.indexOf('\n');
+        if (firstLine >= 0 && firstLine + 4 <= json.size())
+            json = json.mid(firstLine + 1, json.size() - firstLine - 4);
+    }
+    const auto document = QJsonDocument::fromJson(json);
+    const auto secret = QString::fromLatin1(key);
+    return document.isArray() ? containsCredential(document.array(), secret)
+                              : containsCredential(document.object(), secret);
+}
+
 bool hasTrustedMissingModelCode(const QByteArray &body)
 {
     QJsonParseError parseError;
@@ -201,6 +248,15 @@ OpenAiCompatibleClient::~OpenAiCompatibleClient()
     }
 }
 
+void OpenAiCompatibleClient::setCredentialSource(AiCredentialSource source,
+                                                   AiCredentialStore &store,
+                                                   std::optional<QByteArray> testKey)
+{
+    m_source = source;
+    m_credentials = &store;
+    m_testKey = std::move(testKey);
+}
+
 void OpenAiCompatibleClient::generate(const AiRequest &request)
 {
     if (request.requestId.isNull()) {
@@ -232,7 +288,9 @@ void OpenAiCompatibleClient::generate(const AiRequest &request)
         return;
     }
 
-    const QByteArray apiKey = qgetenv("BLUEPRINT_AI_API_KEY");
+    const auto testKey = std::exchange(m_testKey, std::nullopt);
+    const QByteArray apiKey = testKey ? AiCredentialStore::normalizedKey(*testKey)
+                                      : m_credentials->key(m_source, m_endpoint);
     if (apiKey.isEmpty()) {
         failLater(request.requestId, clientError(AiErrorKind::CredentialUnavailable));
         return;
@@ -272,6 +330,7 @@ void OpenAiCompatibleClient::generate(const AiRequest &request)
 
     PendingResponse pending;
     pending.requestId = request.requestId;
+    pending.credential = apiKey;
     pending.maxBytes = request.maxWireResponseBytes;
     pending.deadlineTimer = new QTimer(this);
     pending.deadlineTimer->setSingleShot(true);
@@ -280,6 +339,25 @@ void OpenAiCompatibleClient::generate(const AiRequest &request)
         reply->setReadBufferSize(request.maxWireResponseBytes + 1);
     }
 
+    // Qt may deliver upload completion after readyRead. Never regress from a
+    // response to waiting, and do not infer a TLS handshake on pooled sockets.
+    const auto advance = [this, reply](Transfer stage) {
+        auto it = m_pending.find(reply);
+        if (it == m_pending.end() || stage <= it->stage) return;
+        it->stage = stage;
+        const auto id = it->requestId;
+        emit transferProgress(id, stage, 0);
+    };
+#if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+    connect(reply, &QNetworkReply::socketStartedConnecting, this, [advance] { advance(Transfer::Connecting); });
+    connect(reply, &QNetworkReply::requestSent, this, [advance] { advance(Transfer::Sent); });
+#endif
+#ifndef QT_NO_SSL
+    connect(reply, &QNetworkReply::encrypted, this, [advance] { advance(Transfer::Encrypted); });
+#endif
+    connect(reply, &QNetworkReply::uploadProgress, this, [advance](qint64 sent, qint64 total) {
+        if (sent > 0) advance(sent == total ? Transfer::Sent : Transfer::Uploading);
+    });
     connect(reply, &QNetworkReply::readyRead, this, [this, reply]() { readAvailable(reply); });
     connect(reply, &QNetworkReply::finished, this, [this, reply]() { finish(reply); });
     connect(reply, &QObject::destroyed, this, [this, reply]() {
@@ -290,6 +368,7 @@ void OpenAiCompatibleClient::generate(const AiRequest &request)
         failPending(reply, clientError(AiErrorKind::Timeout), true);
     });
     deadlineTimer->start(m_requestTimeout);
+    emit transferProgress(request.requestId, Transfer::Started, 0);
 }
 
 void OpenAiCompatibleClient::failLater(const QUuid &requestId, const AiClientError &error)
@@ -353,7 +432,12 @@ void OpenAiCompatibleClient::readAvailable(QNetworkReply *reply)
         return;
     }
 
-    if (appendWithinLimit(pendingIt.value(), reply->readAll())) {
+    const auto chunk = reply->readAll();
+    if (chunk.isEmpty()) return;
+    if (appendWithinLimit(pendingIt.value(), chunk)) {
+        pendingIt->stage = Transfer::Receiving;
+        const auto id = pendingIt->requestId;
+        emit transferProgress(id, Transfer::Receiving, pendingIt->body.size());
         return;
     }
 
@@ -410,6 +494,9 @@ void OpenAiCompatibleClient::finish(QNetworkReply *reply)
         return;
     }
 
+    const QPointer<OpenAiCompatibleClient> guard(this);
+    emit transferProgress(pending.requestId, Transfer::Received, pending.body.size());
+    if (!guard) return;
     QByteArray modelResponse;
     if (!parseProviderResponse(pending.body, modelResponse)) {
         emit requestFailed(pending.requestId,
@@ -417,5 +504,10 @@ void OpenAiCompatibleClient::finish(QNetworkReply *reply)
         return;
     }
 
+    // Check the key used for this request, even if it was replaced in flight.
+    if (echoesCredential(modelResponse, pending.credential)) {
+        emit requestFailed(pending.requestId, clientError(AiErrorKind::InvalidResponse, status));
+        return;
+    }
     emit responseReady(pending.requestId, modelResponse);
 }

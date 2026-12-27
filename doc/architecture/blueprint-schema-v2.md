@@ -2,13 +2,13 @@
 
 P0.3 的 [Descriptor 协议](plugin-descriptor-contracts.md) 定义可信描述装配与静态节点声明检查。它复用本页机器 Schema，不改变原 Blueprint v2、Schema 1 或 P0.2 API；完整声明校验由新的 descriptor-aware 入口提供。
 
-状态：Draft。P0.1 已增加唯一权威结构定义 [JSON Schema](../../schemas/blueprint-v2.schema.json)（Draft 2020-12）、[离线 fixtures](../../tests/fixtures/blueprint-v2/README.md) 与独立 TS/Ajv/Vitest 工具；P0.2 增加[独立只读语义校验](../../tools/schema-contracts/README.md)。运行见 [schemas/README](../../schemas/README.md)。P1.2C 提供 Qt 只读接入，协议仍未冻结。
-本页 JSON 示例说明 Draft 提案。P1.2C 只读入口以机器 Schema/Reader 为准，可查看结构合法的 v2 文档并报告插件可用性；示例不代表可生成、可执行或已冻结的目标协议。
+[机器 JSON Schema](../../schemas/blueprint-v2.schema.json) 定义 Blueprint v2 的结构。可通过[离线样例](../../tests/fixtures/blueprint-v2/README.md)和[独立语义校验](../../tools/schema-contracts/README.md)检查文档，运行方法见 [schemas/README](../../schemas/README.md)。协议仍为草案。
+下文的早期阶段记录分别说明 Reader、编辑器和存储 API 的职责。桌面当前支持新建和编辑单 Unit 的 Qt 蓝图、独立保存布局，并为通过编译的线性流程[生成候选代码](../project-usage-guide.md#825-blueprint-v2-生成)。本页的示例用于说明数据格式，可执行范围见下文的 Qt 转换边界。
 总览见[插件平台架构](plugin-platform.md)，节点定义与目标编译边界见[Plugin API v1](plugin-api-v1.md)。
 
-P1.2A 补充独立的 [TS 只读文档读取 API](../../tools/schema-contracts/README.md#read-only-blueprint-document-reader)：读取 v2 JSON 文本，保留原文和完整解析数据，复用 Registry 校验并返回带 sourceIndex 的 KnownNode/UnknownNode 展示信息。精确定义与可信精确锁缺一不可；普通属性或端口语义错误不自动使定义变成未知。所有结果均禁止生成。Reader 自身不提供保存或布局恢复；P1.2C 通过下述只读适配接入 Qt。B1/B2 的保存边界与未来 opaque/layout 要求分别说明，机器 Schema 不变。
+P1.2A 的 [TS 只读文档读取 API](../../tools/schema-contracts/README.md#read-only-blueprint-document-reader) 保留原文与解析数据，使用 Registry 校验节点。定义和可信锁精确匹配时，节点可显示为 KnownNode，属性或端口诊断不会自动将它变成 UnknownNode。读取结果包含 `sourceIndex`，供界面定位对象。读取本身不保存文档，也不授权生成。
 
-P1.2D 在 Qt 中接入 B2 已授权字段的预览与安全保存，仍由 TypeScript 调用现有 Reader/Registry/编辑器/Store；不在 C++ 中重写 Schema 或定位 JSON 片段。工程名、已知节点的既有直接声明标量和静态端口显示名以外的数据保持只读。保存须有独立目录和磁盘 SHA-256 基线；通信或进程丢失可能导致提交状态未知，必须重新检查，不能据此宣称已回滚。该接入不增加机器 Schema 字段，不提供布局、自动迁移或生成能力，操作见[指南](../project-usage-guide.md#511-blueprint-v2-受限编辑与保存)。
+P1.2D 将预览和保存接入 Qt。TypeScript 复核可编辑字段和修改范围。覆盖写入需要独立目录和磁盘 SHA-256 基线。请求发出后若进程或通信中断，需检查目标文件并重新加载。当前操作见[属性编辑与保存](../project-usage-guide.md#511-blueprint-v2-属性编辑与保存)。
 
 P1.2B1 在 Reader 外增加独立的 [TS 保留式文档存储](../../tools/schema-contracts/README.md#preserving-blueprint-document-store)：仅将未修改的原始 JSON 文本按 UTF-8 写入独立目录的 `blueprint.json`，并重新读取复验。结构非法拒绝，语义错误允许原文保存且返回诊断，生成始终关闭。覆盖核对原文件 SHA-256，同目录临时写入后发布；目录保护、并发及崩溃边界见 API 文档。该 Store 本身不编辑文档、不保存布局、不迁移 v1；受限编辑由下述 P1.2B2 API 提供。
 
@@ -16,16 +16,16 @@ P1.2B2 的 [TS 受限编辑器](../../tools/schema-contracts/README.md#restricte
 
 ## 与现有版本的边界
 
-P1.2C 的 Qt 查看模式通过本地 Node 子进程复用现有 TS Reader 与 Registry，显示 KnownNode/UnknownNode、属性、端口、连接与诊断。它不改变下述 Schema 1 模型，也不开放 B1/B2 编辑保存或生成。可信声明由宿主显式提供，默认零插件；结构或通信失败保留当前工程。显示布局不落盘，不参与 IR。操作见[使用指南](../project-usage-guide.md#510-只读查看-blueprint-v2)。
+Qt 桌面通过本地 Node 子进程复用 TS Reader 与 Registry，显示节点、属性、端口、连接和诊断。可信声明由宿主提供，缺少插件时可以检查未知节点。结构或通信失败会保留当前工程。操作见[打开 Blueprint v2](../project-usage-guide.md#510-打开-blueprint-v2)。
 
-当前 [BlueprintDocument](../../src/blueprint/blueprint_document.h) 的 `CurrentSchemaVersion` 为 1，NodeType 固定为 Start、End、UiPage、LogicModule、Decision、ExternalCode。
+Schema 1 的 [BlueprintDocument](../../src/blueprint/blueprint_document.h) 将 `CurrentSchemaVersion` 固定为 1，NodeType 包含 Start、End、UiPage、LogicModule、Decision 和 ExternalCode。
 [Serializer](../../src/blueprint/blueprint_serializer.cpp) 只接受版本 1；现有节点 `type`、工程 `target` 与端口 name/type 字段不改名、不接受本文新模型。
-[ProjectStore](../../src/blueprint/blueprint_project_store.cpp) 已将 `blueprint.json` 语义与 `layout.json` 坐标分开，[IrCompiler](../../src/generation/ir_compiler.cpp) 只编译语义。
-这些事实与未来 `schemaVersion: 2` 是两个层次，不能用 generation manifest v2 推断蓝图已升级。
+Schema 1 的 [ProjectStore](../../src/blueprint/blueprint_project_store.cpp) 将 `blueprint.json` 语义与 `layout.json` 布局分开，[IrCompiler](../../src/generation/ir_compiler.cpp) 只编译语义。
+蓝图文档版本与生成清单版本分别校验。不要根据 generation manifest v2 推断蓝图文档版本。
 
-v2 继续把布局独立保存；位置、缩放、选中项不进入语义 IR 或生成摘要。
-未来布局格式和原子保存流程需另行验证，不借用 schemaVersion 2 静默改写现有 layout Schema 1。
-旧读取器应拒绝未知版本，未来读取器也不能把未知新版本降级保存为已知版本。
+Blueprint v2 独立保存节点位置、视口中心和缩放。布局与当前选择均不进入语义 IR 或生成摘要。
+另存为会尝试复制当前布局。若目标已有布局，编辑器保留目标文件并提示布局尚未复制。此时先核对蓝图与布局各自的保存状态。
+编辑器拒绝不支持的版本，不会自动降级保存。
 
 Draft 编译流程为 `v2 文档 → 可信平台 CoreGraphIR → 按 unitId 投影 UnitCoreIR → TargetAdapter.lower → TargetIR`。
 CoreGraphIR 规范化稳定节点/端口、显式边、Unit、Channel、pluginLocks 与驱动引用等目标无关语义，不含布局、猜测的目标执行顺序或 AI 实现类名。

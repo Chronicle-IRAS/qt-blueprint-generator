@@ -1,6 +1,10 @@
 #include "app/blueprint_v2_view.h"
+#include "app/blueprint_v2_router.h"
 #include "ui/theme.h"
 
+#include <QTimer>
+
+#include <QAbstractSpinBox>
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -8,19 +12,25 @@
 #include <QContextMenuEvent>
 #include <QDrag>
 #include <QDragEnterEvent>
+#include <QDragLeaveEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QFocusEvent>
+#include <QFontMetricsF>
 #include <QGraphicsLineItem>
 #include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
+#include <QGraphicsSceneHelpEvent>
 #include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsTextItem>
 #include <QGraphicsView>
 #include <QHBoxLayout>
+#include <QHideEvent>
+#include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
@@ -31,20 +41,29 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPainterPathStroker>
 #include <QPair>
+#include <QPalette>
 #include <QPlainTextEdit>
 #include <QPolygonF>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QScopedValueRollback>
 #include <QScrollBar>
 #include <QSet>
+#include <QShortcut>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QStyle>
 #include <QStyleOptionGraphicsItem>
+#include <QTextDocument>
+#include <QTextEdit>
+#include <QToolButton>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -53,22 +72,279 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
+#include <utility>
 
 namespace {
 
 constexpr qreal NodeWidth = 336.0;
-constexpr qreal NodeHeaderHeight = 28.0;
-constexpr qreal PortBaseY = 118.0;
-constexpr qreal PortRowPitch = 40.0;
+qreal headerHeight() { return std::max(32.0, QFontMetricsF(QApplication::font()).height() + 10.0); }
+qreal portRowPitch() { return std::max(32.0, headerHeight()); }
+qreal portBaseY()
+{
+    const auto textHeight = QFontMetricsF(QApplication::font()).height();
+    return std::max(94.0, headerHeight() + 2 * textHeight + 10 + portRowPitch() / 2);
+}
+
+// Preserve document indices while numbering each side independently.
+struct PortRows {
+    int left = 0;
+    int right = 0;
+
+    int append(bool output) { return output ? right++ : left++; }
+    int count() const { return std::max(left, right); }
+};
+
+bool isChineseUi()
+{
+    return BlueprintV2View::tr("Start") != QLatin1String("Start");
+}
+
+QString uiText(const QString &en, const QString &zh)
+{
+    return isChineseUi() ? zh : en;
+}
+
+QColor warningColor()
+{
+    return EditorTheme::theme() == EditorTheme::Theme::Dark
+               ? QColor(QStringLiteral("#fbbf24"))
+               : QColor(QStringLiteral("#d97706"));
+}
+
+QColor warningFillColor()
+{
+    return EditorTheme::theme() == EditorTheme::Theme::Dark
+               ? QColor(QStringLiteral("#451a03"))
+               : QColor(QStringLiteral("#fef3c7"));
+}
+
+QColor execPortAccentColor()
+{
+    return EditorTheme::theme() == EditorTheme::Theme::Dark
+               ? QColor(QStringLiteral("#f59e0b"))
+               : QColor(QStringLiteral("#b45309"));
+}
+
+bool isTextInputWidget(const QWidget *widget)
+{
+    if (!widget) {
+        return false;
+    }
+    if (qobject_cast<const QLineEdit *>(widget)
+        || qobject_cast<const QPlainTextEdit *>(widget)
+        || qobject_cast<const QTextEdit *>(widget)
+        || qobject_cast<const QAbstractSpinBox *>(widget)) {
+        return true;
+    }
+    if (const auto *combo = qobject_cast<const QComboBox *>(widget)) {
+        return combo->isEditable();
+    }
+    return false;
+}
+
+struct BuiltInNodeMeta {
+    const char *typeId;
+    const char *defaultEnglishName;
+    const char *altEnglishName;
+    const char *defaultEnglishDesc;
+    const char *zhName;
+    const char *zhDesc;
+    const char *zhPurpose;
+};
+
+const BuiltInNodeMeta *findBuiltInNodeMeta(const QString &typeId)
+{
+    static constexpr BuiltInNodeMeta kBuiltInNodes[] = {
+        {
+            "org.blueprint.qt/start",
+            "Start",
+            "Start Node",
+            "Execution starts here",
+            "开始",
+            "从这里开始执行",
+            "从这里开始流程，连接到第一个任务。",
+        },
+        {
+            "org.blueprint.qt/end",
+            "End",
+            "End Node",
+            "The startup flow ends here",
+            "结束",
+            "启动流程到这里结束",
+            "将最后一个任务连接到这里以结束启动流程。",
+        },
+        {
+            "org.blueprint.qt/logic-module",
+            "Logic Module",
+            "Logic module",
+            "Produce a message and count",
+            "逻辑模块",
+            "生成消息与计数",
+            "处理输入并将结果传递给其他节点。",
+        },
+        {
+            "org.blueprint.qt/ui-page",
+            "UI Page",
+            "User interface page",
+            "Display message and count",
+            "界面页面",
+            "显示消息与计数",
+            "显示数据并允许用户与窗口交互。",
+        },
+    };
+    for (const auto &meta : kBuiltInNodes) {
+        if (typeId == QLatin1String(meta.typeId)) {
+            return &meta;
+        }
+    }
+    return nullptr;
+}
+
+bool matchesBuiltInDefaultName(const BuiltInNodeMeta &meta, const QString &rawName)
+{
+    return rawName == QLatin1String(meta.defaultEnglishName)
+           || (meta.altEnglishName[0] != '\0' && rawName == QLatin1String(meta.altEnglishName));
+}
+
+QString builtInLocalizedName(const BuiltInNodeMeta &meta)
+{
+    if (isChineseUi()) {
+        return QString::fromUtf8(meta.zhName);
+    }
+    return QString::fromLatin1(meta.defaultEnglishName);
+}
+
+QString nodeRoleName(const QString &type)
+{
+    if (type == "org.blueprint.qt/start") return BlueprintV2View::tr("Start");
+    if (type == "org.blueprint.qt/end") return BlueprintV2View::tr("End");
+    if (type == "org.blueprint.qt/ui-page") return BlueprintV2View::tr("Page");
+    if (type == "org.blueprint.qt/logic-module") return BlueprintV2View::tr("Logic");
+    return {};
+}
+
+QString libraryHint(const QString &type)
+{
+    if (isChineseUi()) {
+        if (const BuiltInNodeMeta *meta = findBuiltInNodeMeta(type)) {
+            return QString::fromUtf8(meta->zhPurpose);
+        }
+    }
+    if (type == "org.blueprint.qt/start") return BlueprintV2View::tr("Start the flow here. Connect to the first task.");
+    if (type == "org.blueprint.qt/end") return BlueprintV2View::tr("Connect the last task here to finish startup.");
+    if (type == "org.blueprint.qt/ui-page") return BlueprintV2View::tr("Show data and let users interact with a window.");
+    if (type == "org.blueprint.qt/logic-module") return BlueprintV2View::tr("Process inputs and pass the results to another node.");
+    return BlueprintV2View::tr("Drag to place a node or press Enter to add it.");
+}
+
+QString builtInNodePurpose(const QString &typeId)
+{
+    if (isChineseUi()) {
+        if (const BuiltInNodeMeta *meta = findBuiltInNodeMeta(typeId)) {
+            return QString::fromUtf8(meta->zhPurpose);
+        }
+    }
+    if (typeId == QLatin1String("org.blueprint.qt/start")) {
+        return BlueprintV2View::tr("Execution starts here");
+    }
+    if (typeId == QLatin1String("org.blueprint.qt/end")) {
+        return BlueprintV2View::tr("The startup flow ends here");
+    }
+    if (typeId == QLatin1String("org.blueprint.qt/logic-module")
+        || typeId == QLatin1String("org.blueprint.qt/ui-page")) {
+        return libraryHint(typeId);
+    }
+    return {};
+}
+
+QString nodeName(const QJsonObject &node)
+{
+    const auto properties = node["data"].toObject()["properties"].toObject();
+    const bool known = node["kind"].toString() == QLatin1String("known");
+    const QString typeId = node["typeId"].toString();
+    const BuiltInNodeMeta *meta = known ? findBuiltInNodeMeta(typeId) : nullptr;
+
+    QString rawName = properties["name"].toString().trimmed();
+    if (rawName.isEmpty()) {
+        rawName = properties["label"].toString().trimmed();
+    }
+    if (!rawName.isEmpty()) {
+        if (meta && matchesBuiltInDefaultName(*meta, rawName)) {
+            return isChineseUi() ? QString::fromUtf8(meta->zhName) : rawName;
+        }
+        return rawName;
+    }
+
+    const QString title = node["title"].toString().trimmed();
+    if (meta) {
+        if (title.isEmpty() || matchesBuiltInDefaultName(*meta, title)) {
+            return isChineseUi() ? QString::fromUtf8(meta->zhName)
+                                 : (title.isEmpty() ? QString::fromLatin1(meta->defaultEnglishName) : title);
+        }
+        return title;
+    }
+    return !title.isEmpty() ? title : BlueprintV2View::tr("Unknown node");
+}
+
+QString libraryName(const BlueprintV2CatalogNode &entry)
+{
+    if (entry.typeId == "org.blueprint.qt/logic-module") return BlueprintV2View::tr("Logic module");
+    if (entry.typeId == "org.blueprint.qt/ui-page") return BlueprintV2View::tr("User interface page");
+    const auto name = nodeRoleName(entry.typeId);
+    return name.isEmpty() ? entry.displayName : name;
+}
+
+QString categoryName(const QString &category)
+{
+    return category == "org.blueprint.qt" ? BlueprintV2View::tr("Qt Widgets") : category;
+}
+
+QString cardTitle(const QJsonObject &node)
+{
+    return nodeName(node).simplified();
+}
+
+QString nodeDescription(const QJsonObject &node)
+{
+    const bool known = node["kind"].toString() == QLatin1String("known");
+    const QString typeId = node["typeId"].toString();
+    const BuiltInNodeMeta *meta = known ? findBuiltInNodeMeta(typeId) : nullptr;
+    const QString rawDescription = node["data"].toObject()["properties"].toObject()["description"].toString();
+    const QString trimmedDesc = rawDescription.trimmed();
+    if (!trimmedDesc.isEmpty()) {
+        if (meta && meta->defaultEnglishDesc[0] != '\0'
+            && trimmedDesc == QLatin1String(meta->defaultEnglishDesc)) {
+            return isChineseUi() ? QString::fromUtf8(meta->zhDesc) : rawDescription;
+        }
+        return rawDescription;
+    }
+    if (meta) {
+        return builtInNodePurpose(typeId);
+    }
+    return node["title"].toString() == nodeName(node) ? QString() : node["title"].toString();
+}
+
+QString portCaption(const QString &kind, bool output, const QString &name)
+{
+    const auto label = kind == "control"
+        ? (output ? BlueprintV2View::tr("Execute out") : BlueprintV2View::tr("Execute in"))
+        : (output ? BlueprintV2View::tr("Data out") : BlueprintV2View::tr("Data in"));
+    return name.isEmpty() ? label : label + QStringLiteral(" · ") + name.simplified();
+}
+
 constexpr qreal PortRadius = 5.0;
 constexpr qreal OutputPortHitRadius = 12.0;
 constexpr qreal InputPortHitRadius = 14.0;
+constexpr qreal PortBoundsMargin = 18.0;
 constexpr qreal EdgeHitWidth = 12.0;
+constexpr qreal FitMargin = 40.0;
 constexpr qreal DefaultHorizontalPitch = 384.0;
 constexpr qreal DefaultVerticalGap = 96.0;
 constexpr qreal MinRestoreZoom = 0.1;
 constexpr qreal MaxRestoreZoom = 4.0;
 constexpr qreal ScenePadding = 2000.0;
+constexpr qreal MaximumCoordinate = 1.0e7;
 
 qreal clampInteractiveZoom(qreal zoom)
 {
@@ -83,7 +359,12 @@ qreal clampRestoredZoom(qreal zoom)
 bool isFinitePoint(const QPointF &point)
 {
     return std::isfinite(point.x()) && std::isfinite(point.y())
-           && std::fabs(point.x()) <= 1.0e7 && std::fabs(point.y()) <= 1.0e7;
+           && std::fabs(point.x()) <= MaximumCoordinate && std::fabs(point.y()) <= MaximumCoordinate;
+}
+
+QPointF boundedPosition(const QPointF &position, qreal limit)
+{
+    return {std::clamp(position.x(), -limit, limit), std::clamp(position.y(), -limit, limit)};
 }
 
 bool isValidPersistableId(const QString &id)
@@ -110,11 +391,73 @@ QPointF snapToGrid(const QPointF &point)
     return QPointF(snapCoord(point.x()), snapCoord(point.y()));
 }
 
+bool isLibraryActivation(const QKeyEvent *event)
+{
+    return (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+           && (event->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier && !event->isAutoRepeat();
+}
+
+QPointF panToRevealCard(const QRectF &card, const QRectF &viewport)
+{
+    // When a card is larger than the view, keep its title and left edge in reach.
+    const auto shift = [](qreal start, qreal end, qreal low, qreal high) {
+        if (start < low || end - start > high - low) return start - low;
+        return std::max<qreal>(0, end - high);
+    };
+    return {shift(card.left(), card.right(), viewport.left(), viewport.right()),
+            shift(card.top(), card.bottom(), viewport.top(), viewport.bottom())};
+}
+
+QPointF libraryNodePosition(const QRectF &card, const QRectF &viewport, QVector<QRectF> &occupied, bool snap)
+{
+    constexpr qreal gap = BlueprintV2View::GridStep;
+    const auto up = [snap](qreal n) { return snap ? std::ceil(n / gap) * gap : n; };
+    const auto down = [snap](qreal n) { return snap ? std::floor(n / gap) * gap : n; };
+    const QRectF padded = card.adjusted(-gap, -gap, gap, gap);
+    // The nearest grid point at a layout boundary can lie outside the file format.
+    const qreal limit = down(MaximumCoordinate);
+    const QPointF desired = viewport.center() - card.center();
+    const QPointF center = boundedPosition(snap ? snapToGrid(desired) : desired, limit);
+    QRectF obstruction;
+    for (const auto &other : std::as_const(occupied))
+        if (padded.translated(center).intersects(other)) obstruction |= other;
+    if (obstruction.isEmpty()) return center;
+
+    // Sweep a fixed number of rows in both directions. Jump past whole cards,
+    // including their port hit areas, instead of probing every grid cell.
+    std::sort(occupied.begin(), occupied.end(), [](const QRectF &a, const QRectF &b) {
+        return a.left() < b.left();
+    });
+    QPointF best;
+    qreal bestPan = std::numeric_limits<qreal>::infinity();
+    qreal bestDistance = bestPan;
+    for (qreal row : {center.y(), up(obstruction.bottom() - padded.top()), down(obstruction.top() - padded.bottom()),
+                      up(viewport.top() - card.top()), down(viewport.bottom() - card.bottom())}) {
+        const qreal y = std::clamp(row, -limit, limit);
+        qreal right = center.x(), left = center.x();
+        for (const auto &other : std::as_const(occupied))
+            if (padded.translated(right, y).intersects(other)) right = up(other.right() - padded.left());
+        for (auto it = occupied.crbegin(); it != occupied.crend(); ++it)
+            if (padded.translated(left, y).intersects(*it)) left = down(it->left() - padded.right());
+        for (const QPointF position : {QPointF(right, y), QPointF(left, y)}) {
+            // Clamping after a horizontal sweep could place the card back on its neighbour.
+            if (!isFinitePoint(position)) continue;
+            const auto pan = panToRevealCard(card.translated(position), viewport);
+            const qreal scroll = QPointF::dotProduct(pan, pan);
+            const auto delta = position - center;
+            const qreal distance = QPointF::dotProduct(delta, delta);
+            if (scroll < bestPan || (scroll == bestPan && distance < bestDistance)) {
+                best = position;
+                bestPan = scroll;
+                bestDistance = distance;
+            }
+        }
+    }
+    return best;
+}
+
 QPolygonF arrowPolygonForLine(const QLineF &line)
 {
-    if (line.length() < 1.0) {
-        return {};
-    }
     const QPointF tip = line.p2();
     const QPointF delta = line.p2() - line.p1();
     const qreal len = std::hypot(delta.x(), delta.y());
@@ -123,15 +466,129 @@ QPolygonF arrowPolygonForLine(const QLineF &line)
     }
     const QPointF dir = delta / len;
     const QPointF normal(-dir.y(), dir.x());
-    return QPolygonF{tip, tip - dir * 10.0 + normal * 4.5, tip - dir * 10.0 - normal * 4.5};
+    const qreal length = std::min(len, 10.0);
+    return QPolygonF{tip, tip - dir * length + normal * 4.5, tip - dir * length - normal * 4.5};
 }
+
+class V2DropGhostItem final : public QGraphicsItem
+{
+public:
+    V2DropGhostItem(const QSizeF &size, const QString &title, const QString &subtitle, bool pending)
+        : m_rect(QPointF(0.0, 0.0), size)
+        , m_title(title)
+        , m_subtitle(subtitle)
+        , m_pending(pending)
+    {
+        setZValue(3.0);
+        setAcceptedMouseButtons(Qt::NoButton);
+        // Never set data(0) — data(0) is reserved exclusively for V2NodeItem sourceIndex.
+        setData(1, pending ? QStringLiteral("v2PendingNodePlaceholder")
+                           : QStringLiteral("v2DropPreviewGhost"));
+    }
+
+    void updateContent(const QString &title, const QString &subtitle)
+    {
+        if (m_title == title && m_subtitle == subtitle) {
+            return;
+        }
+        m_title = title;
+        m_subtitle = subtitle;
+        update();
+    }
+
+    QRectF boundingRect() const override
+    {
+        return m_rect.adjusted(-4.0, -4.0, 4.0, 4.0);
+    }
+
+    void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override
+    {
+        Q_UNUSED(option);
+        Q_UNUSED(widget);
+        const auto &colors = EditorTheme::colors();
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+
+        QPainterPath path;
+        path.addRoundedRect(m_rect, 10.0, 10.0);
+        QColor fill = colors.nodeSelectedBody;
+        fill.setAlpha(m_pending ? 190 : 165);
+        painter->fillPath(path, fill);
+
+        QColor stroke = colors.accent;
+        stroke.setAlpha(m_pending ? 190 : 235);
+        QPen pen(stroke, 2.0, m_pending ? Qt::DotLine : Qt::DashLine, Qt::RoundCap, Qt::RoundJoin);
+        painter->setPen(pen);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPath(path);
+
+        QFont titleFont = QApplication::font();
+        titleFont.setBold(true);
+        painter->setFont(titleFont);
+        painter->setPen(colors.text);
+        const QRectF titleRect(16.0, 8.0, m_rect.width() - 32.0, headerHeight());
+        painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter,
+                          QFontMetricsF(titleFont).elidedText(m_title, Qt::ElideRight, titleRect.width()));
+
+        QFont subFont = QApplication::font();
+        painter->setFont(subFont);
+        painter->setPen(colors.textMuted);
+        const QRectF subRect(16.0, headerHeight() + 8.0, m_rect.width() - 32.0, m_rect.height() - headerHeight() - 16.0);
+        painter->drawText(subRect, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, m_subtitle);
+        painter->restore();
+    }
+
+private:
+    QRectF m_rect;
+    QString m_title;
+    QString m_subtitle;
+    bool m_pending = false;
+};
 
 class V2GraphicsScene final : public QGraphicsScene
 {
 public:
-    using QGraphicsScene::QGraphicsScene;
+    V2GraphicsScene(QObject *parent, QLabel *warning, std::function<void()> onRerouted = {})
+        : QGraphicsScene(parent)
+        , m_warning(warning)
+        , m_onRerouted(std::move(onRerouted))
+    {
+        m_timer.setSingleShot(true);
+        connect(&m_timer, &QTimer::timeout, this, &V2GraphicsScene::reroute);
+    }
+
+    void scheduleRoutes()
+    {
+        if (!mouseGrabberItem()) reroute();
+        else if (!m_timer.isActive()) m_timer.start(16);
+    }
+
+    void reroute();
+    void flushPendingRoutes()
+    {
+        if (m_timer.isActive()) reroute();
+    }
+
+    void retranslateWarning()
+    {
+        m_warning->setText(BlueprintV2View::tr("A connection is blocked. Move overlapping cards apart."));
+    }
+
+    void resetRoutes()
+    {
+        m_timer.stop();
+        m_warning->hide();
+    }
+
+private:
+    QTimer m_timer;
+    QLabel *m_warning;
+    std::function<void()> m_onRerouted;
+
 
 protected:
+    void helpEvent(QGraphicsSceneHelpEvent *event) override;
+
     void drawBackground(QPainter *painter, const QRectF &rect) override
     {
         const auto &colors = EditorTheme::colors();
@@ -140,32 +597,32 @@ protected:
         const qreal scale = std::hypot(transform.m11(), transform.m12());
         QRectF paintRect = rect;
         if (scale > 0.0 && std::isfinite(scale)) {
-            const qreal margin = 1.0 / scale;
+            const qreal margin = std::max<qreal>(4.0 / scale, 2.0);
             paintRect.adjust(-margin, -margin, margin, margin);
         }
         painter->fillRect(paintRect, colors.canvas);
         if (scale > 0.0 && std::isfinite(scale)) {
             qreal spacing = BlueprintV2View::GridStep;
-            while (spacing * scale < 16.0 || rect.width() / spacing > 512.0
-                   || rect.height() / spacing > 512.0) {
+            while (spacing * scale < 16.0 || paintRect.width() / spacing > 512.0
+                   || paintRect.height() / spacing > 512.0) {
                 spacing *= 2.0;
             }
-            painter->setRenderHint(QPainter::Antialiasing, false);
-            const auto drawLines = [&](qreal step, const QColor &color) {
-                painter->setPen(QPen(color, 0.0));
-                const qreal startX = std::ceil(paintRect.left() / step) * step;
-                const qreal startY = std::ceil(paintRect.top() / step) * step;
-                for (int i = 0; i <= 512 && startX + i * step <= paintRect.right(); ++i) {
-                    const qreal x = startX + i * step;
-                    painter->drawLine(QPointF(x, paintRect.top()), QPointF(x, paintRect.bottom()));
-                }
-                for (int i = 0; i <= 512 && startY + i * step <= paintRect.bottom(); ++i) {
-                    const qreal y = startY + i * step;
-                    painter->drawLine(QPointF(paintRect.left(), y), QPointF(paintRect.right(), y));
-                }
-            };
-            drawLines(spacing, colors.gridMinor);
-            drawLines(spacing * 5.0, colors.gridMajor);
+            painter->setRenderHint(QPainter::Antialiasing, true);
+            const qreal startX = std::floor(paintRect.left() / spacing) * spacing;
+            const qreal startY = std::floor(paintRect.top() / spacing) * spacing;
+            const qreal endX = paintRect.right() + spacing * 0.5;
+            const qreal endY = paintRect.bottom() + spacing * 0.5;
+            QPen dot(colors.gridMajor, 1.8, Qt::SolidLine, Qt::RoundCap);
+            dot.setCosmetic(true);
+            painter->setPen(dot);
+            QVector<QPointF> row;
+            for (int i = 0; i <= 514 && startX + i * spacing <= endX; ++i)
+                row.append(QPointF(startX + i * spacing, 0));
+            painter->translate(0, startY);
+            for (int j = 0; j <= 514 && startY + j * spacing <= endY; ++j) {
+                painter->drawPoints(row.constData(), int(row.size()));
+                painter->translate(0, spacing);
+            }
         }
         painter->restore();
     }
@@ -194,6 +651,11 @@ public:
         setUniformRowHeights(true);
     }
 
+    bool isDraggingOrJustDragged() const
+    {
+        return m_dragging || (m_dragCooldown.isValid() && m_dragCooldown.elapsed() < 180);
+    }
+
 protected:
     void startDrag(Qt::DropActions supportedActions) override
     {
@@ -214,12 +676,15 @@ protected:
         mime->setText(typeId);
         auto *drag = new QDrag(this);
         drag->setMimeData(mime);
+        m_dragging = true;
         drag->exec(Qt::CopyAction);
+        m_dragging = false;
+        m_dragCooldown.restart();
     }
 
     void keyPressEvent(QKeyEvent *event) override
     {
-        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        if (isLibraryActivation(event)) {
             QTreeWidgetItem *item = currentItem();
             const QString typeId = item ? item->data(0, Qt::UserRole).toString() : QString();
             if (!typeId.isEmpty() && m_activateCallback) {
@@ -234,26 +699,42 @@ protected:
 private:
     std::function<bool()> m_canDragQuery;
     std::function<void(const QString &)> m_activateCallback;
+    bool m_dragging = false;
+    QElapsedTimer m_dragCooldown;
 };
 
 } // namespace
 
 struct BlueprintV2GroupDragState
 {
+    struct Member {
+        int sourceIndex = -1;
+        QString nodeId;
+        bool duplicateId = false;
+        QPointF startPos;
+        V2NodeItem *node = nullptr;
+    };
+
     bool active = false;
     bool moved = false;
-    V2NodeItem *anchorNode = nullptr;
+    bool suppressUntilRelease = false;
+    int anchorSourceIndex = -1;
     QPointF anchorStartPos;
     QPointF pressScenePos;
-    QVector<QPair<V2NodeItem *, QPointF>> members;
+    bool initialLayoutDirty = false;
+    QVector<Member> members;
 
-    void reset()
+    void reset(bool keepSuppress = false)
     {
         active = false;
         moved = false;
-        anchorNode = nullptr;
+        if (!keepSuppress) {
+            suppressUntilRelease = false;
+        }
+        anchorSourceIndex = -1;
         anchorStartPos = QPointF();
         pressScenePos = QPointF();
+        initialLayoutDirty = false;
         members.clear();
     }
 };
@@ -269,6 +750,7 @@ struct BlueprintV2PortDragState
     V2NodeItem *hoveredTargetNode = nullptr;
     int hoveredTargetPortIndex = -1;
     QGraphicsPathItem *previewItem = nullptr;
+    bool hasSuggestedInputs = false;
 
     void clearFields()
     {
@@ -281,10 +763,65 @@ struct BlueprintV2PortDragState
         hoveredTargetNode = nullptr;
         hoveredTargetPortIndex = -1;
         previewItem = nullptr;
+        hasSuggestedInputs = false;
     }
 };
 
 namespace {
+
+// Index the document once per gesture, never on every mouse move.
+struct PortDragContext
+{
+    QSet<QPair<QString, QString>> connectedInputs;
+    bool qtWidgets = false;
+    QSet<QString> controlSuccessors;
+    QSet<QString> nodesWithOtherPredecessors;
+    QSet<QString> controlAncestors;
+
+    PortDragContext(const QJsonObject &document, const QString &sourceId, bool controlDrag)
+    {
+        const auto units = document.value(QStringLiteral("units")).toArray();
+        qtWidgets = units.size() == 1
+                    && units.first().toObject().value(QStringLiteral("targetId")) == QStringLiteral("org.blueprint.qt/widgets");
+        QHash<QString, QStringList> predecessors;
+        for (const auto &key : {QStringLiteral("edges"), QStringLiteral("channels")}) {
+            const auto links = document.value(key).toArray();
+            for (const auto &link : links) {
+                const auto edge = link.toObject();
+                const auto target = edge.value(QStringLiteral("target")).toObject();
+                const auto id = target.value(QStringLiteral("nodeId")).toString();
+                connectedInputs.insert({id, target.value(QStringLiteral("portId")).toString()});
+                if (qtWidgets && key == QStringLiteral("edges") && edge.value(QStringLiteral("kind")) == QStringLiteral("control")) {
+                    const auto from = edge.value(QStringLiteral("source")).toObject().value(QStringLiteral("nodeId")).toString();
+                    if (controlDrag) predecessors[id].append(from);
+                    if (from == sourceId) {
+                        controlSuccessors.insert(id);
+                    } else {
+                        nodesWithOtherPredecessors.insert(id);
+                    }
+                }
+            }
+        }
+        // Connecting to any upstream node would close a cycle.
+        if (qtWidgets && controlDrag) {
+            QStringList pending{sourceId};
+            while (!pending.isEmpty()) {
+                const auto incoming = predecessors.take(pending.takeLast());
+                for (const auto &id : incoming) {
+                    if (controlAncestors.contains(id)) continue;
+                    controlAncestors.insert(id);
+                    pending.append(id);
+                }
+            }
+        }
+    }
+
+    bool differentPredecessor(const QString &id) const
+    {
+        return nodesWithOtherPredecessors.contains(id)
+               || (!controlSuccessors.isEmpty() && !controlSuccessors.contains(id));
+    }
+};
 
 class V2NodeItem final : public QGraphicsRectItem
 {
@@ -298,37 +835,43 @@ public:
         bool isOutput = false;
         bool isInput = false;
         bool duplicateId = false;
-        qreal localY = PortBaseY;
+        qreal localY = portBaseY();
     };
 
     V2NodeItem(int sourceIndex,
                const QString &nodeId,
+               const QString &typeId,
                bool known,
                bool duplicateId,
                const QRectF &rect,
-               const QString &labelText,
+               const QJsonObject &node,
                QVector<PortVisual> ports,
                std::shared_ptr<BlueprintV2GroupDragState> groupDrag,
                std::function<bool()> gridSnapQuery,
                std::function<bool()> portDragEnabledQuery,
+               std::function<bool()> layoutDirtyQuery,
                std::function<void(int, const QPointF &)> positionCallback,
                std::function<void(int, int)> portDragStartCallback,
                std::function<void(const QPointF &)> portDragMoveCallback,
                std::function<void(const QPointF &)> portDragFinishCallback,
+               std::function<void()> groupDragFinishCallback,
                std::function<void(int)> doubleClickCallback)
         : QGraphicsRectItem(rect)
         , m_sourceIndex(sourceIndex)
         , m_nodeId(nodeId)
+        , m_typeId(typeId)
         , m_known(known)
         , m_duplicateId(duplicateId)
         , m_ports(std::move(ports))
         , m_groupDrag(std::move(groupDrag))
         , m_gridSnapQuery(std::move(gridSnapQuery))
         , m_portDragEnabledQuery(std::move(portDragEnabledQuery))
+        , m_layoutDirtyQuery(std::move(layoutDirtyQuery))
         , m_positionCallback(std::move(positionCallback))
         , m_portDragStartCallback(std::move(portDragStartCallback))
         , m_portDragMoveCallback(std::move(portDragMoveCallback))
         , m_portDragFinishCallback(std::move(portDragFinishCallback))
+        , m_groupDragFinishCallback(std::move(groupDragFinishCallback))
         , m_doubleClickCallback(std::move(doubleClickCallback))
     {
         setData(0, sourceIndex);
@@ -336,17 +879,62 @@ public:
         setAcceptHoverEvents(true);
         setZValue(1.0);
 
-        // Keep QGraphicsTextItem as childItems().first() for readability checks and text queries.
-        m_label = new QGraphicsTextItem(labelText, this);
-        m_label->setDefaultTextColor(EditorTheme::colors().text);
-        m_label->setTextWidth(rect.width() - 16.0);
-        m_label->setPos(8.0, 6.0);
-        m_label->setAcceptedMouseButtons(Qt::NoButton);
-
-        const qreal neededHeight = std::max(rect.height(), m_label->boundingRect().height() + 18.0);
-        if (neededHeight > rect.height()) {
-            setRect(QRectF(0.0, 0.0, rect.width(), neededHeight));
+        const auto &colors = EditorTheme::colors();
+        const QString title = cardTitle(node);
+        const QString description = nodeDescription(node).simplified();
+        const QString role = node["kind"] == "known" ? nodeRoleName(node["typeId"].toString()) : QString();
+        const bool showRole = !role.isEmpty() && role.compare(title, Qt::CaseInsensitive) != 0;
+        const auto addLine = [&](const QString &text, qreal y, bool bold, bool right = false,
+                                 bool paired = false) {
+            auto *line = new QGraphicsTextItem(this);
+            auto font = QApplication::font();
+            font.setBold(bold);
+            line->setFont(font);
+            line->document()->setDocumentMargin(0);
+            const qreal reserved = bold && showRole ? rect.width() / 3 + 8 : 0;
+            const qreal available = paired ? rect.width() / 2 - 22 : rect.width() - 32 - reserved;
+            const auto visible = QFontMetricsF(font).elidedText(text, Qt::ElideRight, available);
+            line->setPlainText(visible);
+            if (visible != text && y >= portBaseY())
+                line->setToolTip(QStringLiteral("<qt>%1</qt>").arg(text.toHtmlEscaped()));
+            line->setDefaultTextColor(y > headerHeight() && y < portBaseY() ? colors.textMuted : colors.text);
+            const auto size = line->boundingRect().size();
+            line->setPos(right ? rect.width() - 16 - size.width() : 16, y - size.height() / 2);
+            line->setAcceptedMouseButtons(Qt::NoButton);
+            if (right && y < headerHeight()) {
+                m_roleBadge = line->mapRectToParent(line->boundingRect()).adjusted(-7, -2, 7, 2);
+                line->setDefaultTextColor(categoryColor());
+            }
+            return line;
+        };
+        addLine(title, headerHeight() / 2, true);
+        if (showRole)
+            addLine(QFontMetricsF(QApplication::font()).elidedText(role, Qt::ElideRight, rect.width() / 3 - 8),
+                    headerHeight() / 2, false, true);
+        const QFontMetricsF metrics(QApplication::font());
+        const auto first = metrics.elidedText(description, Qt::ElideRight, rect.width() - 32);
+        const auto split = first == description ? description.size() : std::max<qsizetype>(0, first.size() - 1);
+        const qreal divider = portBaseY() - portRowPitch() / 2;
+        const qreal middle = (headerHeight() + divider) / 2;
+        if (split < description.size()) {
+            // Font fallback can make the actual CJK line boxes taller than the base font.
+            auto *top = addLine(description.left(split), middle, false);
+            auto *bottom = addLine(description.mid(split), middle, false);
+            top->setY(middle - top->boundingRect().height() - 0.5);
+            bottom->setY(middle + 0.5);
+        } else if (!description.isEmpty()) {
+            addLine(description, middle, false);
         }
+        PortRows rows;
+        for (const auto &port : m_ports)
+            rows.append(port.isOutput);
+        PortRows current;
+        for (const auto &port : m_ports) {
+            const auto row = current.append(port.isOutput);
+            const bool paired = row < std::min(rows.left, rows.right);
+            addLine(portCaption(port.kind, port.isOutput, port.name), port.localY, false, port.isOutput, paired);
+        }
+        setToolTip(QStringLiteral("<qt>%1<br>%2</qt>").arg(title.toHtmlEscaped(), description.toHtmlEscaped()));
 
         if (m_duplicateId) {
             setToolTip(BlueprintV2View::tr(
@@ -436,14 +1024,139 @@ public:
         return bestIndex;
     }
 
-    void setPortDragCandidateMode(bool active)
+    // Any visible port hit area, including unavailable/duplicate ports, for hover hints.
+    int hoverPortAt(const QPointF &localPos) const
     {
-        if (m_portDragCandidateMode == active) {
+        int bestIndex = -1;
+        qreal bestDistance = InputPortHitRadius + 1.0;
+        for (int i = 0; i < m_ports.size(); ++i) {
+            const PortVisual &port = m_ports.at(i);
+            const qreal hit = port.isOutput ? OutputPortHitRadius : InputPortHitRadius;
+            const qreal dist = QLineF(portLocalPos(i), localPos).length();
+            if (dist <= hit && dist < bestDistance) {
+                bestDistance = dist;
+                bestIndex = i;
+            }
+        }
+        return bestIndex;
+    }
+
+    int hoveredPort() const { return m_hoveredPort; }
+
+    QString portToolTipAt(const QPointF &localPos) const
+    {
+        const int index = hoverPortAt(localPos);
+        if (index < 0) {
+            return {};
+        }
+        return portToolTip(index);
+    }
+
+    QString portToolTip(int index) const
+    {
+        if (index < 0 || index >= m_ports.size()) {
+            return {};
+        }
+        const PortVisual &port = m_ports.at(index);
+        const QString direction = port.isOutput ? uiText(QStringLiteral("Output"), QStringLiteral("输出"))
+                                                : uiText(QStringLiteral("Input"), QStringLiteral("输入"));
+        const bool control = port.kind == QStringLiteral("control");
+        const QString kind = control ? uiText(QStringLiteral("Execution"), QStringLiteral("执行"))
+                                     : uiText(QStringLiteral("Data"), QStringLiteral("数据"));
+        QStringList lines;
+        lines << QStringLiteral("<b>%1 · %2</b>").arg(direction, kind);
+        const QString name = port.name.trimmed();
+        const QString portId = port.id.trimmed();
+        if (!name.isEmpty() && !portId.isEmpty()) {
+            lines << uiText(QStringLiteral("Port: %1 (%2)"), QStringLiteral("端口：%1（%2）"))
+                         .arg(name.toHtmlEscaped(), portId.toHtmlEscaped());
+        } else if (!name.isEmpty()) {
+            lines << uiText(QStringLiteral("Port: %1"), QStringLiteral("端口：%1")).arg(name.toHtmlEscaped());
+        } else if (!portId.isEmpty()) {
+            lines << uiText(QStringLiteral("Port: %1"), QStringLiteral("端口：%1")).arg(portId.toHtmlEscaped());
+        }
+        if (!port.typeId.isEmpty()) {
+            lines << uiText(QStringLiteral("Type: %1"), QStringLiteral("类型：%1")).arg(port.typeId.toHtmlEscaped());
+        }
+        if (m_duplicateId || port.duplicateId || port.id.isEmpty() || m_nodeId.isEmpty()) {
+            lines << uiText(QStringLiteral("Unavailable: the endpoint is ambiguous."),
+                            QStringLiteral("不可用：端点不唯一或缺少 ID。"));
+        }
+        if (index == m_missingInputPort && port.isInput) {
+            lines << uiText(QStringLiteral("Missing connection: connect an output to this input."),
+                            QStringLiteral("缺少连接：请将输出端口连接到该输入端口。"));
+        } else if (index == m_missingSourcePort && port.isOutput) {
+            lines << uiText(QStringLiteral("Suggested output for the missing input."),
+                            QStringLiteral("此输出端口可用于修复缺失的输入连接。"));
+        }
+        return QStringLiteral("<qt>%1</qt>").arg(lines.join(QStringLiteral("<br>")));
+    }
+
+    void setMissingConnectionPorts(int inputPort, int sourcePort)
+    {
+        if (m_missingInputPort == inputPort && m_missingSourcePort == sourcePort) {
             return;
         }
-        m_portDragCandidateMode = active;
+        m_missingInputPort = inputPort;
+        m_missingSourcePort = sourcePort;
         update();
     }
+
+    void setEdgeEndpointSelected(int portIndex, bool selected)
+    {
+        const int count = m_edgeEndpointHighlights.value(portIndex, 0);
+        const int next = selected ? count + 1 : std::max(0, count - 1);
+        if (next == 0) {
+            m_edgeEndpointHighlights.remove(portIndex);
+        } else {
+            m_edgeEndpointHighlights.insert(portIndex, next);
+        }
+        update();
+    }
+
+    // Suggestions only. The registry can allow conversions and multiple
+    // connections, so every unambiguous input still goes to Core on drop.
+    bool showPortSuggestions(const V2NodeItem &source, const PortVisual &output,
+                             const PortDragContext &context)
+    {
+        m_dragWarnings.fill(QString(), m_ports.size());
+        bool found = false;
+        for (int i = 0; i < m_ports.size(); ++i) {
+            const auto &input = m_ports.at(i);
+            if (!input.isInput || input.id.isEmpty() || input.duplicateId || m_duplicateId || m_nodeId.isEmpty()) {
+                continue;
+            }
+            if (!source.isKnown() || !isKnown()) {
+                m_dragWarnings[i] = BlueprintV2View::tr("A node definition is unavailable.");
+            } else if (output.kind != input.kind) {
+                m_dragWarnings[i] = BlueprintV2View::tr("Port kinds differ.");
+            } else if (output.typeId != input.typeId) {
+                m_dragWarnings[i] = BlueprintV2View::tr("Port types differ.");
+            } else if (context.connectedInputs.contains({m_nodeId, input.id})) {
+                m_dragWarnings[i] = BlueprintV2View::tr("This input already has a connection.");
+            } else if (context.qtWidgets && this == &source) {
+                m_dragWarnings[i] = BlueprintV2View::tr("Both ports are on the same node.");
+            } else if (input.kind == QStringLiteral("control") && !context.controlSuccessors.isEmpty()) {
+                m_dragWarnings[i] = BlueprintV2View::tr("This Qt control output already has a connection.");
+            } else if (context.controlAncestors.contains(m_nodeId)) {
+                m_dragWarnings[i] = BlueprintV2View::tr("This may create a control flow cycle.");
+            } else if (context.qtWidgets && input.kind == QStringLiteral("control")
+                       && source.m_typeId == QStringLiteral("org.blueprint.qt/ui-page")
+                       && m_typeId != QStringLiteral("org.blueprint.qt/end")) {
+                m_dragWarnings[i] = BlueprintV2View::tr("Try connecting the Qt UI Page directly to End.");
+            } else if (context.qtWidgets && input.kind == QStringLiteral("data") && input.name != output.name) {
+                m_dragWarnings[i] = BlueprintV2View::tr("Qt data port names differ.");
+            } else if (input.kind == QStringLiteral("data") && context.differentPredecessor(m_nodeId)) {
+                m_dragWarnings[i] = BlueprintV2View::tr("Check the previous node in the control flow.");
+            } else {
+                found = true;
+            }
+        }
+        update();
+        return found;
+    }
+
+    QString dragWarning(int portIndex) const { return m_dragWarnings.value(portIndex); }
 
     void setActiveSourcePort(int portIndex)
     {
@@ -479,13 +1192,32 @@ public:
         }
         m_activeSourcePort = -1;
         m_highlightedInputPort = -1;
-        m_portDragCandidateMode = false;
+        m_dragWarnings.clear();
         update();
     }
 
     QRectF boundingRect() const override
     {
-        return rect().adjusted(-PortRadius - 6.0, -4.0, PortRadius + 6.0, 4.0);
+        const qreal side = std::max(OutputPortHitRadius, InputPortHitRadius) + 2.0;
+        return rect().adjusted(-side, -4.0, side, 4.0);
+    }
+
+    QPainterPath shape() const override
+    {
+        // The scene hit-tests this shape before delivering a press. Ports are
+        // centred on the card edges, so even their centres may round outside the
+        // rectangle when the view is zoomed out. Keep both input and output hit
+        // areas reachable, matching hover tooltips.
+        QPainterPath hit;
+        hit.setFillRule(Qt::WindingFill);
+        hit.addRect(rect());
+        for (int i = 0; i < m_ports.size(); ++i) {
+            const auto &port = m_ports.at(i);
+            hit.addEllipse(portLocalPos(i),
+                           port.isOutput ? OutputPortHitRadius : InputPortHitRadius,
+                           port.isOutput ? OutputPortHitRadius : InputPortHitRadius);
+        }
+        return hit;
     }
 
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override
@@ -501,27 +1233,39 @@ public:
         painter->setRenderHint(QPainter::Antialiasing, true);
 
         QPainterPath cardPath;
-        cardPath.addRoundedRect(r, 6.0, 6.0);
-
-        // Card background.
-        const QColor bodyColor = selected ? colors.nodeSelectedBody
-                                          : (m_hovered ? colors.nodeHover : colors.nodeBody);
+        constexpr qreal cornerRadius = 10.0;
+        cardPath.addRoundedRect(r, cornerRadius, cornerRadius);
+        painter->setPen(Qt::NoPen);
+        for (int i = 3; i > 0; --i) {
+            painter->setBrush(QColor(0, 0, 0, EditorTheme::theme() == EditorTheme::Theme::Dark ? 20 : 7));
+            painter->drawRoundedRect(r.adjusted(-i * .5, 0, i * .5, i + 1), cornerRadius, cornerRadius);
+        }
+        const QColor bodyColor = selected ? colors.nodeSelectedBody : colors.nodeBody;
         painter->fillPath(cardPath, bodyColor);
-
-        // Distinct Known vs Unknown header band clipped inside the card corners.
         painter->save();
         painter->setClipPath(cardPath);
-        const QRectF headerRect(r.left(), r.top(), r.width(), NodeHeaderHeight);
-        painter->fillRect(headerRect, m_known ? colors.nodeHeader : colors.surfaceAlt);
-        painter->setPen(QPen(colors.border, 1.0));
-        painter->drawLine(QPointF(r.left(), NodeHeaderHeight), QPointF(r.right(), NodeHeaderHeight));
+        const QColor category = categoryColor();
+        painter->fillRect(QRectF(r.left(), r.top(), 4, r.height()), category);
+        if (!m_roleBadge.isEmpty()) {
+            QColor tint = category;
+            tint.setAlpha(24);
+            painter->setBrush(tint);
+            painter->drawRoundedRect(m_roleBadge, 6, 6);
+        }
+        painter->setPen(QPen(colors.gridMajor, 1.0));
+        painter->drawLine(QPointF(16, headerHeight()), QPointF(r.right() - 16, headerHeight()));
+        if (!m_ports.isEmpty()) {
+            const qreal y = portBaseY() - portRowPitch() / 2;
+            painter->drawLine(QPointF(16, y), QPointF(r.right() - 16, y));
+        }
         painter->restore();
 
-        // Card border: solid for KnownNode, dashed for UnknownNode; accent highlight on selection.
-        QPen borderPen(selected ? colors.selection
-                                : (m_hovered ? colors.accent
-                                             : (m_known ? colors.nodeBorder : colors.textMuted)),
-                       selected ? 2.5 : 2.0);
+        const bool hasSelectedEdgeEndpoint = !m_edgeEndpointHighlights.isEmpty();
+        const QColor borderColor = selected || hasSelectedEdgeEndpoint
+                                       ? colors.selection
+                                       : (m_hovered ? colors.nodeHover
+                                                    : (m_known ? colors.border : colors.textMuted));
+        QPen borderPen(borderColor, selected || hasSelectedEdgeEndpoint ? 2.0 : (m_hovered ? 1.5 : 1.0));
         borderPen.setStyle(m_known ? Qt::SolidLine : Qt::DashLine);
         painter->setPen(borderPen);
         painter->setBrush(Qt::NoBrush);
@@ -532,29 +1276,87 @@ public:
             const PortVisual &port = m_ports.at(i);
             const QPointF center(port.isOutput ? r.width() : 0.0, port.localY);
             const bool isHighlightedInput = (i == m_highlightedInputPort && port.isInput);
-            const bool isCandidateInput = (m_portDragCandidateMode && port.isInput
-                                           && !m_duplicateId && !m_nodeId.isEmpty()
-                                           && !port.duplicateId && !port.id.isEmpty());
+            const bool draggingToInput = !m_dragWarnings.isEmpty() && port.isInput;
+            const bool ambiguousInput = draggingToInput && (m_duplicateId || m_nodeId.isEmpty()
+                                                            || port.duplicateId || port.id.isEmpty());
             const bool isActiveSource = (i == m_activeSourcePort && port.isOutput);
             const bool isHoveredOutput = (i == m_hoveredOutputPort && port.isOutput);
+            const bool isHoveredPort = (i == m_hoveredPort);
+            const bool isSelectedEndpoint = m_edgeEndpointHighlights.contains(i);
+            const bool isMissingTarget = (i == m_missingInputPort && port.isInput);
+            const bool isMissingSource = (i == m_missingSourcePort && port.isOutput);
+            const bool controlPort = port.kind == QStringLiteral("control");
+            // Execution (control) ports are amber diamonds; data ports keep the
+            // blue/green circles so the two flows remain distinguishable.
+            const QColor kindInk = controlPort ? execPortAccentColor()
+                                               : (port.isOutput ? colors.portOutput : colors.portInput);
 
-            if (isHighlightedInput) {
-                // Neutral target-snap focus only; TS Core owns semantic validation.
+            const auto drawAnchor = [&](qreal radius) {
+                if (port.kind == "control") {
+                    painter->drawPolygon(QPolygonF{center + QPointF(-radius, -radius),
+                                                   center + QPointF(radius, 0),
+                                                   center + QPointF(-radius, radius)});
+                } else {
+                    painter->drawEllipse(center, radius, radius);
+                }
+            };
+            if (ambiguousInput) {
+                painter->setPen(QPen(colors.textMuted, 1.5));
+                painter->setBrush(colors.disabledSurface);
+                drawAnchor(PortRadius);
+            } else if (draggingToInput && m_dragWarnings.at(i).isEmpty()) {
+                // A ring distinguishes suggested inputs even without colour.
+                const qreal radius = PortRadius + (isHighlightedInput ? 4.0 : 3.0);
+                painter->setPen(QPen(colors.accent, isHighlightedInput ? 3.0 : 2.0));
+                painter->setBrush(colors.nodeBody);
+                painter->drawEllipse(center, radius, radius);
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(colors.accent);
+                drawAnchor(PortRadius);
+            } else if (isHighlightedInput) {
+                // An unsuggested input is still a drop target for Core validation.
                 painter->setPen(QPen(colors.accent, 2.5));
-                painter->setBrush(colors.nodeSelectedBody);
-                painter->drawEllipse(center, PortRadius + 2.5, PortRadius + 2.5);
-            } else if (isActiveSource || isHoveredOutput) {
+                painter->setBrush(kindInk);
+                drawAnchor(PortRadius + 2.5);
+            } else if (isMissingTarget || isMissingSource) {
+                painter->setPen(QPen(warningColor(), 2.5));
+                painter->setBrush(warningFillColor());
+                drawAnchor(PortRadius + 3.5);
+                painter->setPen(QPen(kindInk, 1.8));
+                painter->setBrush(bodyColor);
+                drawAnchor(PortRadius + 1);
+                if (port.isInput) {
+                    painter->setPen(Qt::NoPen);
+                    painter->setBrush(kindInk);
+                    painter->drawEllipse(center, 1.8, 1.8);
+                }
+            } else if (isSelectedEndpoint) {
+                // Selecting a wire emphasizes its source output and target input.
+                painter->setPen(QPen(colors.selection, 3.0));
+                painter->setBrush(Qt::NoBrush);
+                painter->drawEllipse(center, PortRadius + 3.5, PortRadius + 3.5);
+                painter->setPen(QPen(kindInk, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter->setBrush(bodyColor);
+                drawAnchor(PortRadius + 1);
+                if (port.isInput) {
+                    painter->setPen(Qt::NoPen);
+                    painter->setBrush(kindInk);
+                    painter->drawEllipse(center, 1.8, 1.8);
+                }
+            } else if (isActiveSource || isHoveredOutput || isHoveredPort) {
                 painter->setPen(QPen(colors.accent, 2.5));
-                painter->setBrush(colors.portOutput);
-                painter->drawEllipse(center, PortRadius + 2.0, PortRadius + 2.0);
-            } else if (isCandidateInput) {
-                painter->setPen(QPen(colors.nodeBorder, 1.5));
-                painter->setBrush(colors.portInput);
-                painter->drawEllipse(center, PortRadius + 0.5, PortRadius + 0.5);
+                painter->setBrush(kindInk);
+                drawAnchor(PortRadius + 2.0);
             } else {
-                painter->setPen(QPen(colors.nodeBody, 1.5));
-                painter->setBrush(port.isOutput ? colors.portOutput : colors.portInput);
-                painter->drawEllipse(center, PortRadius, PortRadius);
+                painter->setPen(QPen(kindInk, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter->setBrush(bodyColor);
+                drawAnchor(PortRadius + 1);
+                // A centre pin distinguishes input sockets from hollow output plugs.
+                if (port.isInput) {
+                    painter->setPen(Qt::NoPen);
+                    painter->setBrush(kindInk);
+                    painter->drawEllipse(center, 1.8, 1.8);
+                }
             }
         }
 
@@ -579,10 +1381,9 @@ protected:
     void hoverLeaveEvent(QGraphicsSceneHoverEvent *event) override
     {
         m_hovered = false;
-        if (m_hoveredOutputPort != -1) {
-            m_hoveredOutputPort = -1;
-            unsetCursor();
-        }
+        m_hoveredOutputPort = -1;
+        m_hoveredPort = -1;
+        unsetCursor();
         update();
         QGraphicsRectItem::hoverLeaveEvent(event);
     }
@@ -604,14 +1405,21 @@ protected:
         if (event->button() == Qt::LeftButton && m_groupDrag && isSelected()) {
             m_groupDrag->reset();
             m_groupDrag->active = true;
-            m_groupDrag->anchorNode = this;
+            m_groupDrag->anchorSourceIndex = m_sourceIndex;
             m_groupDrag->anchorStartPos = pos();
             m_groupDrag->pressScenePos = event->scenePos();
+            m_groupDrag->initialLayoutDirty = m_layoutDirtyQuery ? m_layoutDirtyQuery() : false;
             bool hasAnchor = false;
             if (scene()) {
                 for (QGraphicsItem *selected : scene()->selectedItems()) {
                     if (auto *node = dynamic_cast<V2NodeItem *>(selected)) {
-                        m_groupDrag->members.append({node, node->pos()});
+                        BlueprintV2GroupDragState::Member member;
+                        member.sourceIndex = node->sourceIndex();
+                        member.nodeId = node->nodeId();
+                        member.duplicateId = node->isDuplicateId();
+                        member.startPos = node->pos();
+                        member.node = node;
+                        m_groupDrag->members.append(member);
                         if (node == this) {
                             hasAnchor = true;
                         }
@@ -619,7 +1427,13 @@ protected:
                 }
             }
             if (!hasAnchor) {
-                m_groupDrag->members.append({this, pos()});
+                BlueprintV2GroupDragState::Member member;
+                member.sourceIndex = m_sourceIndex;
+                member.nodeId = m_nodeId;
+                member.duplicateId = m_duplicateId;
+                member.startPos = pos();
+                member.node = this;
+                m_groupDrag->members.append(member);
             }
         }
     }
@@ -637,7 +1451,11 @@ protected:
             event->accept();
             return;
         }
-        if (m_groupDrag && m_groupDrag->active && m_groupDrag->anchorNode == this
+        if (m_groupDrag && m_groupDrag->suppressUntilRelease) {
+            event->accept();
+            return;
+        }
+        if (m_groupDrag && m_groupDrag->active && m_groupDrag->anchorSourceIndex == m_sourceIndex
             && (event->buttons() & Qt::LeftButton)) {
             const QPointF rawDelta = event->scenePos() - m_groupDrag->pressScenePos;
             QPointF anchorTarget = m_groupDrag->anchorStartPos + rawDelta;
@@ -649,8 +1467,8 @@ protected:
                 m_groupDrag->moved = true;
             }
             for (const auto &entry : m_groupDrag->members) {
-                if (entry.first) {
-                    entry.first->setPosSuppressed(entry.second + commonDelta);
+                if (entry.node) {
+                    entry.node->setPosSuppressed(entry.startPos + commonDelta);
                 }
             }
             event->accept();
@@ -674,11 +1492,22 @@ protected:
             event->accept();
             return;
         }
-        const bool wasGroupDrag = m_groupDrag && m_groupDrag->active
-                                  && m_groupDrag->anchorNode == this && m_groupDrag->moved;
-        if (m_groupDrag && m_groupDrag->anchorNode == this) {
+        if (m_groupDrag && m_groupDrag->suppressUntilRelease && event->button() == Qt::LeftButton) {
             m_groupDrag->reset();
+            event->accept();
+            return;
         }
+        const bool wasAnchor = m_groupDrag && m_groupDrag->active
+                               && m_groupDrag->anchorSourceIndex == m_sourceIndex;
+        const bool wasGroupDrag = wasAnchor && m_groupDrag->moved;
+        if (wasAnchor) {
+            if (m_groupDragFinishCallback) {
+                m_groupDragFinishCallback();
+            } else {
+                m_groupDrag->reset();
+            }
+        }
+        if (scene()) static_cast<V2GraphicsScene *>(scene())->reroute();
         if (wasGroupDrag) {
             event->accept();
             return;
@@ -705,10 +1534,14 @@ private:
     {
         const bool canDrag = m_portDragEnabledQuery && m_portDragEnabledQuery();
         const int nextHovered = canDrag ? outputPortAt(localPos) : -1;
-        if (nextHovered != m_hoveredOutputPort) {
+        const int nextAny = hoverPortAt(localPos);
+        if (nextHovered != m_hoveredOutputPort || nextAny != m_hoveredPort) {
             m_hoveredOutputPort = nextHovered;
+            m_hoveredPort = nextAny;
             if (m_hoveredOutputPort >= 0) {
                 setCursor(Qt::CrossCursor);
+            } else if (m_hoveredPort >= 0) {
+                setCursor(Qt::PointingHandCursor);
             } else {
                 unsetCursor();
             }
@@ -716,29 +1549,185 @@ private:
         }
     }
 
+    QColor categoryColor() const
+    {
+        const auto &c = EditorTheme::colors();
+        if (!m_known) return c.textMuted;
+        if (m_typeId == "org.blueprint.qt/start") return c.portCompatible;
+        if (m_typeId == "org.blueprint.qt/end") return c.textMuted;
+        if (m_typeId == "org.blueprint.qt/logic-module") return c.portOutput;
+        return c.portInput;
+    }
+
+    QRectF m_roleBadge;
     int m_sourceIndex = -1;
     QString m_nodeId;
+    QString m_typeId;
     bool m_known = false;
     bool m_duplicateId = false;
     bool m_hovered = false;
     bool m_suppressSnap = false;
     bool m_portDragActive = false;
     bool m_suppressPortDragGesture = false;
-    bool m_portDragCandidateMode = false;
+    QVector<QString> m_dragWarnings;
     int m_hoveredOutputPort = -1;
+    int m_hoveredPort = -1;
     int m_activeSourcePort = -1;
     int m_highlightedInputPort = -1;
-    QGraphicsTextItem *m_label = nullptr;
+    int m_missingInputPort = -1;
+    int m_missingSourcePort = -1;
+    QHash<int, int> m_edgeEndpointHighlights;
     QVector<PortVisual> m_ports;
     QVector<V2EdgeItem *> m_edges;
     std::shared_ptr<BlueprintV2GroupDragState> m_groupDrag;
     std::function<bool()> m_gridSnapQuery;
     std::function<bool()> m_portDragEnabledQuery;
+    std::function<bool()> m_layoutDirtyQuery;
     std::function<void(int, const QPointF &)> m_positionCallback;
     std::function<void(int, int)> m_portDragStartCallback;
     std::function<void(const QPointF &)> m_portDragMoveCallback;
     std::function<void(const QPointF &)> m_portDragFinishCallback;
+    std::function<void()> m_groupDragFinishCallback;
     std::function<void(int)> m_doubleClickCallback;
+};
+
+// The compiler only emits QT_DATA_INPUT_UNBOUND after resolving the control
+// chain. Identify the endpoints in this view's snapshot, never in the message.
+BlueprintV2IncidentEdgeInfo missingConnection(QGraphicsScene *scene, const QJsonObject &reply,
+                                               const QJsonObject &diagnostic)
+{
+    if (diagnostic.value("code") != "QT_DATA_INPUT_UNBOUND" || !reply.value("semanticValid").toBool())
+        return {};
+    const auto document = reply.value("document").toObject();
+    const auto units = document.value("units").toArray();
+    if (units.size() != 1 || units.first().toObject().value("targetId") != "org.blueprint.qt/widgets"
+        || !document.value("channels").toArray().isEmpty())
+        return {};
+
+    BlueprintV2IncidentEdgeInfo link;
+    link.targetNodeId = diagnostic.value("nodeId").toString();
+    link.targetPortId = diagnostic.value("portId").toString();
+    if (link.targetNodeId.isEmpty() || link.targetPortId.isEmpty())
+        return {};
+    const auto edges = document.value("edges").toArray();
+    int predecessors = 0;
+    for (const auto &value : edges) {
+        const auto edge = value.toObject();
+        const auto target = edge.value("target").toObject();
+        if (target.value("nodeId") != link.targetNodeId) continue;
+        if (target.value("portId") == link.targetPortId) return {};
+        if (edge.value("kind") == "control") {
+            ++predecessors;
+            link.sourceNodeId = edge.value("source").toObject().value("nodeId").toString();
+        }
+    }
+    if (predecessors != 1 || link.sourceNodeId.isEmpty() || link.sourceNodeId == link.targetNodeId)
+        return {};
+    const V2NodeItem *source = nullptr;
+    const V2NodeItem::PortVisual *input = nullptr;
+    for (auto *item : scene->items()) {
+        auto *node = dynamic_cast<V2NodeItem *>(item);
+        if (!node || !node->isKnown() || node->isDuplicateId()) continue;
+        if (node->nodeId() == link.sourceNodeId) source = node;
+        if (node->nodeId() != link.targetNodeId) continue;
+        for (const auto &port : node->ports()) {
+            if (port.id == link.targetPortId && !port.duplicateId && port.isInput && port.kind == "data")
+                input = &port;
+        }
+    }
+    if (!source || !input || input->name.isEmpty() || input->typeId.isEmpty()) return {};
+    for (const auto &port : source->ports()) {
+        if (!port.isOutput || port.kind != "data" || port.name != input->name || port.typeId != input->typeId)
+            continue;
+        if (!link.sourcePortId.isEmpty() || port.duplicateId || port.id.isEmpty()) {
+            link.sourcePortId.clear();
+            break;
+        }
+        link.sourcePortId = port.id;
+    }
+    return link;
+}
+
+using RouterCards = QVector<QPair<const V2NodeItem *, QRectF>>;
+
+BlueprintV2Router::Request routeRequest(const RouterCards &cards, const V2NodeItem *source,
+                                       int output, const V2NodeItem *target, int input,
+                                       QPointF pointer = {})
+{
+    BlueprintV2Router::Request r;
+    const auto port = [](const V2NodeItem *node, int index, bool output) {
+        BlueprintV2Router::Port result{node->portScenePos(index), node->mapRectToScene(node->rect())};
+        result.count = 0;
+        const auto &ports = node->ports();
+        for (int i = 0; i < ports.size(); ++i) {
+            if (!(output ? ports[i].isOutput : ports[i].isInput)) continue;
+            if (i == index) result.index = result.count;
+            ++result.count;
+        }
+        return result;
+    };
+    r.output = port(source, output, true);
+    if (target) r.input = port(target, input, false);
+    else r.input.anchor = pointer;
+    for (const auto &[node, card] : cards)
+        if (node != source && node != target) r.obstacles << card;
+    return r;
+}
+
+QPainterPath wirePath(const QVector<QPointF> &points, const RouterCards &cards = {})
+{
+    if (points.isEmpty()) return {};
+    QPainterPath path(points.first());
+    // The convex hull of a forward cubic must be clear of all cards.
+    // Adjust the controls so the midpoint stays on the assigned lane.
+    const QPointF a = points.first(), b = points.last();
+    if (points.size() == 4 && b.x() - a.x() >= 80 && points[1].x() == points[2].x()
+        && points[1].y() == a.y() && points[2].y() == b.y()) {
+        const qreal lane = points[1].x();
+        const qreal controlX = lane + (lane - (a.x() + b.x()) / 2) / 3;
+        const QRectF corridor = QRectF(a, b).normalized().adjusted(1, -6, -1, 6);
+        if (controlX > a.x() + 14 && controlX < b.x() - 14
+            && std::none_of(cards.cbegin(), cards.cend(), [&](const auto &card) {
+                return corridor.intersects(card.second);
+            })) {
+            path.lineTo(a + QPointF(14, 0));
+            path.cubicTo(QPointF(controlX, a.y()), QPointF(controlX, b.y()), b - QPointF(14, 0));
+            path.lineTo(b);
+            return path;
+        }
+    }
+    // Keep the router's lanes and straight port approaches. Each quadratic
+    // stays inside its two tangent points' box, including on reverse routes.
+    for (int i = 1; i + 1 < points.size(); ++i) {
+        const QPointF corner = points[i];
+        const QLineF back(corner, points[i - 1]), ahead(corner, points[i + 1]);
+        const auto trim = [](qreal length, bool atPort) {
+            return qMin(36.0, atPort ? length - 14.0 : length * 0.45);
+        };
+        const qreal in = trim(back.length(), i == 1);
+        const qreal out = trim(ahead.length(), i + 2 == points.size());
+        if (in > 1 && out > 1 && QPointF::dotProduct(back.p2() - corner, ahead.p2() - corner) == 0) {
+            const auto a = back.pointAt(in / back.length());
+            const auto b = ahead.pointAt(out / ahead.length());
+            const auto box = QRectF(a, b).normalized().adjusted(-6, -6, 6, 6);
+            if (std::none_of(cards.cbegin(), cards.cend(), [&](const auto &card) {
+                    return box.intersects(card.second);
+                })) {
+                path.lineTo(a);
+                path.quadTo(corner, b);
+                continue;
+            }
+        }
+        path.lineTo(corner);
+    }
+    path.lineTo(points.last());
+    return path;
+}
+
+struct AssignedRoutes {
+    using Endpoint = QPair<int, int>; // Node source index and port index.
+    QHash<QPair<Endpoint, Endpoint>, QVector<QPointF>> edges;
+    QVector<QLineF> occupied;
 };
 
 class V2EdgeItem final : public QGraphicsLineItem
@@ -757,6 +1746,7 @@ public:
         , m_targetNode(targetNode)
         , m_targetPortIndex(targetPortIndex)
         , m_isChannel(isChannel)
+        , m_labelText(labelText)
     {
         setZValue(-1.0);
         // Never set data(0) on edges — data(0) is reserved exclusively for V2NodeItem sourceIndex.
@@ -770,16 +1760,31 @@ public:
         }
         applyThemeColors();
 
-        m_labelItem = new QGraphicsTextItem(labelText, this);
-        m_labelItem->setDefaultTextColor(EditorTheme::colors().textMuted);
-        m_labelItem->setTextWidth(250.0);
-        m_labelItem->setAcceptedMouseButtons(Qt::NoButton);
+        const auto endpoint = [](const V2NodeItem *node, int port) {
+            return (node->nodeId() + '.' + node->ports().at(port).id).toHtmlEscaped();
+        };
+        setToolTip(QStringLiteral("<qt>%1<br>%2 → %3</qt>")
+                       .arg(labelText.toHtmlEscaped(), endpoint(sourceNode, sourcePortIndex),
+                            endpoint(targetNode, targetPortIndex)));
 
-        updateEndpoints();
+        // Keep the complete ID on hover rather than wrapping a long ID across wires.
+        const QFontMetricsF metrics(m_labelFont);
+        const qreal width = std::ceil(metrics.horizontalAdvance(labelText)) + 12.0;
+        if (width <= 250.0)
+            m_labelSize = QSizeF(width, std::ceil(metrics.height()) + 6.0);
     }
 
     const QString &edgeId() const { return m_edgeId; }
     bool isChannel() const { return m_isChannel; }
+    bool hasRoute() const { return !m_route.isEmpty(); }
+    V2NodeItem *sourceNode() const { return m_sourceNode; }
+    V2NodeItem *targetNode() const { return m_targetNode; }
+    int sourcePortIndex() const { return m_sourcePortIndex; }
+    int targetPortIndex() const { return m_targetPortIndex; }
+    bool channelAt(const QPointF &scenePos) const
+    {
+        return m_isChannel && m_hitPath.contains(mapFromScene(scenePos));
+    }
 
     void applyThemeColors()
     {
@@ -789,46 +1794,76 @@ public:
             edgePen.setStyle(Qt::DashLine);
         }
         setPen(edgePen);
-        if (m_labelItem) {
-            m_labelItem->setDefaultTextColor(isSelected() ? colors.selection : colors.textMuted);
-        }
         update();
     }
 
-    void updateEndpoints()
+    bool updateEndpoints(const RouterCards &cards, AssignedRoutes &routes)
     {
-        if (!m_sourceNode || !m_targetNode) {
-            return;
+        // The document lists edges before channels. A matching channel follows
+        // its edge exactly, even when another wire took the preferred lane.
+        const auto key = qMakePair(qMakePair(m_sourceNode->sourceIndex(), m_sourcePortIndex),
+                                   qMakePair(m_targetNode->sourceIndex(), m_targetPortIndex));
+        QVector<QPointF> points;
+        if (m_isChannel && routes.edges.contains(key)) {
+            points = routes.edges.value(key);
+        } else {
+            auto request = routeRequest(cards, m_sourceNode, m_sourcePortIndex, m_targetNode, m_targetPortIndex);
+            request.occupied = routes.occupied;
+            points = BlueprintV2Router::route(request);
+            if (!m_isChannel) routes.edges.insert(key, points);
         }
-        const QPointF p1 = m_sourceNode->portScenePos(m_sourcePortIndex);
-        const QPointF p2 = m_targetNode->portScenePos(m_targetPortIndex);
         prepareGeometryChange();
-        setLine(QLineF(p1, p2));
+        setLine(QLineF(m_sourceNode->portScenePos(m_sourcePortIndex), m_targetNode->portScenePos(m_targetPortIndex)));
+        m_route = wirePath(points, cards);
+        m_labelRect = {};
+        m_arrowPolygon.clear();
+        m_hitPath = {};
+        if (points.size() < 2) {
+            setSelected(false);
+            update();
+            return false;
+        }
 
-        QPainterPath linePath(p1);
-        linePath.lineTo(p2);
+        const QLineF last(points[points.size() - 2], points.last());
+        m_arrowPolygon = arrowPolygonForLine(last);
         QPainterPathStroker stroker;
         stroker.setWidth(EdgeHitWidth);
         stroker.setCapStyle(Qt::RoundCap);
         stroker.setJoinStyle(Qt::RoundJoin);
-        m_hitPath = stroker.createStroke(linePath);
-        m_arrowPolygon = arrowPolygonForLine(line());
+        m_hitPath = stroker.createStroke(m_route);
 
-        if (m_labelItem) {
-            m_labelItem->setPos((p1 + p2) * 0.5);
+        qreal longest = 0;
+        for (int i = 1; i < points.size(); ++i) {
+            const QLineF segment(points[i - 1], points[i]);
+            if (!m_isChannel && i > 1 && i < points.size() - 1) routes.occupied << segment;
+            if (segment.dy() != 0) continue;
+            if (m_labelSize.isEmpty() || segment.length() <= longest) continue;
+            QRectF box(QPointF(), m_labelSize);
+            box.moveCenter(segment.center());
+            if (!m_hitPath.contains(box.center())) box.moveCenter(m_route.pointAtPercent(0.5));
+            const auto padded = box.adjusted(-4, -4, 4, 4);
+            if (std::none_of(cards.cbegin(), cards.cend(), [&](const auto &item) {
+                    return item.second.intersects(padded);
+                })) {
+                m_labelRect = box;
+                longest = segment.length();
+            }
         }
         update();
+        return true;
     }
 
     QRectF boundingRect() const override
     {
-        QRectF result = QGraphicsLineItem::boundingRect().adjusted(-3.0, -3.0, 3.0, 3.0);
+        QRectF result = m_route.boundingRect();
         if (!m_hitPath.isEmpty()) {
             result = result.united(m_hitPath.boundingRect());
         }
         if (!m_arrowPolygon.isEmpty()) {
             result = result.united(m_arrowPolygon.boundingRect().adjusted(-2.0, -2.0, 2.0, 2.0));
         }
+        if (!m_labelRect.isEmpty())
+            result = result.united(m_labelRect.adjusted(-1, -1, 1, 1));
         return result;
     }
 
@@ -849,38 +1884,55 @@ public:
         Q_UNUSED(option);
         Q_UNUSED(widget);
 
-        const QLineF currentLine = line();
-        if (currentLine.isNull()) {
+        if (m_route.isEmpty()) {
             return;
         }
 
         const auto &colors = EditorTheme::colors();
-        const bool selected = !m_isChannel && isSelected();
-        QColor strokeColor = m_isChannel ? colors.accent
-                                         : (selected ? colors.selection
-                                                     : (m_hovered ? colors.accent : colors.edge));
-        qreal width = m_isChannel ? 2.0 : (selected ? 3.0 : (m_hovered ? 2.5 : 2.0));
+        const bool selected = isSelected() || m_sourceNode->isSelected() || m_targetNode->isSelected();
+        QColor strokeColor = selected ? colors.selection
+                                      : (m_isChannel || m_hovered ? colors.accent : colors.edge);
+        qreal width = selected ? 3.0 : (m_hovered ? 2.5 : 2.0);
         QPen edgePen(strokeColor, width, m_isChannel ? Qt::DashLine : Qt::SolidLine,
                      Qt::RoundCap, Qt::RoundJoin);
 
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing, true);
         painter->setPen(edgePen);
-        painter->drawLine(currentLine);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPath(m_route);
 
         if (!m_arrowPolygon.isEmpty()) {
             painter->setPen(Qt::NoPen);
             painter->setBrush(strokeColor);
             painter->drawPolygon(m_arrowPolygon);
         }
+        // The label covers its own stroke but never expands the edge's hit area.
+        if (!m_labelRect.isEmpty()
+            && QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform()) >= 0.75
+            && labelAreaClear()) {
+            painter->setPen(selected ? colors.selection : colors.border);
+            painter->setBrush(colors.surface);
+            painter->drawRoundedRect(m_labelRect, 4, 4);
+            painter->setFont(m_labelFont);
+            painter->setPen(selected ? colors.selection : colors.textMuted);
+            painter->drawText(m_labelRect, Qt::AlignCenter | Qt::TextSingleLine, m_labelText);
+        }
         painter->restore();
+    }
 
-        if (m_labelItem) {
-            const QColor labelColor = selected ? colors.selection : colors.textMuted;
-            if (m_labelItem->defaultTextColor() != labelColor) {
-                m_labelItem->setDefaultTextColor(labelColor);
+    QVariant itemChange(GraphicsItemChange change, const QVariant &value) override
+    {
+        if (change == ItemSelectedHasChanged && !m_isChannel) {
+            const bool selected = value.toBool();
+            if (m_sourceNode && m_sourcePortIndex >= 0) {
+                m_sourceNode->setEdgeEndpointSelected(m_sourcePortIndex, selected);
+            }
+            if (m_targetNode && m_targetPortIndex >= 0) {
+                m_targetNode->setEdgeEndpointSelected(m_targetPortIndex, selected);
             }
         }
+        return QGraphicsLineItem::itemChange(change, value);
     }
 
 protected:
@@ -899,6 +1951,23 @@ protected:
     }
 
 private:
+    bool labelAreaClear() const
+    {
+        // Unrelated nodes can cross this line without moving either endpoint.
+        // Query just the label's neighbourhood, only for visible, legible labels.
+        if (!scene()) return true;
+        const auto nearby = scene()->items(m_labelRect, Qt::IntersectsItemBoundingRect);
+        for (const auto *item : nearby) {
+            if (item == this) continue;
+            if (dynamic_cast<const V2NodeItem *>(item)) return false;
+            if (const auto *edge = dynamic_cast<const V2EdgeItem *>(item)) {
+                if (edge->m_labelRect.intersects(m_labelRect) || edge->m_hitPath.intersects(m_labelRect))
+                    return false;
+            }
+        }
+        return true;
+    }
+
     QString m_edgeId;
     V2NodeItem *m_sourceNode = nullptr;
     int m_sourcePortIndex = 0;
@@ -906,10 +1975,65 @@ private:
     int m_targetPortIndex = 0;
     bool m_isChannel = false;
     bool m_hovered = false;
+    QPainterPath m_route;
     QPainterPath m_hitPath;
     QPolygonF m_arrowPolygon;
-    QGraphicsTextItem *m_labelItem = nullptr;
+    QString m_labelText;
+    QFont m_labelFont = QApplication::font();
+    QSizeF m_labelSize;
+    QRectF m_labelRect;
 };
+
+void V2GraphicsScene::reroute()
+{
+    m_timer.stop();
+    RouterCards cards;
+    QVector<V2EdgeItem *> edges;
+    // Process edges in document order, independent of old paths or selection.
+    for (auto *item : items(Qt::AscendingOrder)) {
+        if (auto *node = dynamic_cast<V2NodeItem *>(item))
+            cards.append({node, node->mapRectToScene(node->rect())});
+        else if (auto *edge = dynamic_cast<V2EdgeItem *>(item))
+            edges << edge;
+    }
+    AssignedRoutes routes;
+    bool blocked = false;
+    for (auto *edge : edges)
+        if (!edge->updateEndpoints(cards, routes)) blocked = true;
+    m_warning->setVisible(blocked);
+}
+
+void V2GraphicsScene::helpEvent(QGraphicsSceneHelpEvent *event)
+{
+    const auto point = event->scenePos();
+    // Port hit areas show direction, execution/data kind, type and missing-input hints.
+    QGraphicsItem *hit = itemAt(point, QTransform());
+    for (QGraphicsItem *cursor = hit; cursor; cursor = cursor->parentItem()) {
+        if (auto *node = dynamic_cast<V2NodeItem *>(cursor)) {
+            const QString tip = node->portToolTipAt(node->mapFromScene(point));
+            if (!tip.isEmpty()) {
+                QToolTip::showText(event->screenPos(), tip, event->widget());
+                event->accept();
+                return;
+            }
+            break;
+        }
+    }
+    // Channels have an empty shape so they never capture clicks or hide a
+    // selectable edge. Only fall back to their strokes for a tooltip.
+    if (!hit) {
+        const auto nearby = items(point, Qt::IntersectsItemBoundingRect);
+        for (const auto *item : nearby) {
+            const auto *edge = dynamic_cast<const V2EdgeItem *>(item);
+            if (edge && edge->channelAt(point)) {
+                QToolTip::showText(event->screenPos(), edge->toolTip(), event->widget());
+                event->accept();
+                return;
+            }
+        }
+    }
+    QGraphicsScene::helpEvent(event);
+}
 
 QVariant V2NodeItem::itemChange(GraphicsItemChange change, const QVariant &value)
 {
@@ -919,14 +2043,15 @@ QVariant V2NodeItem::itemChange(GraphicsItemChange change, const QVariant &value
         return snapToGrid(value.toPointF());
     }
     if (change == ItemPositionHasChanged) {
-        for (V2EdgeItem *edge : m_edges) {
-            if (edge) {
-                edge->updateEndpoints();
-            }
-        }
+        if (scene() && !scene()->signalsBlocked())
+            static_cast<V2GraphicsScene *>(scene())->scheduleRoutes();
         if (m_positionCallback) {
             m_positionCallback(m_sourceIndex, pos());
         }
+    }
+    if (change == ItemSelectedHasChanged) {
+        for (auto *edge : m_edges)
+            edge->update();
     }
     return QGraphicsRectItem::itemChange(change, value);
 }
@@ -969,7 +2094,8 @@ public:
                    std::function<void()> undoCallback,
                    std::function<void()> redoCallback,
                    std::function<void()> cancelPortDragCallback,
-                   std::function<bool()> canDropNodeQuery,
+                   std::function<bool(const QString &)> canDropNodeQuery,
+                   std::function<void(const QString &, const QPointF &, bool)> dragPreviewCallback,
                    std::function<void(const QString &, const QPointF &)> dropNodeCallback,
                    QWidget *parent = nullptr)
         : QGraphicsView(scene, parent)
@@ -983,6 +2109,7 @@ public:
         , m_redoCallback(std::move(redoCallback))
         , m_cancelPortDragCallback(std::move(cancelPortDragCallback))
         , m_canDropNodeQuery(std::move(canDropNodeQuery))
+        , m_dragPreviewCallback(std::move(dragPreviewCallback))
         , m_dropNodeCallback(std::move(dropNodeCallback))
     {
         setRenderHint(QPainter::Antialiasing);
@@ -1003,13 +2130,17 @@ public:
             return;
         }
         const qreal target = clampInteractiveZoom(current * factor);
+        // Restored layouts can be outside the interactive zoom range. Do not
+        // let clamping reverse the requested direction or dirty an unchanged view.
+        if (qFuzzyCompare(current, target) || (factor > 1.0 && target < current)
+            || (factor < 1.0 && target > current)) {
+            return;
+        }
         const QPointF anchoredScenePoint = mapToScene(viewportAnchor);
         if (m_prepareZoomCallback) {
             m_prepareZoomCallback(anchoredScenePoint, target);
         }
-        if (!qFuzzyCompare(current, target)) {
-            setTransform(QTransform::fromScale(target, target));
-        }
+        setTransform(QTransform::fromScale(target, target));
         const QPoint drift = mapFromScene(anchoredScenePoint) - viewportAnchor;
         if (!drift.isNull()) {
             horizontalScrollBar()->setValue(horizontalScrollBar()->value() + drift.x());
@@ -1024,35 +2155,68 @@ public:
     }
 
 protected:
+    void scrollContentsBy(int dx, int dy) override
+    {
+        QGraphicsView::scrollContentsBy(dx, dy);
+        // Scrolling the viewport moves its child widgets too. Return the warning to its place.
+        if (auto *overlay = viewport()->layout()) {
+            overlay->invalidate();
+            overlay->activate();
+        }
+    }
+
     void dragEnterEvent(QDragEnterEvent *event) override
     {
+        const QString typeId = nodeTypeFromMime(event->mimeData());
         if (acceptsNodeDrop(event->mimeData())) {
+            if (m_dragPreviewCallback) {
+                m_dragPreviewCallback(typeId, mapToScene(event->position().toPoint()), true);
+            }
             event->acceptProposedAction();
             return;
+        }
+        if (m_dragPreviewCallback) {
+            m_dragPreviewCallback(typeId, QPointF(), false);
         }
         event->ignore();
     }
 
     void dragMoveEvent(QDragMoveEvent *event) override
     {
+        const QString typeId = nodeTypeFromMime(event->mimeData());
         if (acceptsNodeDrop(event->mimeData())) {
+            if (m_dragPreviewCallback) {
+                m_dragPreviewCallback(typeId, mapToScene(event->position().toPoint()), true);
+            }
             event->acceptProposedAction();
             return;
+        }
+        if (m_dragPreviewCallback) {
+            m_dragPreviewCallback(typeId, QPointF(), false);
         }
         event->ignore();
     }
 
+    void dragLeaveEvent(QDragLeaveEvent *event) override
+    {
+        if (m_dragPreviewCallback) {
+            m_dragPreviewCallback(QString(), QPointF(), false);
+        }
+        QGraphicsView::dragLeaveEvent(event);
+    }
+
     void dropEvent(QDropEvent *event) override
     {
+        const QString typeId = nodeTypeFromMime(event->mimeData());
         if (!acceptsNodeDrop(event->mimeData())) {
+            if (m_dragPreviewCallback) {
+                m_dragPreviewCallback(typeId, QPointF(), false);
+            }
             event->ignore();
             return;
         }
-        const QString typeId = QString::fromUtf8(
-            event->mimeData()->data(QString::fromLatin1(BlueprintV2CanvasHelpers::NodeTypeMimeType))).trimmed();
-        if (typeId.isEmpty()) {
-            event->ignore();
-            return;
+        if (m_dragPreviewCallback) {
+            m_dragPreviewCallback(typeId, QPointF(), false);
         }
         const QPointF scenePos = mapToScene(event->position().toPoint());
         if (m_dropNodeCallback) {
@@ -1158,7 +2322,15 @@ protected:
 
     void keyPressEvent(QKeyEvent *event) override
     {
+        // Text editors own their shortcuts (Ctrl+Z/Y, Delete, typing) while focused.
+        if (QWidget *focused = QApplication::focusWidget();
+            focused && focused != this && focused != viewport() && isTextInputWidget(focused)) {
+            QGraphicsView::keyPressEvent(event);
+            return;
+        }
         if (event->key() == Qt::Key_Escape) {
+            releaseSpace();
+            endPan();
             if (m_cancelPortDragCallback) {
                 m_cancelPortDragCallback();
             }
@@ -1229,10 +2401,7 @@ protected:
     void keyReleaseEvent(QKeyEvent *event) override
     {
         if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
-            m_spaceHeld = false;
-            if (!m_panArmed) {
-                viewport()->unsetCursor();
-            }
+            releaseSpace();
             event->accept();
             return;
         }
@@ -1241,10 +2410,13 @@ protected:
 
     void focusOutEvent(QFocusEvent *event) override
     {
-        m_spaceHeld = false;
+        releaseSpace();
         endPan();
         if (m_cancelPortDragCallback) {
             m_cancelPortDragCallback();
+        }
+        if (m_dragPreviewCallback) {
+            m_dragPreviewCallback(QString(), QPointF(), false);
         }
         QGraphicsView::focusOutEvent(event);
     }
@@ -1260,10 +2432,23 @@ protected:
     }
 
 private:
+    static QString nodeTypeFromMime(const QMimeData *mimeData)
+    {
+        if (!mimeData || !mimeData->hasFormat(QString::fromLatin1(BlueprintV2CanvasHelpers::NodeTypeMimeType))) {
+            return {};
+        }
+        return QString::fromUtf8(mimeData->data(
+            QString::fromLatin1(BlueprintV2CanvasHelpers::NodeTypeMimeType))).trimmed();
+    }
+
     bool acceptsNodeDrop(const QMimeData *mimeData) const
     {
-        return mimeData && m_canDropNodeQuery && m_canDropNodeQuery()
-               && mimeData->hasFormat(QString::fromLatin1(BlueprintV2CanvasHelpers::NodeTypeMimeType));
+        if (!mimeData || !m_canDropNodeQuery
+            || !mimeData->hasFormat(QString::fromLatin1(BlueprintV2CanvasHelpers::NodeTypeMimeType))) {
+            return false;
+        }
+        const QString typeId = nodeTypeFromMime(mimeData);
+        return !typeId.isEmpty() && m_canDropNodeQuery(typeId);
     }
 
     static bool rubberBandRequested(QMouseEvent *event)
@@ -1277,6 +2462,14 @@ private:
             return false;
         }
         return !isInteractiveCanvasItem(scene()->itemAt(mapToScene(viewportPosition), transform()));
+    }
+
+    void releaseSpace()
+    {
+        if (m_spaceHeld && !m_panArmed) {
+            viewport()->unsetCursor();
+        }
+        m_spaceHeld = false;
     }
 
     void endPan()
@@ -1308,7 +2501,8 @@ private:
     std::function<void()> m_undoCallback;
     std::function<void()> m_redoCallback;
     std::function<void()> m_cancelPortDragCallback;
-    std::function<bool()> m_canDropNodeQuery;
+    std::function<bool(const QString &)> m_canDropNodeQuery;
+    std::function<void(const QString &, const QPointF &, bool)> m_dragPreviewCallback;
     std::function<void(const QString &, const QPointF &)> m_dropNodeCallback;
 };
 
@@ -1326,12 +2520,75 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_banner->setWordWrap(true);
     m_banner->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     m_banner->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    layout->addWidget(m_banner);
+    auto *bannerRow = new QHBoxLayout;
+    bannerRow->addWidget(m_banner, 1);
+    auto tool = [this](const char *id, EditorTheme::Icon icon) {
+        auto *button = new QToolButton(this);
+        button->setObjectName(QString::fromLatin1(id));
+        button->setIcon(EditorTheme::icon(icon));
+        button->setAutoRaise(true);
+        return button;
+    };
+    m_locateSelection = tool("v2LocateSelection", EditorTheme::Icon::Locate);
+    bannerRow->addWidget(m_locateSelection);
+    connect(m_locateSelection, &QToolButton::clicked, this, [this] {
+        QRectF bounds;
+        for (auto *item : m_scene->selectedItems())
+            bounds |= item->sceneBoundingRect();
+        if (!bounds.isEmpty())
+            applyViewportTransform(bounds.center(), viewportZoom(), false);
+        m_view->setFocus();
+    });
+    m_findButton = new QToolButton(this);
+    m_findButton->setObjectName(QStringLiteral("v2FindNodeButton"));
+    m_findButton->setCheckable(true);
+    m_findButton->setIcon(EditorTheme::icon(EditorTheme::Icon::Search));
+    bannerRow->addWidget(m_findButton);
+    m_fitButton = new QToolButton(this);
+    m_fitButton->setObjectName(QStringLiteral("v2FitViewButton"));
+    m_fitButton->setIcon(EditorTheme::icon(EditorTheme::Icon::Fit));
+    bannerRow->addWidget(m_fitButton);
+    layout->addLayout(bannerRow);
+
+    m_findBar = new QWidget(this);
+    auto *findRow = new QHBoxLayout(m_findBar);
+    findRow->setContentsMargins(0, 0, 0, 0);
+    m_findEdit = new QLineEdit(m_findBar);
+    m_findEdit->setObjectName(QStringLiteral("v2FindNodeEdit"));
+    m_findEdit->setClearButtonEnabled(true);
+    findRow->addWidget(m_findEdit, 1);
+    m_findStatus = new QLabel(m_findBar);
+    m_findStatus->setObjectName(QStringLiteral("v2FindNodeStatus"));
+    findRow->addWidget(m_findStatus);
+    m_findPrevious = new QToolButton(m_findBar);
+    m_findPrevious->setObjectName(QStringLiteral("v2FindPreviousButton"));
+    m_findPrevious->setArrowType(Qt::UpArrow);
+    findRow->addWidget(m_findPrevious);
+    m_findNext = new QToolButton(m_findBar);
+    m_findNext->setObjectName(QStringLiteral("v2FindNextButton"));
+    m_findNext->setArrowType(Qt::DownArrow);
+    findRow->addWidget(m_findNext);
+    m_findClose = new QToolButton(m_findBar);
+    m_findClose->setObjectName(QStringLiteral("v2FindCloseButton"));
+    m_findClose->setIcon(style()->standardIcon(QStyle::SP_TitleBarCloseButton));
+    findRow->addWidget(m_findClose);
+    m_findBar->hide();
+    layout->addWidget(m_findBar);
 
     auto *actionsRow = new QHBoxLayout;
     actionsRow->setContentsMargins(0, 0, 0, 0);
     actionsRow->setSpacing(EditorTheme::SpaceMedium);
 
+    m_libraryToggle = new QToolButton(this);
+    m_libraryToggle->setObjectName("v2LibraryToggle");
+    m_libraryToggle->setCheckable(true);
+    m_libraryToggle->setChecked(true);
+    m_libraryToggle->setArrowType(Qt::LeftArrow);
+    connect(m_libraryToggle, &QToolButton::toggled, this, [this](bool open) {
+        m_libraryToggle->setArrowType(open ? Qt::LeftArrow : Qt::RightArrow);
+        updateNodeLibraryVisibilityAndState();
+    });
+    actionsRow->addWidget(m_libraryToggle);
     m_gridSnapCheck = new QCheckBox(tr("Snap to grid"), this);
     m_gridSnapCheck->setObjectName(QStringLiteral("v2GridSnapCheckBox"));
     m_gridSnapCheck->setChecked(m_gridSnapEnabled);
@@ -1356,16 +2613,54 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     connect(m_redoButton, &QPushButton::clicked, this, &BlueprintV2View::requestRedo);
     actionsRow->addWidget(m_redoButton);
 
+    m_undoButton->setIcon(EditorTheme::icon(EditorTheme::Icon::Undo));
+    m_redoButton->setIcon(EditorTheme::icon(EditorTheme::Icon::Redo));
     actionsRow->addStretch(1);
+    m_zoomOut = tool("v2ZoomOut", EditorTheme::Icon::Minus);
+    m_zoomIn = tool("v2ZoomIn", EditorTheme::Icon::Plus);
+    m_zoomLabel = new QLabel("100%", this);
+    m_zoomLabel->setObjectName("v2ZoomPercent");
+    m_zoomLabel->setAlignment(Qt::AlignCenter);
+    m_zoomLabel->setMinimumWidth(fontMetrics().horizontalAdvance("999%"));
+    actionsRow->addWidget(m_zoomOut);
+    actionsRow->addWidget(m_zoomLabel);
+    actionsRow->addWidget(m_zoomIn);
+    auto zoom = [this](qreal factor) {
+        static_cast<V2GraphicsView *>(m_view)->zoomByFactor(factor, m_view->viewport()->rect().center());
+        m_view->setFocus();
+    };
+    connect(m_zoomOut, &QToolButton::clicked, this, [zoom] { zoom(1.0 / 1.15); });
+    connect(m_zoomIn, &QToolButton::clicked, this, [zoom] { zoom(1.15); });
 
-    m_editButton = new QPushButton(tr("Edit v2 values…"), this);
+    m_editButton = new QPushButton(tr("Edit properties…"), this);
     m_editButton->setObjectName(QStringLiteral("v2EditValuesButton"));
-    connect(m_editButton, &QPushButton::clicked, this, &BlueprintV2View::editRequested);
-    actionsRow->addWidget(m_editButton);
+    connect(m_editButton, &QPushButton::clicked, this, &BlueprintV2View::editPropertiesRequested);
+
     layout->addLayout(actionsRow);
+
+    auto *repairRow = new QHBoxLayout;
+    m_missingInputHint = new QLabel(this);
+    m_missingInputHint->setObjectName(QStringLiteral("v2MissingInputHint"));
+    m_missingInputHint->setTextFormat(Qt::PlainText);
+    m_missingInputHint->setWordWrap(true);
+    m_locateInputButton = new QPushButton(this);
+    m_locateInputButton->setObjectName(QStringLiteral("v2LocateInputButton"));
+    m_connectInputButton = new QPushButton(this);
+    m_connectInputButton->setObjectName(QStringLiteral("v2ConnectInputButton"));
+    repairRow->addWidget(m_missingInputHint, 1);
+    repairRow->addWidget(m_locateInputButton);
+    repairRow->addWidget(m_connectInputButton);
+    layout->addLayout(repairRow);
+    connect(m_locateInputButton, &QPushButton::clicked, this, &BlueprintV2View::locateMissingInput);
+    connect(m_connectInputButton, &QPushButton::clicked, this, [this] {
+        const auto link = m_missingConnection;
+        if (!m_busy && m_pendingEdgeIds.isEmpty())
+            requestAddEdge(link.sourceNodeId, link.sourcePortId, link.targetNodeId, link.targetPortId);
+    });
 
     m_editorErrorLabel = new QLabel(this);
     m_editorErrorLabel->setObjectName(QStringLiteral("v2EditorError"));
+    m_editorErrorLabel->setTextFormat(Qt::PlainText);
     m_editorErrorLabel->setWordWrap(true);
     m_editorErrorLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_editorErrorLabel->hide();
@@ -1373,6 +2668,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
 
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("v2OperationStatus"));
+    m_status->setTextFormat(Qt::PlainText);
     m_status->setWordWrap(true);
     m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_status->hide();
@@ -1409,6 +2705,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_librarySearchEdit = new QLineEdit(m_nodeLibraryPanel);
     m_librarySearchEdit->setObjectName(QStringLiteral("v2NodeLibrarySearchEdit"));
     m_librarySearchEdit->setClearButtonEnabled(true);
+    m_librarySearchEdit->installEventFilter(this);
     connect(m_librarySearchEdit, &QLineEdit::textChanged, this, [this](const QString &) {
         rebuildNodeLibraryTree();
     });
@@ -1416,17 +2713,17 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
 
     m_libraryTree = new V2NodeLibraryTree(
         [this] { return isTopologyEditable(); },
-        [this](const QString &typeId) { requestCreateNodeAtViewportCenter(typeId); },
+        [this](const QString &typeId) { requestCreateNode(typeId); },
         m_nodeLibraryPanel);
     m_libraryTree->setObjectName(QStringLiteral("v2NodeLibraryTree"));
     connect(m_libraryTree, &QTreeWidget::itemDoubleClicked, this,
             [this](QTreeWidgetItem *item, int) {
-                if (!item) {
+                if (!item || static_cast<V2NodeLibraryTree *>(m_libraryTree)->isDraggingOrJustDragged()) {
                     return;
                 }
                 const QString typeId = item->data(0, Qt::UserRole).toString();
                 if (!typeId.isEmpty()) {
-                    requestCreateNodeAtViewportCenter(typeId);
+                    requestCreateNode(typeId, {}, true);
                 }
             });
     connect(m_libraryTree, &QTreeWidget::currentItemChanged, this,
@@ -1435,19 +2732,26 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
             });
     libraryLayout->addWidget(m_libraryTree, 1);
 
+    m_libraryGuide = new QLabel(m_nodeLibraryPanel);
+    m_libraryGuide->setObjectName("v2LibraryGuide");
+    m_libraryGuide->setTextFormat(Qt::PlainText);
+    m_libraryGuide->setWordWrap(true);
+    libraryLayout->addWidget(m_libraryGuide);
     m_addNodeButton = new QPushButton(tr("Add to Canvas"), m_nodeLibraryPanel);
     m_addNodeButton->setObjectName(QStringLiteral("v2AddNodeButton"));
     connect(m_addNodeButton, &QPushButton::clicked, this, [this] {
         const QString typeId = selectedLibraryTypeId();
         if (!typeId.isEmpty()) {
-            requestCreateNodeAtViewportCenter(typeId);
+            requestCreateNode(typeId, {}, true);
         }
     });
     libraryLayout->addWidget(m_addNodeButton);
     m_nodeLibraryPanel->hide();
 
     // Center pane: Interactive Blueprint v2 Canvas.
-    m_scene = new V2GraphicsScene(this);
+    auto *warning = new QLabel(this);
+    warning->setObjectName(QStringLiteral("v2RoutingWarning"));
+    m_scene = new V2GraphicsScene(this, warning);
     m_view = new V2GraphicsView(
         m_scene,
         [this](const QPointF &anchor, double targetZoom) {
@@ -1462,13 +2766,85 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
         [this] { requestDeleteSelection(); },
         [this] { requestUndo(); },
         [this] { requestRedo(); },
-        [this] { cancelPortDrag(); },
-        [this] { return isTopologyEditable(); },
+        [this] { cancelActiveDrag(); cancelPortDrag(); },
+        [this](const QString &typeId) { return isTopologyEditable() && acceptsCatalogNodeType(typeId); },
+        [this](const QString &typeId, const QPointF &scenePos, bool active) {
+            if (active) {
+                updateDropGhost(typeId, scenePos);
+            } else {
+                clearDropGhost();
+            }
+        },
         [this](const QString &typeId, const QPointF &scenePos) {
-            requestCreateNodeAt(typeId, scenePos);
+            clearDropGhost();
+            requestCreateNode(typeId, scenePos, true);
         },
         m_mainSplitter);
     m_view->setObjectName(QStringLiteral("v2GraphicsView"));
+    connect(m_fitButton, &QToolButton::clicked, this, [this] {
+        fitView();
+        m_view->setFocus();
+    });
+    new QShortcut(QKeySequence(Qt::Key_Home), m_view, this, [this] {
+        if (m_fitButton->isEnabled()) fitView();
+    }, Qt::WidgetShortcut);
+    connect(m_findButton, &QToolButton::toggled, this, [this](bool open) {
+        m_findBar->setVisible(open);
+        if (open) {
+            refreshFindMatches();
+            m_findEdit->setFocus();
+            m_findEdit->selectAll();
+        } else {
+            m_view->setFocus();
+        }
+    });
+    new QShortcut(QKeySequence::Find, this, this, [this] {
+        if (!m_findButton->isEnabled()) return;
+        m_findButton->setChecked(true);
+        m_findEdit->setFocus();
+        m_findEdit->selectAll();
+    }, Qt::WidgetWithChildrenShortcut);
+    connect(m_findEdit, &QLineEdit::textChanged, this, [this] {
+        refreshFindMatches();
+        showFindResult(0);
+    });
+    connect(m_findPrevious, &QToolButton::clicked, this, [this] { showFindResult(-1); });
+    connect(m_findNext, &QToolButton::clicked, this, [this] { showFindResult(1); });
+    connect(m_findEdit, &QLineEdit::returnPressed, m_findNext, &QToolButton::click);
+    for (const auto key : {Qt::Key_Return, Qt::Key_Enter}) {
+        new QShortcut(QKeySequence(Qt::SHIFT | key), m_findEdit, m_findPrevious, &QToolButton::click, Qt::WidgetShortcut);
+    }
+    connect(m_findClose, &QToolButton::clicked, m_findButton, &QToolButton::click);
+    new QShortcut(QKeySequence(Qt::Key_Escape), m_findBar, m_findClose, &QToolButton::click,
+                  Qt::WidgetWithChildrenShortcut);
+
+    // Showing a routing warning must not resize the canvas under a held pointer.
+    warning->setParent(m_view->viewport());
+    auto *overlay = new QVBoxLayout(m_view->viewport());
+    overlay->setSizeConstraint(QLayout::SetNoConstraint);
+    overlay->addWidget(warning, 0, Qt::AlignTop | Qt::AlignHCenter);
+    m_emptyGuide = new QLabel(m_view->viewport());
+    m_emptyGuide->setObjectName("v2EmptyCanvasGuide");
+    m_emptyGuide->setAlignment(Qt::AlignCenter);
+    m_emptyGuide->setWordWrap(true);
+    m_emptyGuide->setAttribute(Qt::WA_TransparentForMouseEvents);
+    overlay->addWidget(m_emptyGuide, 1, Qt::AlignCenter);
+    m_portDragHint = new QLabel(m_view->viewport());
+    m_portDragHint->setObjectName(QStringLiteral("v2PortDragHint"));
+    m_missingPortWarning = new QLabel(m_view->viewport());
+    m_missingPortWarning->setObjectName(QStringLiteral("v2MissingPortWarning"));
+    for (auto *hint : {warning, m_portDragHint, m_missingPortWarning}) {
+        hint->setAttribute(Qt::WA_TransparentForMouseEvents);
+        hint->setTextFormat(Qt::PlainText);
+        hint->setWordWrap(true);
+        hint->setAutoFillBackground(true);
+        hint->setForegroundRole(QPalette::ToolTipText);
+        hint->setBackgroundRole(QPalette::ToolTipBase);
+        hint->setFrameShape(QFrame::StyledPanel);
+        hint->setMargin(EditorTheme::SpaceSmall);
+        hint->hide();
+    }
+    m_missingPortWarning->setTextFormat(Qt::RichText);
 
     connect(m_view->horizontalScrollBar(), &QScrollBar::actionTriggered, this, [this](int) {
         handleUserViewportChanged();
@@ -1478,8 +2854,8 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     });
 
     // Right pane: Properties & Diagnostics.
-    auto *details = new QSplitter(Qt::Vertical, m_mainSplitter);
-    auto *propertiesContainer = new QWidget(details);
+    m_details = new QSplitter(Qt::Vertical, m_mainSplitter);
+    auto *propertiesContainer = new QWidget(m_details);
     auto *propertiesLayout = new QVBoxLayout(propertiesContainer);
     propertiesLayout->setContentsMargins(0, 0, 0, 0);
     propertiesLayout->setSpacing(EditorTheme::SpaceSmall);
@@ -1490,29 +2866,32 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_propertiesTitle->setObjectName(QStringLiteral("v2PropertiesTitle"));
     propertiesHeader->addWidget(m_propertiesTitle);
     propertiesHeader->addStretch(1);
-    m_editPropertiesButton = new QPushButton(tr("Edit Properties…"), propertiesContainer);
-    m_editPropertiesButton->setObjectName(QStringLiteral("v2EditPropertiesButton"));
-    m_editPropertiesButton->setEnabled(false);
-    connect(m_editPropertiesButton, &QPushButton::clicked, this,
-            &BlueprintV2View::editPropertiesRequested);
-    propertiesHeader->addWidget(m_editPropertiesButton);
+    propertiesHeader->addWidget(m_editButton);
     propertiesLayout->addLayout(propertiesHeader);
 
+    m_developerInfo = new QCheckBox(propertiesContainer);
+    m_developerInfo->setObjectName("v2DeveloperInfo");
+    propertiesLayout->addWidget(m_developerInfo);
+    connect(m_developerInfo, &QCheckBox::toggled, this, &BlueprintV2View::showSelection);
     m_properties = new QPlainTextEdit(propertiesContainer);
     m_properties->setReadOnly(true);
     m_properties->setObjectName(QStringLiteral("v2Properties"));
     propertiesLayout->addWidget(m_properties, 1);
 
-    m_diagnostics = new QPlainTextEdit(details);
+    m_diagnostics = new QPlainTextEdit(m_details);
     m_diagnostics->setReadOnly(true);
     m_diagnostics->setObjectName(QStringLiteral("v2Diagnostics"));
 
+    m_mainSplitter->setCollapsible(1, false);
+    m_details->setStretchFactor(0, 3);
+    m_details->setStretchFactor(1, 1);
     m_mainSplitter->setStretchFactor(0, 0);
     m_mainSplitter->setStretchFactor(1, 3);
-    m_mainSplitter->setStretchFactor(2, 2);
-    m_mainSplitter->setSizes({0, 660, 400});
+    m_mainSplitter->setStretchFactor(2, 0);
+    m_mainSplitter->setSizes({0, 800, 260});
 
     connect(m_scene, &QGraphicsScene::selectionChanged, this, &BlueprintV2View::showSelection);
+    showDocumentControls(false);
     rebuildNodeLibraryCategories();
     retranslateUi();
     updateBannerAndButtons();
@@ -1523,6 +2902,27 @@ BlueprintV2View::~BlueprintV2View()
 {
     disconnect(m_scene, nullptr, this, nullptr);
     clearSceneItems();
+}
+
+void BlueprintV2View::showDocumentControls(bool visible)
+{
+    m_details->setVisible(visible);
+    m_locateSelection->setVisible(visible);
+    m_zoomIn->setVisible(visible);
+    m_zoomOut->setVisible(visible);
+    m_zoomLabel->setVisible(visible);
+    if (!visible) {
+        m_emptyGuide->hide();
+        m_libraryToggle->hide();
+    }
+    m_banner->setVisible(visible);
+    m_findButton->setVisible(visible);
+    m_fitButton->setVisible(visible);
+    m_gridSnapCheck->setVisible(visible);
+    m_saveLayoutButton->setVisible(visible);
+    m_undoButton->setVisible(visible);
+    m_redoButton->setVisible(visible);
+    m_editButton->setVisible(visible);
 }
 
 bool BlueprintV2View::isTopologyEditable() const
@@ -1537,8 +2937,26 @@ bool BlueprintV2View::canEditProperties() const
 
 void BlueprintV2View::openDocument(const QJsonObject &reply, const BlueprintV2Layout *savedLayout)
 {
+    cancelActiveDrag();
+    clearDropGhost();
+    clearPendingCreatePlaceholder();
+    m_layoutUndoStack.clear();
+    m_layoutRedoStack.clear();
+    m_currentLayoutRevision = 0;
+    m_savedLayoutRevision = 0;
+    m_nextLayoutRevision = 0;
+    m_nonMoveLayoutDirty = false;
+    m_pendingFocusCanvas = false;
+    m_findButton->setChecked(false);
+    m_findEdit->clear();
+    m_missingConnection = {};
+    const QSignalBlocker blocker(m_developerInfo);
+    m_developerInfo->setChecked(false);
+    m_failureDetail.clear();
     m_reply = reply;
     m_hasDocument = true;
+    showDocumentControls(true);
+    if (isVisible()) layout()->activate();
     m_sessionPositions.clear();
     m_sessionPositionsById.clear();
     m_pendingNodePositions.clear();
@@ -1554,14 +2972,17 @@ void BlueprintV2View::openDocument(const QJsonObject &reply, const BlueprintV2La
                  /*preserveViewport=*/false,
                  savedLayout);
     updateNodeLibraryVisibilityAndState();
+    syncMissingInputVisuals();
 }
 
 void BlueprintV2View::setReply(const QJsonObject &reply)
 {
+    m_missingConnection = {};
     if (!m_hasDocument) {
         openDocument(reply, nullptr);
         return;
     }
+    m_failureDetail.clear();
     m_reply = reply;
     const QSet<QString> landedNodeIds = BlueprintV2CanvasHelpers::collectExistingNodeIds(m_reply);
     for (const QString &id : landedNodeIds) {
@@ -1597,8 +3018,21 @@ void BlueprintV2View::refreshPresentation()
 void BlueprintV2View::clearDocument()
 {
     cancelPortDrag();
+    cancelActiveDrag();
+    clearDropGhost();
+    clearPendingReservations();
+    m_layoutUndoStack.clear();
+    m_layoutRedoStack.clear();
+    m_currentLayoutRevision = 0;
+    m_savedLayoutRevision = 0;
+    m_nextLayoutRevision = 0;
+    m_nonMoveLayoutDirty = false;
+    m_findButton->setChecked(false);
+    m_findEdit->clear();
+    m_missingConnection = {};
     m_reply = {};
     m_hasDocument = false;
+    showDocumentControls(false);
     m_sessionPositions.clear();
     m_sessionPositionsById.clear();
     m_pendingNodePositions.clear();
@@ -1621,12 +3055,15 @@ void BlueprintV2View::clearDocument()
     m_pendingViewportRestore = false;
     clearSceneItems();
     m_properties->clear();
+    m_failureDetail.clear();
+    m_documentDiagnostics.clear();
     m_diagnostics->clear();
     setOperationStatus({});
     setLayoutStatus({});
     rebuildNodeLibraryCategories();
     updateBannerAndButtons();
     updateNodeLibraryVisibilityAndState();
+    syncMissingInputVisuals();
 }
 
 int BlueprintV2View::selectedSourceIndex() const
@@ -1654,7 +3091,7 @@ QStringList BlueprintV2View::selectedEdgeIds() const
     QSet<QString> seen;
     for (QGraphicsItem *item : m_scene->selectedItems()) {
         if (auto *edge = dynamic_cast<V2EdgeItem *>(item)) {
-            if (!edge->isChannel() && !edge->edgeId().isEmpty() && !seen.contains(edge->edgeId())) {
+            if (!edge->isChannel() && edge->hasRoute() && !edge->edgeId().isEmpty() && !seen.contains(edge->edgeId())) {
                 seen.insert(edge->edgeId());
                 ids.append(edge->edgeId());
             }
@@ -1773,6 +3210,12 @@ void BlueprintV2View::setGridSnapEnabled(bool enabled)
 
 void BlueprintV2View::setLayoutModified(bool modified)
 {
+    if (!modified) {
+        m_savedLayoutRevision = m_currentLayoutRevision;
+        m_nonMoveLayoutDirty = false;
+    } else {
+        m_nonMoveLayoutDirty = true;
+    }
     if (m_layoutDirty == modified) {
         return;
     }
@@ -1795,25 +3238,45 @@ void BlueprintV2View::setEditState(bool writable, bool busy, const QString &reas
     m_readOnlyReason = reason;
     if (m_busy) {
         cancelPortDrag();
+        cancelActiveDrag();
+        clearDropGhost();
     }
     updateBannerAndButtons();
     updateNodeLibraryVisibilityAndState();
 }
 
-void BlueprintV2View::setGenerationCapability(bool available, const QString &hint)
+void BlueprintV2View::setGenerationCapability(bool available, const QString &hint, const QJsonObject &diagnostic)
 {
-    if (m_generationAvailable == available && m_generationHint == hint) {
-        return;
-    }
+    m_missingConnection = !available && m_hasDocument
+                              ? missingConnection(m_scene, m_reply, diagnostic)
+                              : BlueprintV2IncidentEdgeInfo{};
     m_generationAvailable = available;
     m_generationHint = hint;
     updateBannerAndButtons();
+    syncMissingInputVisuals();
 }
 
 void BlueprintV2View::setOperationStatus(const QString &text)
 {
     m_status->setText(text);
     m_status->setVisible(!text.isEmpty());
+}
+
+QString BlueprintV2View::operationStatus() const
+{
+    return m_status->text();
+}
+
+void BlueprintV2View::setFailureDetail(const QString &text)
+{
+    m_failureDetail = text.trimmed();
+    showDiagnostics();
+}
+
+void BlueprintV2View::showDiagnostics()
+{
+    m_diagnostics->setPlainText(m_failureDetail.isEmpty() ? m_documentDiagnostics
+        : tr("Last failure") + QLatin1Char('\n') + m_failureDetail + QStringLiteral("\n\n") + m_documentDiagnostics);
 }
 
 void BlueprintV2View::setLayoutStatus(const QString &text)
@@ -1840,18 +3303,34 @@ void BlueprintV2View::setEditorState(bool editable, bool canUndo, bool canRedo, 
 
     if (!isTopologyEditable()) {
         cancelPortDrag();
+        cancelActiveDrag();
+        clearDropGhost();
     }
     // While a preview is busy the host may still display the previous error.
     // Only discard reservations once editing resumes with a rejection.
     if (editable && !m_editorError.isEmpty()) {
-        m_pendingNodePositions.clear();
-        m_pendingNodeIds.clear();
-        m_pendingEdgeIds.clear();
-        m_pendingSelectNodeId.clear();
+        clearPendingReservations();
     }
 
     updateBannerAndButtons();
     updateNodeLibraryVisibilityAndState();
+}
+
+bool BlueprintV2View::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_librarySearchEdit) {
+        if (event->type() == QEvent::InputMethod) {
+            m_librarySearchComposing = !static_cast<QInputMethodEvent *>(event)->preeditString().isEmpty();
+        } else if (event->type() == QEvent::FocusOut) {
+            m_librarySearchComposing = false;
+        } else if (event->type() == QEvent::KeyPress && !m_librarySearchComposing
+                   && !m_singleLibraryMatch.isEmpty() && isLibraryActivation(static_cast<QKeyEvent *>(event))
+                   && m_addNodeButton->isEnabled()) {
+            requestCreateNode(m_singleLibraryMatch);
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void BlueprintV2View::changeEvent(QEvent *event)
@@ -1877,6 +3356,7 @@ void BlueprintV2View::showEvent(QShowEvent *event)
         m_needsInitialFit = false;
         applyFitToNodes(/*markUserChanged=*/false);
     }
+    updateMissingPortWarningPosition();
 }
 
 void BlueprintV2View::resizeEvent(QResizeEvent *event)
@@ -1896,11 +3376,14 @@ void BlueprintV2View::resizeEvent(QResizeEvent *event)
             applyFitToNodes(/*markUserChanged=*/false);
         }
     }
+    updateMissingPortWarningPosition();
 }
 
 void BlueprintV2View::clearSceneItems()
 {
     cancelPortDrag();
+    clearDropGhost();
+    clearPendingCreatePlaceholder();
     if (m_groupDrag) {
         m_groupDrag->reset();
     }
@@ -1911,22 +3394,42 @@ void BlueprintV2View::clearSceneItems()
             node->clearEdges();
         }
     }
+    static_cast<V2GraphicsScene *>(m_scene)->resetRoutes();
     m_scene->clear();
     m_suppressLayoutNotifications = false;
 }
 
 void BlueprintV2View::retranslateUi()
 {
+    static_cast<V2GraphicsScene *>(m_scene)->retranslateWarning();
+    m_locateSelection->setToolTip(tr("Center on selection"));
+    m_libraryToggle->setToolTip(tr("Show or hide the node library"));
+    m_zoomIn->setToolTip(tr("Zoom in"));
+    m_zoomOut->setToolTip(tr("Zoom out"));
+    m_findButton->setText(tr("Find node"));
+    m_findButton->setToolTip(tr("Find a node on the canvas (%1)")
+                                 .arg(QKeySequence(QKeySequence::Find).toString(QKeySequence::NativeText)));
+    m_fitButton->setText(tr("Fit View"));
+    m_fitButton->setToolTip(tr("Fit all nodes in view (Home)"));
+    m_findEdit->setPlaceholderText(tr("Node name, ID or type"));
+    m_findEdit->setAccessibleName(m_findButton->text());
+    m_findPrevious->setToolTip(tr("Previous match (Shift+Enter)"));
+    m_findNext->setToolTip(tr("Next match (Enter)"));
+    m_findClose->setToolTip(tr("Close search (Esc)"));
+    for (auto *button : {m_findPrevious, m_findNext, m_findClose}) {
+        button->setAccessibleName(button->toolTip());
+    }
     m_libraryTitle->setText(tr("Node Library"));
     m_librarySearchEdit->setPlaceholderText(tr("Search nodes…"));
+    m_librarySearchEdit->setToolTip(tr("Press Enter to add a node when only one match remains."));
     m_addNodeButton->setText(tr("Add to Canvas"));
+    m_developerInfo->setText(tr("Developer information"));
     m_propertiesTitle->setText(tr("Properties"));
-    m_editPropertiesButton->setText(tr("Edit Properties…"));
     if (m_libraryCategoryCombo && m_libraryCategoryCombo->count() > 0) {
         const QSignalBlocker blocked(m_libraryCategoryCombo);
         m_libraryCategoryCombo->setItemText(0, tr("All Categories"));
     }
-    rebuildNodeLibraryTree();
+    rebuildNodeLibraryCategories();
 }
 
 void BlueprintV2View::rebuildNodeLibraryCategories()
@@ -1942,7 +3445,7 @@ void BlueprintV2View::rebuildNodeLibraryCategories()
     const QStringList categories = BlueprintV2CanvasHelpers::catalogCategories(m_catalogNodes);
     int restoredIndex = 0;
     for (const QString &category : categories) {
-        m_libraryCategoryCombo->addItem(category, category);
+        m_libraryCategoryCombo->addItem(categoryName(category), category);
         if (category == previousCategory) {
             restoredIndex = m_libraryCategoryCombo->count() - 1;
         }
@@ -1960,8 +3463,13 @@ void BlueprintV2View::rebuildNodeLibraryTree()
     const QString categoryFilter = m_libraryCategoryCombo ? m_libraryCategoryCombo->currentData().toString()
                                                           : QString();
     const QString searchText = m_librarySearchEdit ? m_librarySearchEdit->text() : QString();
-    const QVector<BlueprintV2CatalogNode> filtered =
-        BlueprintV2CanvasHelpers::filterCatalogNodes(m_catalogNodes, categoryFilter, searchText);
+    auto searchable = m_catalogNodes;
+    for (auto &entry : searchable)
+        if (!nodeRoleName(entry.typeId).isEmpty())
+            entry.displayName += QLatin1Char(' ') + libraryName(entry);
+    const auto filtered = BlueprintV2CanvasHelpers::filterCatalogNodes(searchable, categoryFilter, searchText);
+    m_singleLibraryMatch = !searchText.trimmed().isEmpty() && filtered.size() == 1
+                               ? filtered.constFirst().typeId : QString();
 
     const QSignalBlocker blocked(m_libraryTree);
     m_libraryTree->clear();
@@ -1981,21 +3489,17 @@ void BlueprintV2View::rebuildNodeLibraryTree()
         QTreeWidgetItem *group = categoryItems.value(node.category, nullptr);
         if (!group) {
             group = new QTreeWidgetItem(m_libraryTree);
-            group->setText(0, node.category);
+            group->setText(0, categoryName(node.category));
             group->setFlags(Qt::ItemIsEnabled);
             group->setExpanded(true);
             categoryItems.insert(node.category, group);
         }
         auto *leaf = new QTreeWidgetItem(group);
-        leaf->setText(0, node.displayName);
+        leaf->setText(0, libraryName(node));
         leaf->setData(0, Qt::UserRole, node.typeId);
         leaf->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
-        QString tip = node.displayName + QLatin1Char('\n') + node.typeId;
-        if (!node.pluginId.isEmpty()) {
-            tip += QLatin1Char('\n') + node.pluginId;
-        }
-        leaf->setToolTip(0, tip);
-        if (!previousTypeId.isEmpty() && node.typeId == previousTypeId) {
+        leaf->setToolTip(0, libraryHint(node.typeId));
+        if (node.typeId == previousTypeId || node.typeId == m_singleLibraryMatch) {
             itemToSelect = leaf;
         }
     }
@@ -2011,7 +3515,11 @@ void BlueprintV2View::updateNodeLibraryVisibilityAndState()
     if (!m_nodeLibraryPanel) {
         return;
     }
-    const bool shouldShow = !m_catalogNodes.isEmpty() || (m_hasEditorState && m_topologyEditable);
+    const bool available = !m_catalogNodes.isEmpty() || (m_hasEditorState && m_topologyEditable);
+    m_libraryToggle->setVisible(available && m_hasDocument);
+    const QString typeId = selectedLibraryTypeId();
+    m_libraryGuide->setText(libraryHint(typeId));
+    const bool shouldShow = available && m_libraryToggle->isChecked();
     const bool wasVisible = m_nodeLibraryPanel->isVisibleTo(this);
     m_nodeLibraryPanel->setVisible(shouldShow);
     if (shouldShow && (!wasVisible || !m_librarySplitterInitialized) && m_mainSplitter) {
@@ -2022,7 +3530,7 @@ void BlueprintV2View::updateNodeLibraryVisibilityAndState()
         m_mainSplitter->setSizes({libWidth, canvasWidth, detailsWidth});
         m_librarySplitterInitialized = true;
     } else if (!shouldShow && wasVisible && m_mainSplitter) {
-        m_mainSplitter->setSizes({0, 660, 400});
+        m_mainSplitter->setSizes({0, 800, 260});
     }
 
     const bool editable = isTopologyEditable();
@@ -2031,7 +3539,25 @@ void BlueprintV2View::updateNodeLibraryVisibilityAndState()
         m_libraryTree->setDragEnabled(editable && hasUnit);
     }
     if (m_addNodeButton) {
-        m_addNodeButton->setEnabled(editable && hasUnit && !selectedLibraryTypeId().isEmpty());
+        m_addNodeButton->setEnabled(editable && hasUnit && !typeId.isEmpty());
+        const auto *firstGroup = m_libraryTree->topLevelItem(0);
+        QString hint;
+        if (m_busy)
+            hint = tr("Wait for the current operation to finish.");
+        else if (!editable)
+            hint = tr("This blueprint does not allow adding nodes.");
+        else if (!hasUnit)
+            hint = tr("Choose a project with a single editable unit.");
+        else if (m_catalogNodes.isEmpty())
+            hint = tr("No node types available");
+        else if (!firstGroup || firstGroup->childCount() == 0)
+            hint = tr("Clear the search or choose another category.");
+        else if (typeId.isEmpty())
+            hint = tr("Select a node type in the library first.");
+        else
+            hint = tr("Add the selected node to the canvas.");
+        m_addNodeButton->setToolTip(hint);
+        m_addNodeButton->setAccessibleDescription(hint);
     }
 }
 
@@ -2044,30 +3570,41 @@ QString BlueprintV2View::selectedLibraryTypeId() const
     return item ? item->data(0, Qt::UserRole).toString() : QString();
 }
 
+void BlueprintV2View::updateZoomLabel()
+{
+    m_zoomLabel->setText(QString::number(qRound(viewportZoom() * 100)) + QLatin1Char('%'));
+}
+
 void BlueprintV2View::updateBannerAndButtons()
 {
+    updateZoomLabel();
+    m_emptyGuide->setVisible(m_hasDocument && m_reply["nodes"].toArray().isEmpty() && isTopologyEditable());
+    m_emptyGuide->setText(tr("Add your first node\nDrag a node from the library or right-click the canvas."));
     QString bannerText;
     QString bannerTip;
     const bool effectiveWritable = m_writable || (m_hasEditorState && m_topologyEditable);
-    if (effectiveWritable) {
+    if (!m_hasDocument) {
+        bannerText = tr("No project open");
+        bannerTip = tr("Create a project (Ctrl+N) or open a project (Ctrl+O).");
+    } else if (effectiveWritable) {
         if (m_generationAvailable) {
-            bannerText = tr("Blueprint v2 — Restricted editing · Qt runtime generation, build and export available");
+            bannerText = tr("Blueprint — Editing · Qt runtime compiled · Build and export available");
             bannerTip = bannerText;
         } else {
-            bannerText = tr("Blueprint v2 — Restricted editing · Generation, build and export unavailable");
+            bannerText = tr("Blueprint — Editing · Generation, build and export unavailable");
             bannerTip = bannerText;
         }
     } else {
         if (m_generationAvailable) {
-            bannerText = tr("Blueprint v2 — Read-only · Qt runtime generation available")
+            bannerText = tr("Blueprint — Read-only · Qt runtime compiled")
                          + (m_readOnlyReason.isEmpty() ? QString()
                                                        : QStringLiteral(" · ") + m_readOnlyReason);
-            bannerTip = tr("Blueprint v2 — Read-only · Saving unavailable · Qt runtime generation, build and export available");
+            bannerTip = tr("Blueprint — Read-only · Saving unavailable · Qt runtime compiled · Build and export available");
         } else {
-            bannerText = tr("Blueprint v2 — Read-only")
+            bannerText = tr("Blueprint — Read-only")
                          + (m_readOnlyReason.isEmpty() ? QString()
                                                        : QStringLiteral(" · ") + m_readOnlyReason);
-            bannerTip = tr("Blueprint v2 — Read-only · Generation, saving, build and export unavailable");
+            bannerTip = tr("Blueprint — Read-only · Generation, saving, build and export unavailable");
         }
     }
     if (!m_generationAvailable && !m_generationHint.isEmpty()) {
@@ -2075,23 +3612,36 @@ void BlueprintV2View::updateBannerAndButtons()
     }
     m_banner->setText(bannerText);
     m_banner->setToolTip(bannerTip);
-    m_editButton->setText(tr("Edit v2 values…"));
+    m_findButton->setEnabled(m_hasDocument);
+    m_fitButton->setEnabled(m_hasDocument && !m_reply.value(QStringLiteral("nodes")).toArray().isEmpty());
+    const auto &link = m_missingConnection;
+    const bool missing = !link.targetPortId.isEmpty();
+    m_missingInputHint->setVisible(missing);
+    m_locateInputButton->setVisible(missing);
+    m_locateInputButton->setEnabled(!m_busy && missing);
+    m_connectInputButton->setVisible(missing && !link.sourcePortId.isEmpty() && isTopologyEditable());
+    if (missing) {
+        m_locateInputButton->setText(tr("Locate input"));
+        m_connectInputButton->setText(tr("Connect ports"));
+        m_missingInputHint->setText(link.sourcePortId.isEmpty()
+            ? tr("Input %1.%2 is unconnected. Check for a matching output on %3.")
+                  .arg(link.targetNodeId, link.targetPortId, link.sourceNodeId)
+            : tr("Input %1.%2 is unconnected. Connect it to %3.%4.")
+                  .arg(link.targetNodeId, link.targetPortId, link.sourceNodeId, link.sourcePortId));
+    }
+    m_editButton->setText(tr("Edit properties…"));
     m_editButton->setEnabled(canEditProperties());
 
-    if (m_editPropertiesButton) {
-        m_editPropertiesButton->setText(tr("Edit Properties…"));
-        m_editPropertiesButton->setEnabled(canEditProperties());
-    }
 
     if (m_undoButton) {
         m_undoButton->setText(tr("Undo"));
         m_undoButton->setToolTip(tr("Undo (Ctrl+Z)"));
-        m_undoButton->setEnabled(m_hasDocument && !m_busy && m_canUndo);
+        m_undoButton->setEnabled(canTriggerUndo());
     }
     if (m_redoButton) {
         m_redoButton->setText(tr("Redo"));
         m_redoButton->setToolTip(tr("Redo (Ctrl+Y / Ctrl+Shift+Z)"));
-        m_redoButton->setEnabled(m_hasDocument && !m_busy && m_canRedo);
+        m_redoButton->setEnabled(canTriggerRedo());
     }
 
     if (m_editorErrorLabel) {
@@ -2107,35 +3657,119 @@ void BlueprintV2View::updateBannerAndButtons()
     m_saveLayoutButton->setEnabled(m_layoutSaveEnabled && !m_busy);
     m_saveLayoutButton->setToolTip(
         m_layoutSaveEnabled
-            ? tr("Save external Blueprint v2 node positions and viewport (does not modify blueprint.json)")
-            : tr("Layout saving is disabled until the Blueprint v2 project is reopened"));
+            ? tr("Save external Blueprint node positions and viewport (does not modify blueprint.json)")
+            : tr("Layout saving is disabled until the Blueprint project is reopened"));
+}
+
+void BlueprintV2View::refreshFindMatches()
+{
+    m_findMatches.clear();
+    const auto query = m_findEdit->text().trimmed();
+    if (!query.isEmpty() && m_findButton->isChecked()) {
+        // Source order is stable across repaints and distinguishes duplicate IDs.
+        const auto nodes = m_reply.value(QStringLiteral("nodes")).toArray();
+        for (int i = 0; i < nodes.size(); ++i) {
+            const auto node = nodes.at(i).toObject();
+            const auto properties = node.value("data").toObject().value("properties").toObject();
+            if (cardTitle(node).contains(query, Qt::CaseInsensitive)
+                || properties.value("name").toString().contains(query, Qt::CaseInsensitive)
+                || node.value("nodeId").toString().contains(query, Qt::CaseInsensitive)
+                || node.value("typeId").toString().contains(query, Qt::CaseInsensitive)
+                || node.value("title").toString().contains(query, Qt::CaseInsensitive)) {
+                m_findMatches.append(i);
+            }
+        }
+    }
+    updateFindStatus(selectedSourceIndex());
+}
+
+void BlueprintV2View::updateFindStatus(int selectedIndex)
+{
+    const bool found = !m_findMatches.isEmpty();
+    m_findPrevious->setEnabled(found);
+    m_findNext->setEnabled(found);
+    if (found) {
+        m_findStatus->setText(tr("%1 / %2").arg(m_findMatches.indexOf(selectedIndex) + 1).arg(m_findMatches.size()));
+    } else {
+        m_findStatus->setText(m_findEdit->text().trimmed().isEmpty() ? QString() : tr("No matches"));
+    }
+}
+
+void BlueprintV2View::showFindResult(int direction)
+{
+    const int count = m_findMatches.size();
+    if (!count) return;
+    const int current = m_findMatches.indexOf(selectedSourceIndex());
+    const int next = direction == 0 || current < 0
+                         ? (direction < 0 ? count - 1 : 0)
+                         : (current + direction + count) % count;
+    for (auto *item : m_scene->items()) {
+        auto *node = dynamic_cast<V2NodeItem *>(item);
+        if (!node || node->sourceIndex() != m_findMatches.at(next)) continue;
+        {
+            const QSignalBlocker block(m_scene);
+            m_scene->clearSelection();
+            node->setSelected(true);
+        }
+        // Browsing results shouldn't prompt users to save their layout.
+        applyViewportTransform(node->sceneBoundingRect().center(), viewportZoom(), /*markUserChanged=*/false);
+        showSelection();
+        return;
+    }
+}
+
+QString BlueprintV2View::selectedNodeType() const
+{
+    const auto nodes = m_reply["nodes"].toArray();
+    const int index = selectedSourceIndex();
+    return index >= 0 && index < nodes.size() ? nodes.at(index).toObject()["typeId"].toString() : QString();
 }
 
 void BlueprintV2View::showSelection()
 {
+    m_locateSelection->setEnabled(!m_scene->selectedItems().isEmpty());
+    m_diagnostics->setVisible(m_developerInfo->isChecked());
     const QJsonArray nodes = m_reply.value(QStringLiteral("nodes")).toArray();
     const QVector<int> indices = selectedSourceIndices();
+    if (m_findButton->isChecked()) {
+        updateFindStatus(indices.size() == 1 ? indices.constFirst() : -1);
+    }
     const QStringList edgeIds = selectedEdgeIds();
     if (indices.size() == 1) {
         const int index = indices.constFirst();
         if (index >= 0 && index < nodes.size()) {
-            m_properties->setPlainText(
-                tr("Node source index: %1\nRead-only snapshot\n").arg(index)
-                + QString::fromUtf8(QJsonDocument(nodes.at(index).toObject()).toJson(QJsonDocument::Indented)));
+            const auto node = nodes.at(index).toObject();
+            const auto data = node["data"].toObject();
+            QStringList lines{nodeName(node), nodeDescription(node)};
+            if (node["kind"] != "known") {
+                lines << tr("Unknown node · read-only");
+                for (const auto &reason : node["reasonCodes"].toArray())
+                    lines << reason.toString();
+            }
+            const auto properties = data["properties"].toObject();
+            for (auto it = properties.begin(); it != properties.end(); ++it) {
+                if ((it.key() == "name" || it.key() == "description"
+                     || (it.key() == "label" && it.value().toString() == nodeName(node))) && it.value().isString())
+                    continue;
+                if (!it.value().isArray() && !it.value().isObject())
+                    lines << it.key() + QStringLiteral(" · ") + it.value().toVariant().toString();
+            }
+            lines << QString();
+            for (const auto &value : data["ports"].toArray()) {
+                const auto port = value.toObject();
+                lines << portCaption(port["kind"].toString(), port["direction"] == "out", port["name"].toString());
+            }
+            if (m_developerInfo->isChecked()) {
+                lines << QString::fromUtf8(QJsonDocument(node).toJson(QJsonDocument::Indented))
+                      << m_reply["sourceText"].toString();
+            }
+            m_properties->setPlainText(lines.join(QLatin1Char('\n')));
             emit selectionChanged();
             return;
         }
     }
     if (indices.size() > 1) {
-        QStringList formatted;
-        formatted.reserve(indices.size());
-        for (int index : indices) {
-            formatted.append(QStringLiteral("#%1").arg(index));
-        }
-        m_properties->setPlainText(
-            tr("%1 nodes selected (source indices: %2).\nSelect a single node to inspect its full properties and port snapshot.")
-                .arg(indices.size())
-                .arg(formatted.join(QStringLiteral(", "))));
+        m_properties->setPlainText(tr("%1 nodes selected").arg(indices.size()));
         emit selectionChanged();
         return;
     }
@@ -2144,7 +3778,33 @@ void BlueprintV2View::showSelection()
                                         .toObject()
                                         .value(QStringLiteral("edges"))
                                         .toArray();
-        if (edgeIds.size() == 1) {
+        if (edgeIds.size() == 1 && !m_developerInfo->isChecked()) {
+            const auto endpointName = [&](const QJsonObject &endpoint) {
+                for (const auto &value : nodes) {
+                    const auto node = value.toObject();
+                    if (node["nodeId"] != endpoint["nodeId"]) continue;
+                    for (const auto &entry : node["data"].toObject()["ports"].toArray()) {
+                        const auto port = entry.toObject();
+                        if (port["id"] == endpoint["portId"])
+                            return nodeName(node) + QStringLiteral(" · ") + port["name"].toString();
+                    }
+                }
+                return tr("Unavailable endpoint");
+            };
+            for (const auto &value : docEdges) {
+                const auto edge = value.toObject();
+                if (edge["id"].toString() != edgeIds.constFirst()) continue;
+                const auto purpose = edge["kind"] == "control"
+                    ? tr("Execution flow · runs the next node")
+                    : tr("Data flow · passes a value to the next input");
+                m_properties->setPlainText(purpose + QStringLiteral("\n\n")
+                    + tr("From %1").arg(endpointName(edge["source"].toObject())) + QLatin1Char('\n')
+                    + tr("To %1").arg(endpointName(edge["target"].toObject())));
+                emit selectionChanged();
+                return;
+            }
+        }
+        if (edgeIds.size() == 1 && m_developerInfo->isChecked()) {
             for (const QJsonValue &value : docEdges) {
                 if (value.toObject().value(QStringLiteral("id")).toString() == edgeIds.constFirst()) {
                     m_properties->setPlainText(
@@ -2155,20 +3815,24 @@ void BlueprintV2View::showSelection()
                 }
             }
         }
-        m_properties->setPlainText(
-            tr("%1 edges selected: %2")
-                .arg(edgeIds.size())
-                .arg(edgeIds.join(QStringLiteral(", "))));
+        m_properties->setPlainText(m_developerInfo->isChecked()
+            ? tr("%1 edges selected: %2").arg(edgeIds.size()).arg(edgeIds.join(QStringLiteral(", ")))
+            : tr("%1 nodes · %2 connections").arg(0).arg(edgeIds.size()));
         emit selectionChanged();
         return;
     }
-    m_properties->setPlainText(tr("Select a node to inspect its full properties and port snapshot."));
+    const auto edgeCount = m_reply["document"].toObject()["edges"].toArray().size();
+    m_properties->setPlainText(tr("%1 nodes · %2 connections").arg(nodes.size()).arg(edgeCount)
+        + QStringLiteral("\n\n") + tr("Select a node or connection to inspect it.")
+        + (canEditProperties() ? QStringLiteral("\n\n") + tr("Double-click a node to edit it. Drag from a right output to a left input.") : QString()));
     emit selectionChanged();
 }
 
-void BlueprintV2View::requestCreateNodeAt(const QString &typeId, const QPointF &scenePos)
+void BlueprintV2View::requestCreateNode(const QString &typeId, std::optional<QPointF> scenePos,
+                                        bool focusCanvasOnLand)
 {
-    if (!isTopologyEditable() || typeId.trimmed().isEmpty()) {
+    if (!isTopologyEditable() || typeId.trimmed().isEmpty() || m_emittingCreateRequest
+        || !acceptsCatalogNodeType(typeId.trimmed())) {
         return;
     }
     const QString unitId = BlueprintV2CanvasHelpers::resolveSingleUnitId(m_reply, m_catalogUnitId);
@@ -2178,53 +3842,26 @@ void BlueprintV2View::requestCreateNodeAt(const QString &typeId, const QPointF &
     QSet<QString> existingIds = BlueprintV2CanvasHelpers::collectExistingNodeIds(m_reply);
     existingIds.unite(m_pendingNodeIds);
     const QString nodeId = BlueprintV2CanvasHelpers::generateNextNodeId(typeId, existingIds);
-    QPointF targetPos = isFinitePoint(scenePos) ? scenePos : QPointF(0.0, 0.0);
-    if (m_gridSnapEnabled) {
-        targetPos = snapToGrid(targetPos);
+    if (scenePos) {
+        if (!isFinitePoint(*scenePos)) scenePos = QPointF();
+        if (m_gridSnapEnabled) scenePos = snapToGrid(*scenePos);
     }
     m_pendingNodeIds.insert(nodeId);
-    m_pendingNodePositions.insert(nodeId, targetPos);
+    m_pendingNodePositions.insert(nodeId, scenePos);
     m_pendingSelectNodeId = nodeId;
+    m_pendingFocusCanvas = focusCanvasOnLand;
+    if (scenePos) {
+        showPendingCreatePlaceholder(typeId.trimmed(), *scenePos);
+    } else {
+        clearPendingCreatePlaceholder();
+    }
 
     const QJsonArray edits{
         BlueprintV2CanvasHelpers::makeAddNodeEdit(nodeId, typeId.trimmed(), unitId),
     };
+    // Guard against a synchronous receiver re-entering from a focus/selection signal.
+    const QScopedValueRollback<bool> guard(m_emittingCreateRequest, true);
     emit topologyRequested(edits);
-}
-
-void BlueprintV2View::requestCreateNodeAtViewportCenter(const QString &typeId)
-{
-    if (!isTopologyEditable() || typeId.trimmed().isEmpty()) {
-        return;
-    }
-    QPointF candidate = viewportCenter() - QPointF(NodeWidth * 0.5, PortBaseY * 0.5);
-    if (m_gridSnapEnabled) {
-        candidate = snapToGrid(candidate);
-    }
-    // Avoid stacking directly on top of an existing node at the exact same origin.
-    QVector<QPointF> occupied;
-    for (QGraphicsItem *item : m_scene->items()) {
-        if (auto *node = dynamic_cast<V2NodeItem *>(item)) {
-            occupied.append(node->pos());
-        }
-    }
-    for (const QPointF &pendingPos : m_pendingNodePositions) {
-        occupied.append(pendingPos);
-    }
-    for (int attempt = 0; attempt < 24; ++attempt) {
-        bool overlaps = false;
-        for (const QPointF &pos : occupied) {
-            if (QLineF(candidate, pos).length() < 20.0) {
-                overlaps = true;
-                break;
-            }
-        }
-        if (!overlaps) {
-            break;
-        }
-        candidate += QPointF(GridStep * 2.0, GridStep * 2.0);
-    }
-    requestCreateNodeAt(typeId, candidate);
 }
 
 void BlueprintV2View::requestDeleteSelection()
@@ -2232,34 +3869,44 @@ void BlueprintV2View::requestDeleteSelection()
     if (!isTopologyEditable()) {
         return;
     }
+    // A Delete key press can arrive before the drag timer updates the selection.
+    static_cast<V2GraphicsScene *>(m_scene)->flushPendingRoutes();
     const BlueprintV2DeletePlan plan = BlueprintV2CanvasHelpers::buildDeletePlan(
         m_reply, selectedSourceIndices(), selectedEdgeIds());
     if (plan.edits.isEmpty()) {
         return;
     }
 
-    if (!plan.incidentEdges.isEmpty()) {
+    const auto edgeCount = plan.incidentEdges.size() + plan.standaloneEdges.size();
+    if (!plan.deletedNodeIds.isEmpty() && edgeCount > 0) {
         QStringList edgeLines;
-        edgeLines.reserve(plan.incidentEdges.size());
-        for (const BlueprintV2IncidentEdgeInfo &edge : plan.incidentEdges) {
-            edgeLines.append(QStringLiteral("• %1 (%2.%3 → %4.%5)")
-                                 .arg(edge.edgeId,
-                                      edge.sourceNodeId, edge.sourcePortId,
-                                      edge.targetNodeId, edge.targetPortId));
-        }
+        const auto appendGroup = [&](const QString &heading, const QVector<BlueprintV2IncidentEdgeInfo> &edges) {
+            if (edges.isEmpty()) {
+                return;
+            }
+            edgeLines.append(heading.arg(edges.size()));
+            for (const auto &edge : edges) {
+                edgeLines.append(QStringLiteral("• %1 (%2.%3 → %4.%5)")
+                                     .arg(edge.edgeId, edge.sourceNodeId, edge.sourcePortId,
+                                          edge.targetNodeId, edge.targetPortId));
+            }
+        };
+        appendGroup(tr("Connected to selected nodes (%1)"), plan.incidentEdges);
+        appendGroup(tr("Selected separately (%1)"), plan.standaloneEdges);
 
         QMessageBox box(QMessageBox::Warning,
                         tr("Confirm Node Deletion"),
-                        tr("Deleting %n selected node(s) will also remove %1 connected edge(s):",
-                           nullptr, plan.deletedNodeIds.size())
-                            .arg(plan.incidentEdges.size()),
+                        tr("Delete the selected nodes (%1) and all listed edges (%2)?")
+                            .arg(plan.deletedNodeIds.size()).arg(edgeCount),
                         QMessageBox::NoButton,
                         this);
         box.setObjectName(QStringLiteral("v2DeleteIncidentEdgesDialog"));
+        box.setTextFormat(Qt::PlainText);
         box.setInformativeText(edgeLines.join(QLatin1Char('\n')));
         QPushButton *deleteButton = box.addButton(tr("Delete"), QMessageBox::AcceptRole);
         deleteButton->setObjectName(QStringLiteral("v2ConfirmDeleteButton"));
         QPushButton *cancelButton = box.addButton(QMessageBox::Cancel);
+        cancelButton->setText(tr("Cancel"));
         box.setDefaultButton(cancelButton);
         box.exec();
         if (box.clickedButton() != deleteButton) {
@@ -2272,18 +3919,36 @@ void BlueprintV2View::requestDeleteSelection()
 
 void BlueprintV2View::requestUndo()
 {
-    if (m_hasDocument && !m_busy && m_canUndo) {
-        cancelPortDrag();
-        emit undoRequested();
+    if (m_groupDrag && (m_groupDrag->active || m_groupDrag->moved)) {
+        cancelActiveDrag();
+        return;
     }
+    if (!canTriggerUndo()) {
+        return;
+    }
+    cancelPortDrag();
+    if (!m_externalHistoryManaged && canUndoLayoutMove()) {
+        undoLayoutMove();
+        return;
+    }
+    emit undoRequested();
 }
 
 void BlueprintV2View::requestRedo()
 {
-    if (m_hasDocument && !m_busy && m_canRedo) {
-        cancelPortDrag();
-        emit redoRequested();
+    if (m_groupDrag && (m_groupDrag->active || m_groupDrag->moved)) {
+        cancelActiveDrag();
+        return;
     }
+    if (!canTriggerRedo()) {
+        return;
+    }
+    cancelPortDrag();
+    if (!m_externalHistoryManaged && canRedoLayoutMove()) {
+        redoLayoutMove();
+        return;
+    }
+    emit redoRequested();
 }
 
 void BlueprintV2View::requestEditPropertiesForNode(int sourceIndex)
@@ -2303,6 +3968,141 @@ void BlueprintV2View::requestEditPropertiesForNode(int sourceIndex)
         }
     }
     emit editPropertiesRequested();
+}
+
+void BlueprintV2View::locateMissingInput()
+{
+    if (m_busy || m_missingConnection.targetPortId.isEmpty()) return;
+    for (auto *item : m_scene->items()) {
+        auto *node = dynamic_cast<V2NodeItem *>(item);
+        if (!node || node->nodeId() != m_missingConnection.targetNodeId) continue;
+        for (int i = 0; i < node->ports().size(); ++i) {
+            if (node->ports().at(i).id != m_missingConnection.targetPortId) continue;
+            const QPointF position = node->portScenePos(i);
+            {
+                const QSignalBlocker block(m_scene);
+                m_scene->clearSelection();
+                node->setSelected(true);
+            }
+            applyViewportTransform(position, viewportZoom(), /*markUserChanged=*/true);
+            showSelection();
+            return;
+        }
+    }
+}
+
+void BlueprintV2View::syncMissingInputVisuals()
+{
+    V2NodeItem *targetNode = nullptr;
+    int targetInput = -1;
+    V2NodeItem *sourceNode = nullptr;
+    int sourcePort = -1;
+    const bool hasMissing = !m_missingConnection.targetNodeId.isEmpty()
+                            && !m_missingConnection.targetPortId.isEmpty();
+    for (QGraphicsItem *item : m_scene->items()) {
+        if (auto *node = dynamic_cast<V2NodeItem *>(item)) {
+            node->setMissingConnectionPorts(-1, -1);
+        }
+    }
+    if (hasMissing && m_hasDocument) {
+        for (QGraphicsItem *item : m_scene->items()) {
+            auto *node = dynamic_cast<V2NodeItem *>(item);
+            if (!node || node->isDuplicateId() || node->nodeId().isEmpty()) {
+                continue;
+            }
+            if (!targetNode && node->nodeId() == m_missingConnection.targetNodeId) {
+                for (int i = 0; i < node->ports().size(); ++i) {
+                    const auto &port = node->ports().at(i);
+                    if (port.isInput && port.id == m_missingConnection.targetPortId) {
+                        targetNode = node;
+                        targetInput = i;
+                        break;
+                    }
+                }
+            }
+            if (!sourceNode && !m_missingConnection.sourceNodeId.isEmpty()
+                && !m_missingConnection.sourcePortId.isEmpty()
+                && node->nodeId() == m_missingConnection.sourceNodeId) {
+                for (int i = 0; i < node->ports().size(); ++i) {
+                    const auto &port = node->ports().at(i);
+                    if (port.isOutput && !port.duplicateId && port.id == m_missingConnection.sourcePortId) {
+                        sourceNode = node;
+                        sourcePort = i;
+                        break;
+                    }
+                }
+            }
+        }
+        if (targetNode) {
+            targetNode->setMissingConnectionPorts(targetInput, -1);
+        }
+        if (sourceNode && sourceNode != targetNode) {
+            sourceNode->setMissingConnectionPorts(-1, sourcePort);
+        }
+    }
+    updateMissingPortWarningPosition();
+}
+
+void BlueprintV2View::updateMissingPortWarningPosition()
+{
+    if (!m_missingPortWarning) {
+        return;
+    }
+    V2NodeItem *targetNode = nullptr;
+    int targetPort = -1;
+    if (m_hasDocument && !m_busy && !m_missingConnection.targetNodeId.isEmpty()
+        && !m_missingConnection.targetPortId.isEmpty()) {
+        for (QGraphicsItem *item : m_scene->items()) {
+            auto *node = dynamic_cast<V2NodeItem *>(item);
+            if (!node || node->isDuplicateId() || node->nodeId() != m_missingConnection.targetNodeId) {
+                continue;
+            }
+            for (int i = 0; i < node->ports().size(); ++i) {
+                const auto &port = node->ports().at(i);
+                if (port.isInput && port.id == m_missingConnection.targetPortId) {
+                    targetNode = node;
+                    targetPort = i;
+                    break;
+                }
+            }
+            if (targetNode) {
+                break;
+            }
+        }
+    }
+    if (!targetNode || targetPort < 0 || !m_view || !m_view->viewport()) {
+        m_missingPortWarning->hide();
+        return;
+    }
+    const QPoint pointer = m_view->mapFromScene(targetNode->portScenePos(targetPort));
+    const QRect viewportRect = m_view->viewport()->rect();
+    if (!viewportRect.contains(pointer)) {
+        m_missingPortWarning->hide();
+        return;
+    }
+    const QString text = QStringLiteral("<span style=\"color:%1\"><b>%2</b></span><br>%3")
+                             .arg(warningColor().name(),
+                                  uiText(QStringLiteral("Missing port connection"), QStringLiteral("端口连接缺失")).toHtmlEscaped(),
+                                  uiText(QStringLiteral("Connect an output to %1.%2."),
+                                         QStringLiteral("请将输出端口连接到 %1.%2。"))
+                                      .arg(m_missingConnection.targetNodeId.toHtmlEscaped(),
+                                           m_missingConnection.targetPortId.toHtmlEscaped()));
+    const int width = std::min(320, viewportRect.width());
+    if (m_missingPortWarning->text() != text || m_missingPortWarning->maximumWidth() != width) {
+        m_missingPortWarning->setMaximumWidth(width);
+        m_missingPortWarning->setText(text);
+        m_missingPortWarning->adjustSize();
+    }
+    const int gap = EditorTheme::SpaceLarge;
+    const int bottom = viewportRect.height() - m_missingPortWarning->height();
+    int y = pointer.y() + gap;
+    if (y > bottom) {
+        y = pointer.y() - gap - m_missingPortWarning->height();
+    }
+    m_missingPortWarning->move(
+        std::clamp(pointer.x() + gap, 0, std::max(0, viewportRect.width() - m_missingPortWarning->width())),
+        std::clamp(y, 0, std::max(0, bottom)));
+    m_missingPortWarning->show();
 }
 
 void BlueprintV2View::beginPortDrag(int sourceNodeIndex, int sourcePortIndex)
@@ -2354,9 +4154,13 @@ void BlueprintV2View::beginPortDrag(int sourceNodeIndex, int sourcePortIndex)
     m_portDrag->previewItem = preview;
 
     sourceNode->setActiveSourcePort(sourcePortIndex);
+    const PortDragContext context(m_reply.value(QStringLiteral("document")).toObject(), sourceNode->nodeId(),
+                                  port.kind == QStringLiteral("control"));
     for (QGraphicsItem *item : m_scene->items()) {
         if (auto *node = dynamic_cast<V2NodeItem *>(item)) {
-            node->setPortDragCandidateMode(true);
+            if (node->showPortSuggestions(*sourceNode, port, context)) {
+                m_portDrag->hasSuggestedInputs = true;
+            }
         }
     }
 
@@ -2371,13 +4175,19 @@ void BlueprintV2View::updatePortDrag(const QPointF &scenePos)
 
     V2NodeItem *targetNode = nullptr;
     int targetPortIndex = -1;
+    bool overAnotherOutput = false;
     for (QGraphicsItem *item : m_scene->items()) {
         if (auto *node = dynamic_cast<V2NodeItem *>(item)) {
-            const int hitPort = node->inputPortAt(node->mapFromScene(scenePos));
+            const auto position = node->mapFromScene(scenePos);
+            const int hitPort = node->inputPortAt(position);
             if (hitPort >= 0) {
                 targetNode = node;
                 targetPortIndex = hitPort;
                 break;
+            }
+            const int output = node->outputPortAt(position);
+            if (output >= 0 && (node != m_portDrag->sourceNode || output != m_portDrag->sourcePortIndex)) {
+                overAnotherOutput = true;
             }
         }
     }
@@ -2394,13 +4204,45 @@ void BlueprintV2View::updatePortDrag(const QPointF &scenePos)
         }
     }
 
-    const QPointF start = m_portDrag->sourceNode->portScenePos(m_portDrag->sourcePortIndex);
-    const QPointF end = targetNode ? targetNode->portScenePos(targetPortIndex) : scenePos;
-    const qreal controlDistance = std::max<qreal>(48.0, std::abs(end.x() - start.x()) * 0.5);
-    QPainterPath path(start);
-    path.cubicTo(start + QPointF(controlDistance, 0.0),
-                 end - QPointF(controlDistance, 0.0),
-                 end);
+    QString hint;
+    if (targetNode) {
+        const QString warning = targetNode->dragWarning(targetPortIndex);
+        if (!warning.isEmpty()) hint = warning + QLatin1Char('\n');
+        hint += tr("Release to check this connection.");
+    } else if (overAnotherOutput) {
+        hint = tr("This is an output. Drag to an input on the left.");
+    } else {
+        hint = m_portDrag->hasSuggestedInputs
+                   ? tr("Highlighted inputs are suggestions. Esc cancels.")
+                   : tr("No suggested inputs. Drop on an input to check. Esc cancels.");
+    }
+    RouterCards cards;
+    for (auto *item : m_scene->items())
+        if (auto *node = dynamic_cast<V2NodeItem *>(item))
+            cards.append({node, node->mapRectToScene(node->rect())});
+    const auto request = routeRequest(cards, m_portDrag->sourceNode, m_portDrag->sourcePortIndex,
+                                      targetNode, targetPortIndex, scenePos);
+    auto path = wirePath(BlueprintV2Router::route(request), cards);
+    if (path.isEmpty()) {
+        // A pointer inside a card has no obstacle-free path. Keep the gesture
+        // visible without relaxing the routing rules for committed connections.
+        path = wirePath({request.output.anchor, request.input.anchor});
+        if (targetNode) hint = tr("A connection is blocked. Move overlapping cards apart.");
+    }
+    const QSize viewport = m_view->viewport()->size();
+    const int width = std::min(320, viewport.width());
+    if (m_portDragHint->text() != hint || m_portDragHint->maximumWidth() != width) {
+        m_portDragHint->setMaximumWidth(width);
+        m_portDragHint->setText(hint);
+        m_portDragHint->adjustSize();
+    }
+    const QPoint pointer = m_view->mapFromScene(scenePos);
+    const int gap = EditorTheme::SpaceLarge;
+    const int bottom = viewport.height() - m_portDragHint->height();
+    const int y = pointer.y() + gap <= bottom ? pointer.y() + gap : pointer.y() - gap - m_portDragHint->height();
+    m_portDragHint->move(std::clamp(pointer.x() + gap, 0, std::max(0, viewport.width() - m_portDragHint->width())),
+                         std::clamp(y, 0, std::max(0, bottom)));
+    m_portDragHint->show();
 
     const auto &colors = EditorTheme::colors();
     // Neutral structural target-snap feedback only (solid accent vs dashed accent);
@@ -2430,7 +4272,12 @@ void BlueprintV2View::finishPortDrag(const QPointF &scenePos)
     }
 
     cancelPortDrag();
+    requestAddEdge(fromNodeId, fromPortId, toNodeId, toPortId);
+}
 
+void BlueprintV2View::requestAddEdge(const QString &fromNodeId, const QString &fromPortId,
+                                      const QString &toNodeId, const QString &toPortId)
+{
     if (!isTopologyEditable() || fromNodeId.isEmpty() || fromPortId.isEmpty()
         || toNodeId.isEmpty() || toPortId.isEmpty()) {
         return;
@@ -2451,6 +4298,7 @@ void BlueprintV2View::cancelPortDrag()
     if (!m_portDrag) {
         return;
     }
+    m_portDragHint->hide();
     if (m_scene) {
         for (QGraphicsItem *item : m_scene->items()) {
             if (auto *node = dynamic_cast<V2NodeItem *>(item)) {
@@ -2463,6 +4311,305 @@ void BlueprintV2View::cancelPortDrag()
         }
     }
     m_portDrag->clearFields();
+}
+
+bool BlueprintV2View::acceptsCatalogNodeType(const QString &typeId) const
+{
+    if (typeId.trimmed().isEmpty()) {
+        return false;
+    }
+    for (const auto &entry : m_catalogNodes) {
+        if (entry.typeId == typeId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void BlueprintV2View::setExternalHistoryManaged(bool managed)
+{
+    m_externalHistoryManaged = managed;
+    updateBannerAndButtons();
+}
+
+bool BlueprintV2View::canUndoLayoutMove() const
+{
+    return m_hasDocument && !m_busy && !m_layoutUndoStack.isEmpty();
+}
+
+bool BlueprintV2View::canRedoLayoutMove() const
+{
+    return m_hasDocument && !m_busy && !m_layoutRedoStack.isEmpty();
+}
+
+bool BlueprintV2View::canTriggerUndo() const
+{
+    if (!m_hasDocument || m_busy) {
+        return false;
+    }
+    return m_externalHistoryManaged ? m_canUndo : (m_canUndo || !m_layoutUndoStack.isEmpty());
+}
+
+bool BlueprintV2View::canTriggerRedo() const
+{
+    if (!m_hasDocument || m_busy) {
+        return false;
+    }
+    return m_externalHistoryManaged ? m_canRedo : (m_canRedo || !m_layoutRedoStack.isEmpty());
+}
+
+void BlueprintV2View::clearLayoutMoveHistory()
+{
+    m_layoutUndoStack.clear();
+    m_layoutRedoStack.clear();
+    m_currentLayoutRevision = 0;
+    m_savedLayoutRevision = 0;
+    m_nextLayoutRevision = 0;
+    m_nonMoveLayoutDirty = false;
+    syncLayoutDirtyFromRevision();
+    updateBannerAndButtons();
+}
+
+void BlueprintV2View::clearLayoutMoveRedo()
+{
+    if (m_layoutRedoStack.isEmpty()) {
+        return;
+    }
+    m_layoutRedoStack.clear();
+    updateBannerAndButtons();
+}
+
+void BlueprintV2View::syncLayoutDirtyFromRevision()
+{
+    const bool dirty = m_nonMoveLayoutDirty || m_currentLayoutRevision != m_savedLayoutRevision;
+    if (m_layoutDirty == dirty) {
+        return;
+    }
+    m_layoutDirty = dirty;
+    updateBannerAndButtons();
+}
+
+void BlueprintV2View::applyLayoutPositions(const QVector<NodeMoveRecord> &moves, bool useBefore)
+{
+    QHash<int, V2NodeItem *> byIndex;
+    QHash<QString, V2NodeItem *> byId;
+    for (QGraphicsItem *item : m_scene->items()) {
+        if (auto *node = dynamic_cast<V2NodeItem *>(item)) {
+            byIndex.insert(node->sourceIndex(), node);
+            if (!node->isDuplicateId() && !node->nodeId().isEmpty()) {
+                byId.insert(node->nodeId(), node);
+            }
+        }
+    }
+    m_suppressLayoutNotifications = true;
+    for (const NodeMoveRecord &move : moves) {
+        V2NodeItem *node = nullptr;
+        if (!move.duplicateId && !move.nodeId.isEmpty()) {
+            node = byId.value(move.nodeId, nullptr);
+        }
+        if (!node) {
+            node = byIndex.value(move.sourceIndex, nullptr);
+        }
+        if (!node) {
+            continue;
+        }
+        const QPointF target = useBefore ? move.beforePos : move.afterPos;
+        if (isFinitePoint(target)) {
+            node->setPosSuppressed(target);
+        }
+    }
+    m_suppressLayoutNotifications = false;
+    if (m_scene) {
+        static_cast<V2GraphicsScene *>(m_scene)->reroute();
+    }
+}
+
+bool BlueprintV2View::undoLayoutMove()
+{
+    if (m_busy || !m_hasDocument || m_layoutUndoStack.isEmpty()) {
+        return false;
+    }
+    cancelPortDrag();
+    cancelActiveDrag();
+    const LayoutMoveCommand command = m_layoutUndoStack.takeLast();
+    applyLayoutPositions(command.moves, /*useBefore=*/true);
+    m_currentLayoutRevision = command.revisionBefore;
+    m_layoutRedoStack.append(command);
+    syncLayoutDirtyFromRevision();
+    updateBannerAndButtons();
+    emit layoutChanged();
+    return true;
+}
+
+bool BlueprintV2View::redoLayoutMove()
+{
+    if (m_busy || !m_hasDocument || m_layoutRedoStack.isEmpty()) {
+        return false;
+    }
+    cancelPortDrag();
+    cancelActiveDrag();
+    const LayoutMoveCommand command = m_layoutRedoStack.takeLast();
+    applyLayoutPositions(command.moves, /*useBefore=*/false);
+    m_currentLayoutRevision = command.revisionAfter;
+    m_layoutUndoStack.append(command);
+    syncLayoutDirtyFromRevision();
+    updateBannerAndButtons();
+    emit layoutChanged();
+    return true;
+}
+
+void BlueprintV2View::commitDragTransaction()
+{
+    if (!m_groupDrag) {
+        return;
+    }
+    LayoutMoveCommand command;
+    command.revisionBefore = m_currentLayoutRevision;
+    for (const auto &member : std::as_const(m_groupDrag->members)) {
+        if (!member.node) {
+            continue;
+        }
+        const QPointF after = member.node->pos();
+        if (after == member.startPos) {
+            continue;
+        }
+        NodeMoveRecord record;
+        record.sourceIndex = member.sourceIndex;
+        record.nodeId = member.nodeId;
+        record.duplicateId = member.duplicateId;
+        record.beforePos = member.startPos;
+        record.afterPos = after;
+        command.moves.append(record);
+    }
+    const bool initialDirty = m_groupDrag->initialLayoutDirty;
+    if (!command.moves.isEmpty()) {
+        command.revisionAfter = ++m_nextLayoutRevision;
+        m_currentLayoutRevision = command.revisionAfter;
+        m_layoutUndoStack.append(command);
+        m_layoutRedoStack.clear();
+        m_layoutDirty = true;
+        syncLayoutDirtyFromRevision();
+        m_layoutDirty = true; // A committed move always leaves the saved layout behind.
+        updateBannerAndButtons();
+        m_groupDrag->reset();
+        emit layoutMoveCommitted();
+        emit layoutChanged();
+        return;
+    }
+    m_groupDrag->reset();
+    if (m_layoutDirty != initialDirty) {
+        m_layoutDirty = initialDirty;
+        updateBannerAndButtons();
+        emit layoutChanged();
+    }
+}
+
+void BlueprintV2View::cancelActiveDrag()
+{
+    if (!m_groupDrag || (!m_groupDrag->active && !m_groupDrag->moved)) {
+        return;
+    }
+    const bool hadMoved = m_groupDrag->moved;
+    const bool initialDirty = m_groupDrag->initialLayoutDirty;
+    m_suppressLayoutNotifications = true;
+    for (const auto &member : std::as_const(m_groupDrag->members)) {
+        if (member.node) {
+            member.node->setPosSuppressed(member.startPos);
+        }
+    }
+    m_suppressLayoutNotifications = false;
+    m_groupDrag->reset(/*keepSuppress=*/true);
+    m_groupDrag->suppressUntilRelease = true;
+    if (hadMoved) {
+        m_layoutDirty = initialDirty;
+        updateBannerAndButtons();
+        emit layoutChanged();
+    }
+    if (m_scene) {
+        static_cast<V2GraphicsScene *>(m_scene)->reroute();
+    }
+}
+
+QString BlueprintV2View::pendingCatalogTitle(const QString &typeId) const
+{
+    if (const BuiltInNodeMeta *meta = findBuiltInNodeMeta(typeId)) {
+        return builtInLocalizedName(*meta);
+    }
+    for (const auto &entry : m_catalogNodes) {
+        if (entry.typeId == typeId) {
+            return entry.displayName;
+        }
+    }
+    return typeId;
+}
+
+void BlueprintV2View::updateDropGhost(const QString &typeId, const QPointF &scenePos)
+{
+    if (!isTopologyEditable() || !acceptsCatalogNodeType(typeId) || !isFinitePoint(scenePos)) {
+        clearDropGhost();
+        return;
+    }
+    const QPointF position = m_gridSnapEnabled ? snapToGrid(scenePos) : scenePos;
+    const QString title = pendingCatalogTitle(typeId);
+    const QString subtitle = libraryHint(typeId) + QLatin1Char('\n')
+                             + uiText(QStringLiteral("Release to add on the canvas."),
+                                      QStringLiteral("松开即可添加到画布。"));
+    auto *ghost = dynamic_cast<V2DropGhostItem *>(m_dropGhostItem);
+    if (!ghost) {
+        clearDropGhost();
+        ghost = new V2DropGhostItem(QSizeF(NodeWidth, 132.0), title, subtitle, /*pending=*/false);
+        m_scene->addItem(ghost);
+        m_dropGhostItem = ghost;
+    } else {
+        ghost->updateContent(title, subtitle);
+    }
+    ghost->setPos(position);
+}
+
+void BlueprintV2View::clearDropGhost()
+{
+    if (!m_dropGhostItem) {
+        return;
+    }
+    if (m_scene && m_dropGhostItem->scene() == m_scene) {
+        m_scene->removeItem(m_dropGhostItem);
+    }
+    delete m_dropGhostItem;
+    m_dropGhostItem = nullptr;
+}
+
+void BlueprintV2View::showPendingCreatePlaceholder(const QString &typeId, const QPointF &scenePos)
+{
+    clearPendingCreatePlaceholder();
+    const QString title = pendingCatalogTitle(typeId);
+    const QString subtitle = libraryHint(typeId) + QLatin1Char('\n')
+                             + uiText(QStringLiteral("Adding node…"), QStringLiteral("正在添加节点…"));
+    auto *placeholder = new V2DropGhostItem(QSizeF(NodeWidth, 132.0), title, subtitle, /*pending=*/true);
+    placeholder->setPos(scenePos);
+    m_scene->addItem(placeholder);
+    m_pendingCreatePlaceholder = placeholder;
+}
+
+void BlueprintV2View::clearPendingCreatePlaceholder()
+{
+    if (!m_pendingCreatePlaceholder) {
+        return;
+    }
+    if (m_scene && m_pendingCreatePlaceholder->scene() == m_scene) {
+        m_scene->removeItem(m_pendingCreatePlaceholder);
+    }
+    delete m_pendingCreatePlaceholder;
+    m_pendingCreatePlaceholder = nullptr;
+}
+
+void BlueprintV2View::clearPendingReservations()
+{
+    m_pendingNodePositions.clear();
+    m_pendingNodeIds.clear();
+    m_pendingEdgeIds.clear();
+    m_pendingSelectNodeId.clear();
+    m_pendingFocusCanvas = false;
+    clearPendingCreatePlaceholder();
 }
 
 QRectF BlueprintV2View::nodesBoundingRect() const
@@ -2517,8 +4664,9 @@ void BlueprintV2View::applyFitToNodes(bool markUserChanged)
     if (bounds.isNull()) {
         return;
     }
+    const auto before = m_view->viewportTransform();
     m_suppressLayoutNotifications = true;
-    m_view->fitInView(bounds.adjusted(-40.0, -40.0, 40.0, 40.0), Qt::KeepAspectRatio);
+    m_view->fitInView(bounds.adjusted(-FitMargin, -FitMargin, FitMargin, FitMargin), Qt::KeepAspectRatio);
     const qreal zoom = m_view->transform().m11();
     if (zoom > 0.0 && std::isfinite(zoom)) {
         const qreal clamped = clampInteractiveZoom(zoom);
@@ -2530,7 +4678,9 @@ void BlueprintV2View::applyFitToNodes(bool markUserChanged)
         m_view->centerOn(fitCenter);
     }
     m_suppressLayoutNotifications = false;
-    if (markUserChanged) {
+    updateZoomLabel();
+    updateMissingPortWarningPosition();
+    if (markUserChanged && !qFuzzyCompare(before, m_view->viewportTransform())) {
         handleUserViewportChanged();
     }
 }
@@ -2540,12 +4690,15 @@ void BlueprintV2View::applyViewportTransform(const QPointF &center, double zoom,
     if (!isFinitePoint(center) || !std::isfinite(zoom) || zoom <= 0.0) {
         return;
     }
+    const auto before = m_view->viewportTransform();
     m_suppressLayoutNotifications = true;
     expandSceneRect(&center, zoom);
     m_view->setTransform(QTransform::fromScale(zoom, zoom));
     m_view->centerOn(center);
     m_suppressLayoutNotifications = false;
-    if (markUserChanged) {
+    updateZoomLabel();
+    updateMissingPortWarningPosition();
+    if (markUserChanged && !qFuzzyCompare(before, m_view->viewportTransform())) {
         handleUserViewportChanged();
     }
 }
@@ -2570,9 +4723,12 @@ void BlueprintV2View::handleNodeMoved(int sourceIndex, const QPointF &position)
     expandSceneRect(&position);
     m_needsInitialFit = false;
     m_pendingViewportRestore = false;
+    const bool wasDirty = m_layoutDirty;
     m_layoutDirty = true;
     updateBannerAndButtons();
-    emit layoutChanged();
+    if (!wasDirty || (m_groupDrag && m_groupDrag->active)) {
+        emit layoutChanged();
+    }
 }
 
 void BlueprintV2View::handleUserViewportChanged()
@@ -2582,13 +4738,16 @@ void BlueprintV2View::handleUserViewportChanged()
     }
     m_needsInitialFit = false;
     m_pendingViewportRestore = false;
+    m_nonMoveLayoutDirty = true;
     m_layoutDirty = true;
     updateBannerAndButtons();
+    updateMissingPortWarningPosition();
     emit layoutChanged();
 }
 
 void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoint &viewportPos)
 {
+    if (!m_hasDocument) return;
     const QPointF scenePos = m_view->mapToScene(viewportPos);
     QGraphicsItem *hit = m_scene->itemAt(scenePos, m_view->transform());
     V2NodeItem *hitNode = nodeItemFrom(hit);
@@ -2605,7 +4764,7 @@ void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoin
     QHash<QAction *, QString> addNodeActions;
 
     if (hitNode) {
-        editPropsAction = menu.addAction(tr("Edit Properties…"));
+        editPropsAction = menu.addAction(tr("Edit properties…"));
         editPropsAction->setObjectName(QStringLiteral("v2EditPropertiesAction"));
         editPropsAction->setEnabled(canEditProperties());
 
@@ -2633,12 +4792,12 @@ void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoin
                 if (groupByCategory) {
                     targetMenu = categoryMenus.value(node.category, nullptr);
                     if (!targetMenu) {
-                        targetMenu = addMenu->addMenu(node.category);
+                        targetMenu = addMenu->addMenu(categoryName(node.category));
                         categoryMenus.insert(node.category, targetMenu);
                     }
                 }
-                QAction *act = targetMenu->addAction(node.displayName);
-                act->setToolTip(node.typeId);
+                QAction *act = targetMenu->addAction(libraryName(node));
+                act->setToolTip(libraryHint(node.typeId));
                 addNodeActions.insert(act, node.typeId);
             }
         }
@@ -2653,10 +4812,10 @@ void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoin
 
     QAction *undoAction = menu.addAction(tr("Undo"));
     undoAction->setObjectName(QStringLiteral("v2UndoAction"));
-    undoAction->setEnabled(m_hasDocument && !m_busy && m_canUndo);
+    undoAction->setEnabled(canTriggerUndo());
     QAction *redoAction = menu.addAction(tr("Redo"));
     redoAction->setObjectName(QStringLiteral("v2RedoAction"));
-    redoAction->setEnabled(m_hasDocument && !m_busy && m_canRedo);
+    redoAction->setEnabled(canTriggerRedo());
 
     menu.addSeparator();
 
@@ -2691,7 +4850,7 @@ void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoin
     } else if (chosen == deleteAction) {
         requestDeleteSelection();
     } else if (addNodeActions.contains(chosen)) {
-        requestCreateNodeAt(addNodeActions.value(chosen), scenePos);
+        requestCreateNode(addNodeActions.value(chosen), scenePos);
     } else if (chosen == undoAction) {
         requestUndo();
     } else if (chosen == redoAction) {
@@ -2780,6 +4939,7 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
 
     // Compute deterministic grid-aligned default positions for every node.
     QVector<QPointF> defaultPositions(nodes.size());
+    QVector<QSizeF> cardSizes(nodes.size());
     qreal rowY = 0.0;
     qreal rowHeight = 0.0;
     for (int i = 0; i < nodes.size(); ++i) {
@@ -2789,7 +4949,11 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
         }
         const QJsonObject node = nodes.at(i).toObject();
         const QJsonArray ports = node.value(QStringLiteral("data")).toObject().value(QStringLiteral("ports")).toArray();
-        const qreal cardHeight = PortBaseY + ports.size() * PortRowPitch;
+        PortRows rows;
+        for (const auto &port : ports)
+            rows.append(port.toObject()["direction"] == "out");
+        const qreal cardHeight = portBaseY() + (rows.count() - 0.5) * portRowPitch() + 2;
+        cardSizes[i] = QSizeF(NodeWidth, cardHeight);
         defaultPositions[i] = QPointF((i % 2) * DefaultHorizontalPitch, rowY);
         rowHeight = std::max(rowHeight, cardHeight);
     }
@@ -2798,15 +4962,19 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
     // duplicate sourceIndex, restored unique ID from savedLayout, or default).
     QVector<QPointF> resolvedPositions(nodes.size());
     QVector<bool> hasFixedPosition(nodes.size(), false);
+    QSet<int> libraryNodes;
     bool appliedPendingPlacement = false;
     bool pendingSelectionMatched = false;
     for (int i = 0; i < nodes.size(); ++i) {
         const QString nodeId = nodes.at(i).toObject().value(QStringLiteral("nodeId")).toString();
         const bool uniqueId = !nodeId.isEmpty() && idCounts.value(nodeId) == 1;
         if (uniqueId && m_pendingNodePositions.contains(nodeId)) {
-            const QPointF placed = m_pendingNodePositions.take(nodeId);
-            if (isFinitePoint(placed)) {
-                resolvedPositions[i] = placed;
+            const auto placed = m_pendingNodePositions.take(nodeId);
+            if (!placed) {
+                libraryNodes.insert(i);
+                appliedPendingPlacement = true;
+            } else if (isFinitePoint(*placed)) {
+                resolvedPositions[i] = *placed;
                 hasFixedPosition[i] = true;
                 appliedPendingPlacement = true;
             }
@@ -2830,33 +4998,28 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
         }
     }
 
-    // Assign default positions for unplaced / duplicate-ID nodes, nudging if directly colliding.
-    QVector<QPointF> placedSoFar;
+    // Reserve saved, manually placed and session positions first. Only move
+    // automatically placed cards. Use scene rectangles, not origin distance.
+    QVector<QRectF> occupied;
     for (int i = 0; i < nodes.size(); ++i) {
-        if (hasFixedPosition[i]) {
-            placedSoFar.append(resolvedPositions[i]);
-        }
+        if (hasFixedPosition[i])
+            occupied.append(QRectF(resolvedPositions[i], cardSizes[i]));
     }
+    const auto byLeft = [](const QRectF &a, const QRectF &b) { return a.left() < b.left(); };
+    std::sort(occupied.begin(), occupied.end(), byLeft);
     for (int i = 0; i < nodes.size(); ++i) {
-        if (hasFixedPosition[i]) {
+        if (hasFixedPosition[i] || libraryNodes.contains(i))
             continue;
-        }
-        QPointF candidate = defaultPositions[i];
-        for (int attempt = 0; attempt < 32; ++attempt) {
-            bool overlaps = false;
-            for (const QPointF &other : placedSoFar) {
-                if (QLineF(candidate, other).length() < 16.0) {
-                    overlaps = true;
-                    break;
-                }
-            }
-            if (!overlaps) {
+        QRectF candidate(defaultPositions[i], cardSizes[i]);
+        // Sweep right once to find a free interval for left-to-right wiring.
+        for (const auto &other : std::as_const(occupied)) {
+            if (other.left() >= candidate.right() + GridStep)
                 break;
-            }
-            candidate.ry() += GridStep * 2.0;
+            if (candidate.intersects(other.adjusted(-GridStep, -GridStep, GridStep, GridStep)))
+                candidate.moveLeft(snapCoord(other.right() + 2 * GridStep));
         }
-        resolvedPositions[i] = candidate;
-        placedSoFar.append(candidate);
+        resolvedPositions[i] = candidate.topLeft();
+        occupied.insert(std::lower_bound(occupied.begin(), occupied.end(), candidate, byLeft), candidate);
     }
 
     m_suppressLayoutNotifications = true;
@@ -2864,6 +5027,7 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
 
     QVector<V2NodeItem *> items;
     items.reserve(nodes.size());
+    QVector<QRectF> occupiedBounds;
     for (int i = 0; i < nodes.size(); ++i) {
         const QJsonObject node = nodes.at(i).toObject();
         const QString nodeId = node.value(QStringLiteral("nodeId")).toString();
@@ -2880,18 +5044,9 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
             }
         }
 
-        QString text = tr("#%1 · %2 · %3")
-                           .arg(i)
-                           .arg(nodeId, known ? tr("KnownNode") : tr("UnknownNode"));
-        text += QLatin1Char('\n')
-                + node.value(QStringLiteral("title")).toString(node.value(QStringLiteral("typeId")).toString())
-                + QLatin1Char('\n')
-                + node.value(QStringLiteral("unitId")).toString()
-                + QStringLiteral(" · ")
-                + node.value(QStringLiteral("nodeDefinitionVersion")).toString();
-
         QVector<V2NodeItem::PortVisual> portVisuals;
         portVisuals.reserve(ports.size());
+        PortRows rows;
         for (int p = 0; p < ports.size(); ++p) {
             const QJsonObject port = ports.at(p).toObject();
             const QString portId = port.value(QStringLiteral("id")).toString();
@@ -2899,11 +5054,6 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
             const QString direction = port.value(QStringLiteral("direction")).toString();
             const QString kind = port.value(QStringLiteral("kind")).toString();
             const QString typeId = port.value(QStringLiteral("typeId")).toString();
-            text += QLatin1Char('\n') + direction + QStringLiteral(" · ")
-                    + portId + QStringLiteral(" · ")
-                    + portName + QStringLiteral("\n  ")
-                    + kind + QStringLiteral(" · ")
-                    + typeId;
             portVisuals.append(V2NodeItem::PortVisual{
                 portId,
                 portName,
@@ -2913,33 +5063,33 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
                 direction == QStringLiteral("out"),
                 direction == QStringLiteral("in"),
                 !portId.isEmpty() && portIdCounts.value(portId) > 1,
-                PortBaseY + p * PortRowPitch,
+                portBaseY() + rows.append(direction == "out") * portRowPitch(),
             });
         }
 
-        const QRectF cardRect(0.0, 0.0, NodeWidth, PortBaseY + ports.size() * PortRowPitch);
+        const QRectF cardRect(QPointF(), cardSizes.at(i));
         auto *item = new V2NodeItem(
             i,
             nodeId,
+            node.value(QStringLiteral("typeId")).toString(),
             known,
             duplicateId,
             cardRect,
-            text,
+            node,
             std::move(portVisuals),
             m_groupDrag,
             [this] { return m_gridSnapEnabled; },
             [this] { return isTopologyEditable(); },
+            [this] { return m_layoutDirty; },
             [this](int sourceIndex, const QPointF &position) { handleNodeMoved(sourceIndex, position); },
             [this](int sourceIndex, int portIndex) { beginPortDrag(sourceIndex, portIndex); },
             [this](const QPointF &scenePos) { updatePortDrag(scenePos); },
             [this](const QPointF &scenePos) { finishPortDrag(scenePos); },
+            [this] { commitDragTransaction(); },
             [this](int sourceIndex) { requestEditPropertiesForNode(sourceIndex); });
         m_scene->addItem(item);
-        item->setPosSuppressed(resolvedPositions[i]);
-        m_sessionPositions.insert(i, resolvedPositions[i]);
-        if (!duplicateId && !nodeId.isEmpty()) {
-            m_sessionPositionsById.insert(nodeId, resolvedPositions[i]);
-        }
+        if (!libraryNodes.isEmpty() && !libraryNodes.contains(i))
+            occupiedBounds.append(item->boundingRect().translated(resolvedPositions[i]));
 
         if (pendingSelectionMatched) {
             if (!duplicateId && nodeId == m_pendingSelectNodeId) {
@@ -2955,7 +5105,30 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
         items.append(item);
     }
 
+    // Place library additions using the final card bounds, including port hit areas.
+    // Keep explicit drops, restored positions and older cards exactly in place.
+    const auto viewport = m_view->mapToScene(m_view->viewport()->rect().adjusted(4, 4, -4, -4)).boundingRect();
+    QRectF reveal;
+    for (auto *item : std::as_const(items)) {
+        const int i = item->sourceIndex();
+        QPointF position = resolvedPositions[i];
+        if (libraryNodes.contains(i)) {
+            position = libraryNodePosition(item->boundingRect(), viewport, occupiedBounds, m_gridSnapEnabled);
+            occupiedBounds.append(item->boundingRect().translated(position));
+        }
+        item->setPosSuppressed(position);
+        m_sessionPositions.insert(i, position);
+        if (!item->isDuplicateId() && !item->nodeId().isEmpty())
+            m_sessionPositionsById.insert(item->nodeId(), position);
+    }
+
     if (pendingSelectionMatched) {
+        for (auto *item : std::as_const(items)) {
+            if (!item->isDuplicateId() && item->nodeId() == m_pendingSelectNodeId) {
+                reveal = item->mapRectToScene(item->rect());
+                break;
+            }
+        }
         m_pendingSelectNodeId.clear();
     }
 
@@ -3017,7 +5190,6 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
             relationships << label
                                  + (resolved ? tr(" — displayed")
                                              : tr(" — unresolved: ambiguous or missing node/port endpoint"));
-            relationships << QString::fromUtf8(QJsonDocument(relation).toJson(QJsonDocument::Indented));
             if (resolved) {
                 auto *edge = new V2EdgeItem(edgeId,
                                             items[sourceNodeIdx], sourcePortIdx,
@@ -3041,18 +5213,35 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
         diagnostics += tr("No diagnostics.") + QLatin1Char('\n');
     }
     for (const QJsonValue &value : ds) {
-        diagnostics += QString::fromUtf8(QJsonDocument(value.toObject()).toJson(QJsonDocument::Indented));
+        const auto diagnostic = value.toObject();
+        QStringList parts{diagnostic["code"].toString()};
+        auto nodeId = diagnostic["nodeId"].toString();
+        const auto portId = diagnostic["portId"].toString();
+        if (!nodeId.isEmpty()) {
+            if (!portId.isEmpty())
+                nodeId += QLatin1Char('.') + portId;
+            parts << nodeId;
+        }
+        parts << diagnostic["message"].toString();
+        // A JSON path identifies the exact occurrence even when node IDs repeat.
+        const auto path = diagnostic["path"].toString();
+        if (!path.isEmpty())
+            parts << path;
+        diagnostics += parts.join(QStringLiteral(" · ")) + QLatin1Char('\n');
     }
     diagnostics += QLatin1Char('\n') + tr("Relationships") + QLatin1Char('\n')
                    + relationships.join(QLatin1Char('\n'));
-    m_diagnostics->setPlainText(diagnostics);
+    m_documentDiagnostics = diagnostics;
+    showDiagnostics();
 
+    static_cast<V2GraphicsScene *>(m_scene)->reroute();
     // The view must receive sceneRectChanged before centering on the saved viewport.
     blocked.unblock();
     expandSceneRect(preserveViewport ? &preservedCenter : nullptr,
                     preserveViewport ? preservedZoom : 0.0);
     m_suppressLayoutNotifications = false;
 
+    refreshFindMatches();
     showSelection();
 
     if (preserveViewport) {
@@ -3086,8 +5275,28 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
     }
 
     if (appliedPendingPlacement) {
+        if (!reveal.isEmpty()) {
+            const auto visible = m_view->mapToScene(m_view->viewport()->rect().adjusted(4, 4, -4, -4)).boundingRect();
+            const auto offset = panToRevealCard(reveal, visible);
+            const auto center = viewportCenter();
+            if (!offset.isNull() || !isFinitePoint(center)) {
+                // centerOn rounds to integer scrollbar positions. Leave a pixel for rounding.
+                const auto zoom = viewportZoom();
+                const auto target = boundedPosition(center + offset, MaximumCoordinate - 1.0 / zoom);
+                applyViewportTransform(target, zoom, false);
+            }
+        }
         m_layoutDirty = true;
+        m_nonMoveLayoutDirty = true;
         updateBannerAndButtons();
-        emit layoutChanged();
+        emit layoutChanged(appliedPendingPlacement);
+    }
+    syncMissingInputVisuals();
+    if (pendingSelectionMatched) {
+        const bool focusCanvas = m_pendingFocusCanvas;
+        m_pendingFocusCanvas = false;
+        if (focusCanvas && m_view) {
+            m_view->setFocus(Qt::OtherFocusReason);
+        }
     }
 }

@@ -5,7 +5,9 @@
 #include "blueprint/blueprint_validator.h"
 #include "generation/workspace_io.h"
 #include "workspace/external_code_importer.h"
+#include "workspace/workspace_file_policy.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -257,21 +259,35 @@ ProjectExporterRecovery::Decision ProjectExporterRecovery::decideBackupRemovalFa
 }
 
 bool ProjectExporter::exportProject(const QString &workspacePath, const QString &targetPath,
-                                    QString *error)
+                                    QString *error, InvalidPath *invalidPath)
 {
     if (error)
         error->clear();
+    if (invalidPath) *invalidPath = InvalidPath::None;
+    const auto pathIssue = [invalidPath, error](InvalidPath path, const QString &message = {}) {
+        if (invalidPath) *invalidPath = path;
+        if (error && !message.isEmpty()) *error = message;
+        return false;
+    };
+    if (!WorkspaceFilePolicy::validatePathSpelling(workspacePath, error))
+        return pathIssue(InvalidPath::Workspace);
+    if (!WorkspaceFilePolicy::validatePathSpelling(targetPath, error))
+        return pathIssue(InvalidPath::Target);
     const QString workspace = QDir::cleanPath(workspacePath);
     const QString target = QDir::cleanPath(targetPath);
-    if (!inspectAbsolutePath(workspace, true, error) || !inspectAbsolutePath(target, true, error))
-        return false;
+    if (!inspectAbsolutePath(workspace, true, error))
+        return pathIssue(InvalidPath::Workspace);
+    if (!inspectAbsolutePath(target, true, error))
+        return pathIssue(InvalidPath::Target);
     if (overlap(workspace, target))
-        return fail(error, QStringLiteral("Workspace and export target must not overlap"));
+        return pathIssue(InvalidPath::Target, QCoreApplication::translate("ProjectExporter",
+            "Workspace and export target must not overlap"));
     if (!emptyDirectory(target))
-        return fail(error, QStringLiteral("Export target must be empty"));
+        return pathIssue(InvalidPath::Target, QCoreApplication::translate("ProjectExporter",
+            "Export target must be empty. No files were changed. Choose another existing empty folder."));
 
     QJsonObject manifest;
-    if (!WorkspaceIo::loadManifest(workspace, manifest, error))
+    if (!WorkspaceIo::loadManifestSnapshot(workspace, manifest, error))
         return false;
     std::optional<QByteArray> blueprintBytes;
     if (!WorkspaceIo::read(workspace, QStringLiteral("generated-project/src/contracts/source-blueprint.json"),
@@ -319,6 +335,14 @@ bool ProjectExporter::exportProject(const QString &workspacePath, const QString 
                       QStringLiteral("src/external/") + nodeId, plan, error))
             return false;
     }
+
+    // Catch writers that finished while scanning. Staging then verifies every
+    // file against the plan, including any intentional local edits.
+    QJsonObject current;
+    if (!WorkspaceIo::loadManifestSnapshot(workspace, current, error))
+        return false;
+    if (current != manifest)
+        return fail(error, QCoreApplication::translate("ProjectExporter", "The workspace changed during export. Try again."));
 
     const QFileInfo targetInfo(target);
     QDir parent(targetInfo.absolutePath());

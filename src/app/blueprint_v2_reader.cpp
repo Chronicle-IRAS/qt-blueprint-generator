@@ -1,11 +1,11 @@
 #include "app/blueprint_v2_reader.h"
+#include "ai/ai_credential_store.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
-#include <QProcessEnvironment>
 #include <QStandardPaths>
 #include <QStringDecoder>
 #include <QTimer>
@@ -134,11 +134,15 @@ bool validDocumentReply(const QJsonObject &reply, const QString &id, const QStri
         if (status == "saved" && result["writeState"] != "verified") return false;
         if (status == "loaded" && reply["writable"] != true) return false;
     }
-    // Successful operation DTOs require the same complete Reader snapshot in both locations.
-    // This checks transport shape/consistency, not Blueprint or plugin semantics.
-    if (success && (!reply["readResult"].isObject() || reply["readResult"].toObject()["status"] != "read" ||
-        !result["readResult"].isObject())) return false;
-    if (result.contains("readResult") && result["readResult"] != reply["readResult"]) return false;
+    // Accept the fixed reference or the legacy identical copy, never both.
+    // A missing or unrecognized reference cannot certify a successful write.
+    if (success && (!reply["readResult"].isObject() || reply["readResult"].toObject()["status"] != "read")) return false;
+    if (result.contains("readResultRef")) {
+        if (result["readResultRef"] != "/readResult" || !reply["readResult"].isObject() ||
+            result.contains("readResult")) return false;
+    } else if (success || result.contains("readResult")) {
+        if (!result["readResult"].isObject() || result["readResult"] != reply["readResult"]) return false;
+    }
     if (reply.contains("readResult")) {
         auto read = reply["readResult"].toObject();
         read["protocolVersion"] = 1;
@@ -238,10 +242,12 @@ void BlueprintV2Reader::dispatch(QJsonObject request) {
     m_requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     if (m_node.isEmpty() || !QFileInfo::exists(m_entry)) {
         const auto id = m_requestId;
-        QTimer::singleShot(0, this, [this, id] { if (id == m_requestId) fail(tr("Reader runtime unavailable. Install Node and run npm ci, then build the blueprint_v2_reader target.")); });
+        QTimer::singleShot(0, this, [this, id] { if (id == m_requestId) fail(tr("Reader unavailable. Install Node.js 24.18.1 or later in the 24.x series on PATH. From the repository root run npm --prefix tools/schema-contracts ci --include=dev and cmake --build build --target BlueprintEditor.")); });
         return;
     }
     request["requestId"]=m_requestId;
+    if (m_operation == "load" || m_operation == "preview" || isSaving())
+        request["readResultRef"] = "/readResult";
     const auto input = QJsonDocument(request).toJson(QJsonDocument::Compact);
     if (request["sourceText"].toString().toUtf8().size() > 8 * 1024 * 1024 || input.size() > MessageLimit) {
         const auto id = m_requestId;
@@ -249,7 +255,7 @@ void BlueprintV2Reader::dispatch(QJsonObject request) {
     }
     auto *process = new QProcess(this); m_process = process;
     QProcessEnvironment environment;
-    const auto system = QProcessEnvironment::systemEnvironment();
+    const auto system = AiCredentialStore::childEnvironment(QProcessEnvironment::systemEnvironment());
     for (auto key : {"PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "LANG", "LC_ALL"})
         if (system.contains(key)) environment.insert(key, system.value(key));
     process->setProcessEnvironment(environment);

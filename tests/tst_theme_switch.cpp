@@ -1,3 +1,4 @@
+#include "editor_fixture.h"
 #include <QtTest/QtTest>
 
 #include <QAction>
@@ -8,8 +9,6 @@
 #include <QTemporaryDir>
 
 #include "app/main_window.h"
-#include "editor/blueprint_scene.h"
-#include "editor/node_item.h"
 #include "ui/theme.h"
 
 namespace {
@@ -197,31 +196,23 @@ void ThemeSwitchTest::unknownStoredThemeFallsBackToLight()
 void ThemeSwitchTest::themeSwitchKeepsTheDocumentAndUndoStackUntouched()
 {
     MainWindow window;
-    QVERIFY(window.addNodeOfType(NodeType::Start));
-    QVERIFY(window.addNodeOfType(NodeType::End));
-    const QString source = window.document().nodes.at(0).id;
-    const QString target = window.document().nodes.at(1).id;
-    QVERIFY(window.scene()->connectNodes(source, target, QStringLiteral("next")));
-    const BlueprintDocument before = window.document();
-    const int undoCount = window.scene()->undoStack()->count();
-    const QString undoText = window.scene()->undoStack()->undoText();
-    QVERIFY(undoCount > 0);
-
-    auto *darkAction = window.findChild<QAction *>(QStringLiteral("themeDarkAction"));
-    auto *lightAction = window.findChild<QAction *>(QStringLiteral("themeLightAction"));
-    QVERIFY(darkAction && lightAction);
-    darkAction->trigger();
-
-    QCOMPARE(window.document(), before);
-    QCOMPARE(window.scene()->undoStack()->count(), undoCount);
-    QCOMPARE(window.scene()->undoStack()->undoText(), undoText);
-    QVERIFY(window.scene()->nodeItem(source) != nullptr);
-    QVERIFY(window.scene()->nodeItem(target) != nullptr);
-    QCOMPARE(window.document().edges.size(), 1);
-
-    lightAction->trigger();
-    QCOMPARE(window.document(), before);
-    QCOMPARE(window.scene()->undoStack()->count(), undoCount);
+    QTemporaryDir project;
+    QVERIFY(EditorFixture::install(window, project.path()));
+    const auto initial = window.v2AcceptedSourceText();
+    QVERIFY(EditorFixture::removeEdge(window));
+    const auto modified = window.v2AcceptedSourceText();
+    QVERIFY(initial != modified);
+    for (const auto name : {"themeDarkAction", "themeLightAction"}) {
+        auto *action = window.findChild<QAction *>(name);
+        QVERIFY(action);
+        action->trigger();
+        QCOMPARE(window.v2AcceptedSourceText(), modified);
+        QVERIFY(window.canUndoV2());
+        window.undoV2();
+        QCOMPARE(window.v2AcceptedSourceText(), initial);
+        QVERIFY(window.canRedoV2());
+        window.redoV2();
+    }
 }
 
 QTEST_MAIN(ThemeSwitchTest)

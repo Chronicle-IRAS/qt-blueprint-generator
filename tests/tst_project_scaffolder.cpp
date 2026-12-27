@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QLockFile>
 #include <QProcess>
 #include <QScopeGuard>
 #include <QTemporaryDir>
@@ -96,6 +97,51 @@ private slots:
         QVERIFY(GenerationService::rejectCandidate(dir.path(), "batch1", "logic", "tests/logic/worker.cpp", &error));
         QVERIFY(!GenerationService::previewCandidate(dir.path(), "batch1", "logic", "tests/logic/worker.cpp", &error));
     }
+    void allNodesRespectTheWorkspaceManifestLock()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto workspace = dir.path();
+        const auto manifest = dir.filePath("generation-manifest.json");
+        QLockFile writer(manifest + ".lock");
+        QVERIFY(writer.tryLock());
+        QString error;
+        QVERIFY(!ProjectScaffolder::create(blueprint(), workspace, &error));
+        QVERIFY(error.contains("busy"));
+        QVERIFY(!QFileInfo::exists(manifest));
+        QVERIFY(!QFileInfo::exists(dir.filePath("generated-project")));
+        writer.unlock();
+
+        QVERIFY(ProjectScaffolder::create(blueprint(), workspace, &error));
+        QVERIFY(GenerationService::persistCandidate(workspace, "first", result(), "model", "prompt", &error));
+        const auto preview = GenerationService::previewCandidate(workspace, "first", "logic", candidatePath, &error);
+        QVERIFY2(preview, qPrintable(error));
+        const GenerationResult page{"page", "summary",
+                                    {{"src/modules/page/implementation/view.cpp", {}, "// page\n"}}};
+        const auto before = read(manifest);
+        QVERIFY(writer.tryLock());
+        QVERIFY2(ProjectScaffolder::create(blueprint(), workspace, &error), qPrintable(error));
+        QVERIFY(!GenerationService::persistCandidate(workspace, "second", page, "model", "prompt", &error));
+        QVERIFY(error.contains("busy"));
+        QVERIFY(!GenerationService::acceptCandidate(workspace, *preview, false, std::nullopt, &error));
+        QVERIFY(error.contains("busy"));
+        QVERIFY(!GenerationService::rejectCandidate(workspace, "first", "logic", candidatePath, &error));
+        QVERIFY(error.contains("busy"));
+        QVERIFY(!GenerationService::cancelCandidate(workspace, "first", "logic", &error));
+        QVERIFY(error.contains("busy"));
+        QCOMPARE(read(manifest), before);
+        QVERIFY(!QFileInfo::exists(dir.filePath("candidates/second")));
+        QVERIFY(!QFileInfo::exists(dir.filePath("generated-project/" + candidatePath)));
+        writer.unlock();
+
+        QVERIFY(GenerationService::persistCandidate(workspace, "second", page, "model", "prompt", &error));
+        QVERIFY(GenerationService::acceptCandidate(workspace, *preview, false, std::nullopt, &error));
+        QJsonObject saved;
+        QVERIFY(WorkspaceIo::loadManifest(workspace, saved, &error));
+        QCOMPARE(saved.value("batches").toObject().size(), 2);
+        QVERIFY(saved.value("files").toObject().contains(candidatePath));
+    }
+
     void manualConflictRequiresExactObservedConfirmation()
     {
         QTemporaryDir dir; QString error;

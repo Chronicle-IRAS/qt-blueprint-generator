@@ -180,8 +180,11 @@ export async function create(
       typeof projectName !== "string" || typeof targetId !== "string") {
     return failure("INVALID_REQUEST", "Directory, project ID, project name and target ID must be strings");
   }
-  if (!projectId) return failure("INVALID_REQUEST", "Project ID must be non-empty", { diagnostics: [diagnostic("INVALID_REQUEST", "Project ID must be non-empty", "/projectId")] });
-  if (!targetId) return failure("TARGET_UNAVAILABLE", "A trusted target ID is required", { diagnostics: [diagnostic("TARGET_UNAVAILABLE", "A trusted target ID is required", "/targetId")] });
+  if (!projectId.trim()) return failure("INVALID_REQUEST", "Project ID must be non-empty", { diagnostics: [diagnostic("INVALID_REQUEST", "Project ID must be non-empty", "/projectId")] });
+  if (!projectName.trim()) return failure("INVALID_REQUEST", "Project name must be non-empty", {
+    diagnostics: [diagnostic("INVALID_REQUEST", "Project name must be non-empty", "/projectName")],
+  });
+  if (!targetId.trim()) return failure("TARGET_UNAVAILABLE", "A trusted target ID is required", { diagnostics: [diagnostic("TARGET_UNAVAILABLE", "A trusted target ID is required", "/targetId")] });
   const snapshot = usableSnapshot(registry);
   if (!snapshot) return failure("REGISTRY_INVALID", "A valid Registry is required");
   const target = snapshot.targets.find(entry => entry.declaration.targetId === targetId);
@@ -320,13 +323,13 @@ export async function handleBlueprintProjectRequest(input: unknown): Promise<Blu
     if (typeof input.directory !== "string" || !path.isAbsolute(input.directory)) {
       return error("PROTOCOL_INVALID", "An absolute directory is required", "/directory");
     }
-    if (typeof input.projectId !== "string" || !input.projectId) {
+    if (typeof input.projectId !== "string" || !input.projectId.trim()) {
       return error("PROTOCOL_INVALID", "A non-empty project ID is required", "/projectId");
     }
-    if (typeof input.projectName !== "string") {
-      return error("PROTOCOL_INVALID", "A project name string is required", "/projectName");
+    if (typeof input.projectName !== "string" || !input.projectName.trim()) {
+      return error("PROTOCOL_INVALID", "A non-empty project name is required", "/projectName");
     }
-    if (typeof input.targetId !== "string" || !input.targetId) {
+    if (typeof input.targetId !== "string" || !input.targetId.trim()) {
       return error("PROTOCOL_INVALID", "A trusted target ID is required", "/targetId");
     }
     const result = await create(input.directory, input.projectId, input.projectName, input.targetId, registry);

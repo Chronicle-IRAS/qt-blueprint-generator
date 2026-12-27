@@ -5,20 +5,25 @@
 #include "app/blueprint_v2_project_dialog.h"
 #include "app/blueprint_v2_reader.h"
 #include "app/blueprint_v2_view.h"
+#include "canvas_test_geometry.h"
 #include "app/candidate_review_dialog.h"
+#include "app/editor_chrome.h"
 #include "app/main_window.h"
-#include "editor/blueprint_scene.h"
+#include "app/project_paths.h"
+#include "app/workflow_guidance.h"
+#include "blueprint/blueprint_serializer.h"
 #include "generation/workspace_io.h"
 #include "workspace/build_service.h"
+#include "workspace/runtime_launcher.h"
 
 #include <QAction>
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
-#include <QFormLayout>
 #include <QGraphicsItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
@@ -28,6 +33,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
@@ -35,6 +41,8 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QStandardPaths>
+#include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeWidget>
@@ -118,17 +126,9 @@ QLineEdit *findPropertyEdit(QDialog *dialog, const QString &propertyName)
 {
     if (!dialog)
         return nullptr;
-    auto *form = dialog->findChild<QFormLayout *>();
-    const QString expectedPrefix = QStringLiteral("Property %1 ").arg(propertyName);
     for (QLineEdit *edit : dialog->findChildren<QLineEdit *>()) {
-        if (!edit->objectName().startsWith(QLatin1String("v2Property_")))
-            continue;
-        if (form) {
-            if (auto *label = qobject_cast<QLabel *>(form->labelForField(edit))) {
-                if (label->text().startsWith(expectedPrefix))
-                    return edit;
-            }
-        }
+        if (edit->property("propertyName").toString() == propertyName)
+            return edit;
     }
     return nullptr;
 }
@@ -221,6 +221,29 @@ bool applyTopology(MainWindow &w, const QJsonArray &edits)
     if (!waitFor([&] { return !previewed.isEmpty(); }))
         return false;
     return previewed.constFirst().at(0).toBool();
+}
+
+QJsonObject addNode(const QString &id, const QString &type)
+{
+    return {{"kind", "add-node"}, {"nodeId", id}, {"typeId", "org.blueprint.qt/" + type},
+            {"unitId", "main"}, {"properties", QJsonObject{}}};
+}
+
+// The first entry of each pair is a node ID, the second a port ID.
+QJsonObject addEdge(const QString &id, const QStringList &from, const QStringList &to)
+{
+    return {{"kind", "add-edge"}, {"edgeId", id},
+            {"from", QJsonObject{{"nodeId", from.at(0)}, {"portId", from.at(1)}}},
+            {"to", QJsonObject{{"nodeId", to.at(0)}, {"portId", to.at(1)}}}};
+}
+
+bool createProject(MainWindow &w, const QString &directory)
+{
+    QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+    configure(w);
+    w.show();
+    w.createV2Project(directory, "guide", "Guide", "org.blueprint.qt/widgets", editorTrustRegistry());
+    return waitFor([&] { return !checked.isEmpty(); });
 }
 
 class PromptDriver {
@@ -359,6 +382,92 @@ private slots:
         QSettings().clear();
     }
 
+    void contextMenuPlacementSurvivesSaveAndClose()
+    {
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        MainWindow w;
+        configure(w);
+        w.resize(1400, 850);
+        w.show();
+        QSignalSpy catalog(&w, &MainWindow::v2CatalogFinished);
+        w.createV2Project(project.path(), "graph", "Graph", "org.blueprint.qt/widgets", editorTrustRegistry());
+        QTRY_VERIFY_WITH_TIMEOUT(!catalog.isEmpty(), 20000);
+        QVERIFY(catalog.first().first().toBool());
+        QVERIFY(!w.isV2LayoutModified());
+
+        auto *view = w.v2View();
+        auto *gv = view->graphicsView();
+        const QPoint click(83, 67);
+        const QPointF expected = gv->mapToScene(click);
+        QSignalSpy preview(&w, &MainWindow::v2PreviewFinished);
+        QTimer deadline;
+        deadline.setSingleShot(true);
+        connect(&deadline, &QTimer::timeout, view, [view] {
+            if (auto *menu = view->findChild<QMenu *>("v2CanvasContextMenu"))
+                menu->close();
+        });
+        deadline.start(3000);
+        QTimer::singleShot(0, view, [view] {
+            auto *menu = view->findChild<QMenu *>("v2CanvasContextMenu");
+            if (!menu) return;
+            auto *add = menu->findChild<QMenu *>("v2AddNodeMenu");
+            if (!add) {
+                menu->close();
+                return;
+            }
+            menu->setActiveAction(add->menuAction());
+            add->popup(menu->pos());
+            while (!add->actions().isEmpty()) {
+                auto *action = add->actions().first();
+                add->setActiveAction(action);
+                if (!action->menu()) {
+                    QTest::keyClick(add, Qt::Key_Return);
+                    return;
+                }
+                add = action->menu();
+                add->popup(menu->pos());
+            }
+            menu->close();
+        });
+        QContextMenuEvent event(QContextMenuEvent::Mouse, click, gv->viewport()->mapToGlobal(click));
+        QApplication::sendEvent(gv->viewport(), &event);
+        deadline.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!preview.isEmpty(), 20000);
+        QVERIFY(preview.first().first().toBool());
+        const auto positions = view->exportLayout().positions;
+        QCOMPARE(positions.size(), 1);
+        QCOMPARE(positions.constBegin().value(), expected);
+        QVERIFY(w.isV2LayoutModified());
+        QVERIFY(view->isLayoutModified());
+
+        QSignalSpy saved(&w, &MainWindow::v2SaveFinished);
+        QVERIFY(w.saveProject());
+        QTRY_VERIFY_WITH_TIMEOUT(!saved.isEmpty(), 20000);
+        QVERIFY(saved.first().first().toBool());
+        QVERIFY(!w.isV2SemanticModified());
+        QVERIFY(w.isV2LayoutModified());
+        {
+            PromptDriver cancel({QMessageBox::RejectRole});
+            QVERIFY(!w.close());
+            QCOMPARE(cancel.seen, 1);
+        }
+        {
+            PromptDriver save({QMessageBox::AcceptRole});
+            QVERIFY(w.close());
+            QCOMPARE(save.seen, 1);
+        }
+        QVERIFY(!w.isV2LayoutModified());
+        MainWindow reopened;
+        configure(reopened);
+        QSignalSpy loaded(&reopened, &MainWindow::v2LoadFinished);
+        reopened.openV2Project(project.path(), editorTrustPath());
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 20000);
+        QVERIFY(loaded.first().first().toBool());
+        QCOMPARE(reopened.v2View()->exportLayout().positions, positions);
+        QVERIFY(!reopened.isV2LayoutModified());
+    }
+
     void buildChainWithLibraryAndPortGestures()
     {
         QTemporaryDir project;
@@ -390,14 +499,14 @@ private slots:
             QVERIFY(preview.takeFirst().first().toBool());
         }
         auto *gv = view->graphicsView();
-        struct Link { int from, output, to, input; };
-        const Link links[] = {{0,0,1,0}, {1,1,2,0}, {2,1,3,0}, {1,2,2,2}, {1,3,2,3}};
+        struct Link { int from, outputRow, to, inputRow; };
+        const Link links[] = {{0,0,1,0}, {1,0,2,0}, {2,0,3,0}, {1,1,2,1}, {1,2,2,2}};
         for (auto link : links) {
             auto *from = dynamic_cast<QGraphicsRectItem *>(nodeItemForIndex(gv->scene(), link.from));
             auto *to = nodeItemForIndex(gv->scene(), link.to);
             QVERIFY(from && to);
-            const auto a = from->mapToScene(QPointF(from->rect().width(), 118 + 40 * link.output));
-            const auto b = to->mapToScene(QPointF(0, 118 + 40 * link.input));
+            const auto a = from->mapToScene(QPointF(from->rect().width(), expectedPortY(link.outputRow)));
+            const auto b = to->mapToScene(QPointF(0, expectedPortY(link.inputRow)));
             view->setViewportState((a + b) / 2, 0.75);
             QCoreApplication::processEvents();
             const QPoint start = gv->mapFromScene(a), end = gv->mapFromScene(b);
@@ -423,6 +532,258 @@ private slots:
         reopened.openV2Project(project.path(), editorTrustPath());
         QTRY_VERIFY_WITH_TIMEOUT(reopened.isV2GenerationAvailable(), 20000);
         QCOMPARE(reopened.v2View()->exportLayout().positions, positions);
+    }
+
+    void rejectedConnectionsSayWhy_data()
+    {
+        QTest::addColumn<QStringList>("from");
+        QTest::addColumn<QStringList>("to");
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<QString>("reason");
+        QTest::newRow("text to number") << QStringList{"logic", "message-out"} << QStringList{"page", "count-in"} << "EDGE_TYPE"
+            << "These ports carry different types of data. Connect ports of the same type.";
+        QTest::newRow("data to execution") << QStringList{"logic", "message-out"} << QStringList{"page", "flow-in"} << "EDGE_KIND"
+            << "Connect execution ports to execution ports and data ports to data ports.";
+        QTest::newRow("second connection") << QStringList{"start", "flow-out"} << QStringList{"page", "flow-in"} << "PORT_CARDINALITY"
+            << "This port has as many connections as it allows. Delete one before adding another.";
+    }
+
+    void rejectedConnectionsSayWhy()
+    {
+        QFETCH(QStringList, from);
+        QFETCH(QStringList, to);
+        QFETCH(QString, code);
+        QFETCH(QString, reason);
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        MainWindow w;
+        QVERIFY(createProject(w, project.path()));
+        QVERIFY(applyTopology(w, {addNode("start", "start"), addNode("logic", "logic-module"), addNode("page", "ui-page"),
+                                  addEdge("flow", {"start", "flow-out"}, {"logic", "flow-in"})}));
+        QVERIFY(!applyTopology(w, {addEdge("wrong", from, to)}));
+        auto *message = w.findChild<QLabel *>("v2EditorError");
+        QVERIFY(message && message->isVisible());
+        QVERIFY2(message->text().contains(reason), qPrintable(message->text()));
+        QVERIFY(!message->text().contains(code));
+
+        // The check code moves to Developer information instead of disappearing.
+        auto *details = w.findChild<QPlainTextEdit *>("v2Diagnostics");
+        QVERIFY(details && !details->isVisible());
+        w.findChild<QAbstractButton *>("v2DeveloperInfo")->setChecked(true);
+        QVERIFY(details->isVisible());
+        QVERIFY2(details->toPlainText().contains(code), qPrintable(details->toPlainText()));
+        w.setTheme(EditorTheme::Theme::Dark);
+        QVERIFY(details->toPlainText().contains(code));
+        w.setTheme(EditorTheme::Theme::Light);
+        // The next accepted change makes it outdated.
+        QVERIFY(applyTopology(w, {addEdge("text", {"logic", "message-out"}, {"page", "message-in"})}));
+        QVERIFY(!details->toPlainText().contains(code));
+    }
+
+    void failedChecksNameTheCause_data()
+    {
+        QTest::addColumn<QStringList>("steps");
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<QString>("reason");
+        const QString page = "Keep one page and connect it directly before the End node, then press F5.";
+        QTest::newRow("page before logic") << QStringList{"start", "ui-page", "logic-module", "end"} << "QT_UI_PAGE_NOT_TERMINAL" << page;
+        QTest::newRow("two pages") << QStringList{"start", "ui-page", "ui-page", "end"} << "QT_UI_PAGE_COUNT" << page;
+        QTest::newRow("no logic") << QStringList{"start", "ui-page", "end"} << "QT_DATA_INPUT_UNBOUND"
+            << "Connect the input to a matching output of the previous step. If it has none, put a logic module in between.";
+    }
+
+    void failedChecksNameTheCause()
+    {
+        QFETCH(QStringList, steps);
+        QFETCH(QString, code);
+        QFETCH(QString, reason);
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        MainWindow w;
+        QVERIFY(createProject(w, project.path()));
+        QJsonArray edits;
+        for (int i = 0; i < steps.size(); ++i) edits << addNode("n" + QString::number(i), steps.at(i));
+        for (int i = 1; i < steps.size(); ++i)
+            edits << addEdge("e" + QString::number(i), {"n" + QString::number(i - 1), "flow-out"}, {"n" + QString::number(i), "flow-in"});
+        QVERIFY(applyTopology(w, edits));
+        QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+        w.findChild<QAction *>("saveAndCheckAction")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(!checked.first().first().toBool());
+        QCOMPARE(w.findChild<QLabel *>("v2OperationStatus")->text(), "Check failed: " + reason);
+        const auto details = w.findChild<QPlainTextEdit *>("v2Diagnostics")->toPlainText();
+        QVERIFY2(details.contains(code), qPrintable(details));
+    }
+
+    void failedSavePointsToTheFile()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("Only Windows refuses to replace a file that another program holds open.");
+#endif
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        MainWindow w;
+        QVERIFY(createProject(w, project.path()));
+        QVERIFY(applyTopology(w, {addNode("start", "start")}));
+        QFile held(project.filePath("blueprint.json"));
+        QVERIFY(held.open(QIODevice::ReadOnly));
+        QSignalSpy saved(&w, &MainWindow::v2SaveFinished);
+        QVERIFY(w.saveProject());
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 25000);
+        QVERIFY(!saved.first().first().toBool());
+        const auto status = w.findChild<QLabel *>("v2OperationStatus")->text();
+        QVERIFY2(status.contains("close other programs that use the project file"), qPrintable(status));
+        QVERIFY(w.isV2SemanticModified());
+    }
+
+    void newProjectShowsWhatToAddAndKeepsTheNextStepVisible()
+    {
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        MainWindow w;
+        QVERIFY(createProject(w, project.path()));
+        auto *next = w.findChild<QLabel *>("workflowNextStep");
+        QVERIFY(next);
+        // Status bar messages stay until the next one. They must not cover the next step.
+        QVERIFY(!w.statusBar()->currentMessage().isEmpty());
+        QVERIFY(next->isVisible() && next->width() > 1);
+        // The message names the repair. The label stays short, so both fit side by side.
+        QCOMPARE(next->text(), "Next: Save and check (F5)");
+        QCOMPARE(next->toolTip(), w.statusBar()->currentMessage());
+        // An empty canvas is a start, not a failed check.
+        QCOMPARE(w.statusBar()->currentMessage(),
+                 "Keep one Start and one End node, connect the steps and press F5.");
+        auto *operation = w.findChild<QLabel *>("v2OperationStatus");
+        QVERIFY(operation && !operation->text().contains("Check failed"));
+        auto *check = w.findChild<QAction *>("saveAndCheckAction");
+        QVERIFY(check && check->isEnabled());
+        QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+        check->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(!checked.first().first().toBool());
+        QVERIFY(operation->text().contains("Check failed"));
+        QVERIFY(operation->text().contains("F5"));
+    }
+
+    void diskChangedDuringCheckKeepsReloadAdvice()
+    {
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        copyQtProject(project);
+        MainWindow w;
+        configure(w);
+        QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+        w.show();
+        w.openV2Project(project.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(checked.takeFirst().first().toBool());
+
+        const auto file = project.filePath("blueprint.json");
+        const auto changed = readBytes(file) + "\n";
+        auto *check = w.findChild<QAction *>("saveAndCheckAction");
+        QVERIFY(check && check->isEnabled());
+        check->trigger();
+        // Change the file after the preflight, before Qt can deliver the compile reply.
+        QCOMPARE(checked.size(), 0);
+        writeBytes(file, changed);
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(!checked.first().first().toBool());
+        QVERIFY(!w.isV2GenerationAvailable());
+        QVERIFY(w.v2CompileError().contains("Explicitly reload"));
+        const auto message = w.statusBar()->currentMessage();
+        QVERIFY2(message.contains(w.v2CompileError()), qPrintable(message));
+        auto *status = w.findChild<QLabel *>("v2OperationStatus");
+        QVERIFY(status && status->text().contains(w.v2CompileError()));
+        QCOMPARE(readBytes(file), changed);
+    }
+
+    void finishedBuildThatCannotRunSaysWhatToChange_data()
+    {
+        QTest::addColumn<bool>("multiConfig");
+        QTest::newRow("multi-config") << true;
+        QTest::newRow("missing executable") << false;
+    }
+
+    void finishedBuildThatCannotRunSaysWhatToChange()
+    {
+        QFETCH(bool, multiConfig);
+        QTemporaryDir project, output;
+        QVERIFY(project.isValid() && output.isValid());
+        copyQtProject(project);
+        MainWindow w;
+        QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+        configure(w);
+        w.show();
+        w.openV2Project(project.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(checked.first().first().toBool());
+        auto *run = w.findChild<QAction *>("runGeneratedAction");
+        auto *next = w.findChild<QLabel *>("workflowNextStep");
+        auto *runtime = w.findChild<RuntimeLauncher *>();
+        QVERIFY(run && next && runtime);
+        QCOMPARE(run->toolTip(), "Build this project before running it");
+
+        // A multi-config build needs different advice from a missing single-config executable.
+        BuildRequest request;
+        request.sourceDirectory = output.filePath("generated-project");
+        request.buildDirectory = output.filePath("build");
+        QVERIFY(QDir().mkpath(request.sourceDirectory) && QDir().mkpath(request.buildDirectory));
+        writeBytes(request.sourceDirectory + "/CMakeLists.txt", "project(GeneratedBlueprint)\n");
+        writeBytes(request.buildDirectory + "/CMakeCache.txt",
+                   "CMAKE_HOME_DIRECTORY:INTERNAL=" + request.sourceDirectory.toUtf8()
+                   + "\nCMAKE_PROJECT_NAME:STATIC=GeneratedBlueprint\n"
+                   + (multiConfig ? "CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n" : "CMAKE_GENERATOR:INTERNAL=Ninja\n"));
+        BuildResult built;
+        built.success = built.configureStarted = built.buildStarted = true;
+        built.configureExitCode = built.buildExitCode = 0;
+        QVERIFY(!runtime->recordBuild(request, built));
+        emit w.findChild<BuildService *>()->finished(built);
+        QVERIFY(!run->isEnabled());
+        auto *summary = w.findChild<QLabel *>("buildProjectSummary");
+        QVERIFY(summary);
+        if (multiConfig) {
+            QVERIFY2(run->toolTip().contains("Set the generator to Ninja"), qPrintable(run->toolTip()));
+            QCOMPARE(next->text(), "Next: Export, or rebuild with Ninja to run it here");
+        } else {
+            QVERIFY2(run->toolTip().contains("Could not verify generated_app"), qPrintable(run->toolTip()));
+            QVERIFY2(!next->text().contains("Ninja"), qPrintable(next->text()));
+            QVERIFY(!summary->text().contains("Ninja"));
+        }
+
+        // The advice belongs to that build only, including all visible labels.
+        w.findChild<QLineEdit *>("buildDirectoryEdit")->setText(output.filePath("another"));
+        QVERIFY(runtime->unavailableReason().isEmpty());
+        QCOMPARE(run->toolTip(), "Build this project before running it");
+        QVERIFY(!next->text().contains("Ninja"));
+        QVERIFY(!next->toolTip().contains("Ninja"));
+        QVERIFY(!summary->text().contains("Ninja"));
+    }
+
+    void newProjectSuggestsAUsableParentFolder()
+    {
+        QTemporaryDir projects;
+        QVERIFY(projects.isValid());
+        MainWindow w;
+        configure(w);
+        const auto suggestion = [&w] {
+            QString text;
+            QTimer::singleShot(0, &w, [&] {
+                auto *dialog = w.findChild<BlueprintV2ProjectDialog *>();
+                QVERIFY(dialog);
+                text = dialog->directory();
+                dialog->reject();
+            });
+            w.findChild<QAction *>("newV2ProjectAction")->trigger();
+            return text;
+        };
+        const auto documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+        const auto fallback = ProjectPaths::check(documents, "unused-name").isEmpty() ? documents : QString();
+        QCOMPARE(suggestion(), fallback);
+        // A folder that was removed since then is no use.
+        EditorChrome::recentDirectories(projects.filePath("removed/first"));
+        QCOMPARE(suggestion(), fallback);
+        EditorChrome::recentDirectories(projects.filePath("second"));
+        QCOMPARE(suggestion(), projects.path());
     }
 
     void createProjectPopulatesCatalogAndRejectsNonEmptyDirectory()
@@ -594,20 +955,18 @@ private slots:
                      QStringLiteral("org.fresh/matching"));
         }
 
-        // 3) Stale async catalog must NOT populate state after exiting v2 mode.
+        // Closing the window must cancel a pending catalog request.
         {
             QFile::remove(runtime.filePath(QStringLiteral("catalog-count.txt")));
-            MainWindow w;
-            w.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), wrapperPath);
-            QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
-            QSignalSpy cataloged(&w, &MainWindow::v2CatalogFinished);
-            w.openV2Project(projectA.path(), editorTrustPath());
+            auto w = std::make_unique<MainWindow>();
+            w->setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), wrapperPath);
+            QSignalSpy loaded(w.get(), &MainWindow::v2LoadFinished);
+            QSignalSpy cataloged(w.get(), &MainWindow::v2CatalogFinished);
+            w->openV2Project(projectA.path(), editorTrustPath());
             QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
-            w.exitV2Mode();
-            QVERIFY(!w.isV2Mode());
+            w.reset();
             QTest::qWait(550);
             QCOMPARE(cataloged.size(), 0);
-            QVERIFY(w.v2CatalogNodes().isEmpty());
         }
     }
 
@@ -702,7 +1061,7 @@ private slots:
         QVERIFY(editViaDialog(w, [](QDialog *dialog) {
             auto *nameProp = findPropertyEdit(dialog, QStringLiteral("name"));
             if (!nameProp) return false;
-            nameProp->setText(QStringLiteral("\"ResultStable\""));
+            nameProp->setText(QStringLiteral("ResultStable"));
             return true;
         }));
         QVERIFY(w.isV2SemanticModified());
@@ -726,10 +1085,10 @@ private slots:
             auto *nameProp = findPropertyEdit(dialog, QStringLiteral("name"));
             if (!nameProp) return false;
             seenBeforeSecondEdit = nameProp->text();
-            nameProp->setText(QStringLiteral("\"ResultAfterShift\""));
+            nameProp->setText(QStringLiteral("ResultAfterShift"));
             return true;
         }));
-        QCOMPARE(seenBeforeSecondEdit, QStringLiteral("\"ResultStable\""));
+        QCOMPARE(seenBeforeSecondEdit, QStringLiteral("ResultStable"));
 
         // 4) Add a new node "extra" (inherits declared defaults + override, becomes sourceIndex 3) and connect it.
         // Every input port has at most 1 connection (maxConnections=1).
@@ -757,12 +1116,13 @@ private slots:
             auto *nameProp = findPropertyEdit(dialog, QStringLiteral("name"));
             if (!nameProp) return false;
             seenExtraInitial = nameProp->text();
-            nameProp->setText(QStringLiteral("\"ExtraEdited\""));
+            nameProp->setText(QStringLiteral("ExtraEdited"));
             return true;
         }));
-        QCOMPARE(seenExtraInitial, QStringLiteral("\"ExtraInitial\""));
+        QCOMPARE(seenExtraInitial, QStringLiteral("ExtraInitial"));
 
         // 5) Invalid topology edit (wrong incident edgeIds) must be rejected without mutating accepted state.
+        QVERIFY(!w.isV2LayoutModified());
         const QString beforeReject = w.v2AcceptedSourceText();
         QVERIFY(!applyTopology(w, QJsonArray{QJsonObject{
             {QStringLiteral("kind"), QStringLiteral("remove-node")},
@@ -770,6 +1130,7 @@ private slots:
             {QStringLiteral("edgeIds"), QJsonArray{}} // missing "flow-start-extra"
         }}));
         QCOMPARE(w.v2AcceptedSourceText(), beforeReject);
+        QVERIFY(!w.isV2LayoutModified());
 
         // 6) Save and verify disk JSON reflects every surviving & newly-added property edit.
         QSignalSpy saved(&w, &MainWindow::v2SaveFinished);
@@ -788,6 +1149,65 @@ private slots:
         QCOMPARE(nodes.at(3).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("extra"));
         QCOMPARE(nodes.at(3).toObject().value(QStringLiteral("properties")).toObject().value(QStringLiteral("name")).toString(),
                  QStringLiteral("ExtraEdited"));
+    }
+
+    void missingDataInputCanBeRepairedUndoneAndSaved()
+    {
+        QTemporaryDir projectDir;
+        QVERIFY(projectDir.isValid());
+        auto document = QJsonDocument::fromJson(qtProjectJsonWithEditorLocks()).object();
+        auto edges = document.value("edges").toArray();
+        for (int i = 0; i < edges.size(); ++i) {
+            if (edges.at(i).toObject().value("id") == "data-message") {
+                edges.removeAt(i);
+                break;
+            }
+        }
+        document.insert(QStringLiteral("edges"), edges);
+        const auto path = projectDir.filePath(QStringLiteral("blueprint.json"));
+        const auto original = QJsonDocument(document).toJson();
+        writeBytes(path, original);
+
+        MainWindow w;
+        configure(w);
+        QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
+        w.openV2Project(projectDir.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 25000);
+        QVERIFY(!compiled.constFirst().at(0).toBool());
+        auto *hint = w.findChild<QLabel *>(QStringLiteral("v2MissingInputHint"));
+        auto *repair = w.findChild<QPushButton *>(QStringLiteral("v2ConnectInputButton"));
+        QVERIFY(hint && !hint->isHidden());
+        QVERIFY(hint->text().contains(QStringLiteral("result.message-in")));
+        QVERIFY(hint->text().contains(QStringLiteral("compute.message-out")));
+        QVERIFY(repair && !repair->isHidden() && repair->isEnabled());
+
+        QSignalSpy previewed(&w, &MainWindow::v2PreviewFinished);
+        repair->click();
+        QTRY_COMPARE_WITH_TIMEOUT(previewed.size(), 1, 25000);
+        QVERIFY(previewed.constFirst().at(0).toBool());
+        QVERIFY(w.canUndoV2());
+        QVERIFY(hint->isHidden() && repair->isHidden());
+        QCOMPARE(readBytes(path), original);
+
+        w.undoV2();
+        QVERIFY(!w.isV2SemanticModified());
+        QVERIFY(!w.canUndoV2() && w.canRedoV2());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 2, 25000);
+        QVERIFY(!compiled.at(1).at(0).toBool());
+        QVERIFY(!hint->isHidden() && !repair->isHidden());
+
+        w.redoV2();
+        QVERIFY(w.isV2SemanticModified());
+        QVERIFY(hint->isHidden() && repair->isHidden());
+        QSignalSpy saved(&w, &MainWindow::v2SaveFinished);
+        QVERIFY(w.saveProject());
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 25000);
+        QVERIFY(saved.constFirst().at(0).toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 3, 25000);
+        QVERIFY(compiled.at(2).at(0).toBool());
+        QVERIFY(hint->isHidden() && repair->isHidden());
+        QCOMPARE(QJsonDocument::fromJson(readBytes(path)).object().value("edges").toArray().size(),
+                 edges.size() + 1);
     }
 
     void groupedTransactionUndoRedoAndSaveCheckpoint()
@@ -842,23 +1262,36 @@ private slots:
         QVERIFY(editViaDialog(w, [](QDialog *dialog) {
             auto *nameProp = findPropertyEdit(dialog, QStringLiteral("name"));
             if (!nameProp) return false;
-            nameProp->setText(QStringLiteral("\"ExtraV2\""));
+            nameProp->setText(QStringLiteral("ExtraV2"));
             return true;
         }));
-        // Tx4: remove "extra" + its incident edge as ONE grouped transaction
-        QVERIFY(applyTopology(w, QJsonArray{QJsonObject{
-            {QStringLiteral("kind"), QStringLiteral("remove-node")},
-            {QStringLiteral("nodeId"), QStringLiteral("extra")},
-            {QStringLiteral("edgeIds"), QJsonArray{QStringLiteral("extra-data")}}
-        }}));
+        // Tx4: remove a node, its incident edge and an independently selected edge together.
+        const QString beforeDelete = w.v2AcceptedSourceText();
+        selectSourceIndex(w, 4);
+        auto *canvas = w.v2View()->graphicsView();
+        for (auto *item : canvas->scene()->items()) {
+            if (item->data(1).toString() == QStringLiteral("flow-start")
+                && item->flags().testFlag(QGraphicsItem::ItemIsSelectable))
+                item->setSelected(true);
+        }
+        QCOMPARE(w.v2View()->selectedEdgeIds(), QStringList{QStringLiteral("flow-start")});
+        QSignalSpy previewed(&w, &MainWindow::v2PreviewFinished);
+        {
+            PromptDriver confirm({QMessageBox::AcceptRole});
+            QTest::keyClick(canvas, Qt::Key_Delete);
+            QCOMPARE(confirm.seen, 1);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(previewed.size(), 1, 25000);
+        QVERIFY(previewed.first().first().toBool());
         QVERIFY(!w.v2AcceptedSourceText().contains(QStringLiteral("\"extra\"")));
+        QVERIFY(!w.v2AcceptedSourceText().contains(QStringLiteral("\"extra-data\"")));
+        QVERIFY(!w.v2AcceptedSourceText().contains(QStringLiteral("\"flow-start\"")));
         QVERIFY(w.canUndoV2());
         QVERIFY(!w.canRedoV2());
 
-        // Single undo reverts grouped Tx4 (restoring both node "extra" with "ExtraV2" AND edge "extra-data").
+        // A single undo restores the exact document, including both deleted edges.
         emit w.v2View()->undoRequested();
-        QVERIFY(w.v2AcceptedSourceText().contains(QStringLiteral("\"ExtraV2\"")));
-        QVERIFY(w.v2AcceptedSourceText().contains(QStringLiteral("\"extra-data\"")));
+        QCOMPARE(w.v2AcceptedSourceText(), beforeDelete);
         QVERIFY(w.canRedoV2());
 
         // Undo Tx3, Tx2, Tx1 back to initial saved state -> clean & re-compiles!
@@ -1010,7 +1443,9 @@ private slots:
         QVERIFY(w.isV2SemanticModified());
         QVERIFY(w.canUndoV2());
         QCOMPARE(readBytes(blueprintFile), externalBytes);
-        QVERIFY(w.findChild<QLabel *>(QStringLiteral("v2OperationStatus"))->text().contains(QStringLiteral("CONFLICT")));
+        const auto message = w.findChild<QLabel *>(QStringLiteral("v2OperationStatus"))->text();
+        QVERIFY2(message.contains(QStringLiteral("Save a copy")) && !message.contains(QStringLiteral("CONFLICT")),
+                 qPrintable(message));
     }
 
     void staleCompileGenerationReviewAndMismatchedWorkspaceBlocked()
@@ -1027,11 +1462,11 @@ private slots:
                 return client;
             });
             configure(w);
-            w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspaceDir.path());
             QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
             QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
             w.openV2Project(projectDir.path(), editorTrustPath());
             QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+            w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(workspaceDir.path());
             QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 25000);
             QVERIFY(compiled.constFirst().at(0).toBool());
 
@@ -1065,11 +1500,11 @@ private slots:
                 return new FakeQtCandidateClient(parent);
             });
             configure(w);
-            w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(wsA.path());
             QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
             QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
             w.openV2Project(projectDir.path(), editorTrustPath());
             QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+            w.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"))->setText(wsA.path());
             QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 25000);
             QVERIFY(compiled.constFirst().at(0).toBool());
 
@@ -1107,7 +1542,7 @@ private slots:
             QVERIFY(!QFileInfo::exists(blockedBuild));
 
             w.findChild<QAction *>(QStringLiteral("toolbarExportAction"))->trigger();
-            QVERIFY(buildLog->toPlainText().contains(QStringLiteral("Export failed: Generated workspace")));
+            QTRY_VERIFY(buildLog->toPlainText().contains(QStringLiteral("Export failed: Generated workspace")));
             QVERIFY(QDir(blockedExport).isEmpty());
 
             selectSourceIndex(w, 1);
@@ -1184,40 +1619,56 @@ private slots:
         QVERIFY(w.findChild<QLabel *>(QStringLiteral("v2OperationStatus"))->text().contains(QStringLiteral("SHA-256")));
     }
 
-    void schema1EditDuringInFlightCreateBlocksSwitchAndPreservesChanges()
+    void projectRequestsBlockWorkspaceActions()
     {
-        QTemporaryDir dirA, dirB, legacyDir;
-        QVERIFY(dirA.isValid() && dirB.isValid() && legacyDir.isValid());
-        const QJsonObject registry = editorTrustRegistry();
-
+        QTemporaryDir source, target;
+        QVERIFY(source.isValid() && target.isValid());
+        copyQtProject(source);
         MainWindow w;
         configure(w);
+        w.show();
+        const auto busy = [&] {
+            for (auto name : {"newV2ProjectAction", "openV2ProjectAction", "saveProjectAsAction",
+                              "toolbarBuildAction", "toolbarExportAction"}) {
+                const auto *action = w.findChild<QAction *>(name);
+                if (!action || action->isEnabled()) return false;
+            }
+            return true;
+        };
         QSignalSpy created(&w, &MainWindow::v2CreateFinished);
-
-        // 1) Schema 1 document edit while async create is in flight must reject switch without losing edits.
-        w.createV2Project(dirA.path(), QStringLiteral("race-doc"), QStringLiteral("Race Doc"),
-                          QStringLiteral("org.blueprint.qt/widgets"), registry);
-        QVERIFY(w.addNodeOfType(NodeType::Start));
-        const BlueprintDocument expectedDoc = w.document();
+        w.createV2Project(target.path(), "busy", "Busy", "org.blueprint.qt/widgets", editorTrustRegistry());
+        QVERIFY(busy());
         QTRY_COMPARE_WITH_TIMEOUT(created.size(), 1, 25000);
-        QVERIFY(!created.constFirst().at(0).toBool());
-        QVERIFY(!w.isV2Mode());
-        QCOMPARE(w.document(), expectedDoc);
-        QVERIFY(w.isModified());
+        QVERIFY(created.first().first().toBool());
+        QVERIFY(w.findChild<QAction *>("openV2ProjectAction")->isEnabled());
+        w.openV2Project(source.path(), editorTrustPath());
+        QVERIFY(busy());
+        QVERIFY(w.close());
+        QVERIFY(!w.isVisible());
+    }
 
-        // 2) Schema 1 layout-only move while async create is in flight must also reject switch and keep position.
-        QVERIFY(w.saveProjectAs(legacyDir.path()));
-        QVERIFY(!w.isModified());
-        const QString nodeId = w.document().nodes.constFirst().id;
-        const QPointF movedPos = w.scene()->nodePosition(nodeId) + QPointF(120.0, 80.0);
-        w.createV2Project(dirB.path(), QStringLiteral("race-layout"), QStringLiteral("Race Layout"),
-                          QStringLiteral("org.blueprint.qt/widgets"), registry);
-        QVERIFY(w.scene()->moveNode(nodeId, movedPos));
-        QTRY_COMPARE_WITH_TIMEOUT(created.size(), 2, 25000);
-        QVERIFY(!created.at(1).at(0).toBool());
+    void emptyEditorRejectsLegacyProjectWithoutWriting()
+    {
+        QTemporaryDir old;
+        QVERIFY(old.isValid());
+        const auto file = old.filePath("blueprint.json");
+        const QByteArray bytes = R"({"schemaVersion":1,"nodes":[],"edges":[]})";
+        writeBytes(file, bytes);
+        writeBytes(old.filePath("layout.json"), "legacy-layout");
+        MainWindow w;
+        configure(w);
+        w.show();
         QVERIFY(!w.isV2Mode());
-        QVERIFY(w.isModified());
-        QCOMPARE(w.scene()->nodePosition(nodeId), movedPos);
+        QVERIFY(w.v2View()->isVisible());
+        QVERIFY(!w.findChild<QAction *>("generateLegacyModuleAction"));
+        QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+        w.openV2Project(old.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+        QVERIFY(!loaded.first().first().toBool());
+        QVERIFY(!w.isV2Mode());
+        QVERIFY(!w.saveProjectAs(old.path()));
+        QCOMPARE(readBytes(file), bytes);
+        QCOMPARE(readBytes(old.filePath("layout.json")), QByteArray("legacy-layout"));
     }
 
     void saveAsCopiesCleanLayoutAndProtectsExistingTarget_data()
@@ -1323,18 +1774,27 @@ private slots:
         graphics->centerOn(item->sceneBoundingRect().center());
         QCoreApplication::processEvents();
         const QPointF beforePos = w.v2View()->nodePosition(0);
-        const QPoint start = graphics->mapFromScene(item->sceneBoundingRect().center());
-        const QPoint end = start + QPoint(80, 50);
-
         QSignalSpy savedAs(&w, &MainWindow::v2SaveAsFinished);
         QVERIFY(w.saveProjectAs(targetDir.path()));
-        // Immediately move node synchronously while save-as is still in flight.
-        QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        // Save As can relayout the viewport. Resolve the hit point after starting
+        // the write and dispatch the drag without pumping queued completion events.
+        const QPoint start = graphics->mapFromScene(item->sceneBoundingRect().center());
+        const QPoint end = start + QPoint(80, 50);
+        QVERIFY(graphics->viewport()->rect().contains(start));
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(start),
+                          QPointF(graphics->viewport()->mapToGlobal(start)),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(graphics->viewport(), &press);
+        QCOMPARE(graphics->scene()->mouseGrabberItem(), item);
         QMouseEvent move(QEvent::MouseMove, QPointF(end),
                          QPointF(graphics->viewport()->mapToGlobal(end)),
                          Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(graphics->viewport(), &move);
-        QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, end);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(end),
+                            QPointF(graphics->viewport()->mapToGlobal(end)),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(graphics->viewport(), &release);
+        QVERIFY(savedAs.isEmpty());
         const QPointF movedPos = w.v2View()->nodePosition(0);
         QVERIFY(qAbs(movedPos.x() - beforePos.x()) > 1.0 || qAbs(movedPos.y() - beforePos.y()) > 1.0);
 
@@ -1406,22 +1866,20 @@ private slots:
             QCOMPARE(w.v2AcceptedSourceText(), prevSource);
         }
 
-        // 2) Active Schema 1 project must also remain untouched when load returns a forged result.sha256.
+        // 2) Empty editor must also remain untouched when load returns a forged result.sha256.
         {
             MainWindow w;
-            QVERIFY(w.addNodeOfType(NodeType::Start));
-            const BlueprintDocument expectedDoc = w.document();
             w.setV2ReaderConfiguration(QStringLiteral(V2_NODE_EXECUTABLE), forgedLoadPath);
             QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
             w.openV2Project(projectB.path(), editorTrustPath());
             QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
             QVERIFY(!loaded.constFirst().at(0).toBool());
             QVERIFY(!w.isV2Mode());
-            QCOMPARE(w.document(), expectedDoc);
+            QVERIFY(w.projectDirectory().isEmpty());
         }
     }
 
-    void multiUnitGuardAndSchema1Preserved()
+    void multiUnitGuardAndLegacyFilePreserved()
     {
         QTemporaryDir multiDir, legacyDir;
         QVERIFY(multiDir.isValid() && legacyDir.isValid());
@@ -1430,15 +1888,6 @@ private slots:
 
         MainWindow w;
         configure(w);
-        // Schema 1 editing, undo/redo, save/open remain intact.
-        QVERIFY(w.addNodeOfType(NodeType::Start));
-        QCOMPARE(w.document().nodes.size(), 1);
-        w.findChild<QAction *>(QStringLiteral("menuUndoAction"))->trigger();
-        QCOMPARE(w.document().nodes.size(), 0);
-        w.findChild<QAction *>(QStringLiteral("menuRedoAction"))->trigger();
-        QCOMPARE(w.document().nodes.size(), 1);
-        QVERIFY(w.saveProjectAs(legacyDir.path()));
-        QVERIFY(!w.isModified());
 
         // Multi-unit v2 project keeps P1.2D scalar editing working while blocking P2D topology edits.
         QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
@@ -1454,10 +1903,373 @@ private slots:
         }}));
         QVERIFY(!w.isV2SemanticModified());
 
-        // Return to Schema 1 restores legacy project cleanly.
-        w.exitV2Mode();
-        QVERIFY(!w.isV2Mode());
-        QCOMPARE(w.document().nodes.size(), 1);
+        const auto legacy = legacyDir.filePath("blueprint.json");
+        const QByteArray bytes = R"({"schemaVersion":1,"nodes":[],"edges":[]})";
+        writeBytes(legacy, bytes);
+        const auto original = w.projectDirectory();
+        w.openV2Project(legacyDir.path());
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 2, 25000);
+        QVERIFY(!loaded.last().first().toBool());
+        QCOMPARE(w.projectDirectory(), original);
+        QCOMPARE(readBytes(legacy), bytes);
+    }
+
+    void workflowGuidanceProductizedErrorsAndInspection()
+    {
+        using namespace WorkflowGuidance;
+        QVERIFY(errorHint("QT_START_NODE_COUNT").contains("Start and one End"));
+        QVERIFY(errorHint("CONTROL_FLOW_DISCONNECTED").contains("Connect all steps"));
+        QVERIFY(errorHint("QT_UI_PAGE_NOT_TERMINAL").contains("one page"));
+        QVERIFY(errorHint("EDGE_KIND").contains("execution ports"));
+        QVERIFY(errorHint("EDGE_TYPE").contains("same type"));
+        QVERIFY(errorHint("EDGE_CROSS_UNIT").contains("same unit"));
+        QVERIFY(errorHint("QT_DATA_EDGE_TYPE_MISMATCH").contains("matching output"));
+        QVERIFY(errorHint("PORT_CARDINALITY").contains("as many connections"));
+        QVERIFY(errorHint("READ_ONLY").contains("writable folder"));
+        QVERIFY(errorHint("NOT_WRITABLE").contains("Copy it to a writable folder"));
+        QVERIFY(errorHint("CREDENTIAL_UNAVAILABLE").contains("AI Settings"));
+        QVERIFY(errorHint("AI_NOT_CONFIGURED").contains("AI Settings"));
+        QVERIFY(errorHint("WORKSPACE_MISMATCH").contains("original workspace"));
+        QVERIFY(errorHint("SOURCE_NOT_GENERATED").contains("No generated source"));
+        QVERIFY(errorHint("WORKSPACE_EMPTY").contains("No generated source"));
+        QVERIFY(errorHint("REVIEW_PENDING").contains("without sending a new AI request"));
+        QVERIFY(errorHint("REVIEW_REJECTED").contains("unfinished modules"));
+        QVERIFY(errorHint("SOMETHING_ELSE").contains("Check the project file"));
+
+        BlueprintDocument document;
+        document.projectId = QStringLiteral("guide");
+        document.projectName = QStringLiteral("Guide");
+        document.target = QStringLiteral("org.blueprint.qt/widgets");
+        BlueprintNode module;
+        module.id = QStringLiteral("m1");
+        module.type = NodeType::LogicModule;
+        module.name = QStringLiteral("Compute");
+        document.nodes.append(module);
+
+        const auto empty = inspectWorkspace({}, document, QStringLiteral("v2:id"), false);
+        QCOMPARE(empty.kind, WorkspaceKind::EmptyPath);
+        QVERIFY(empty.technicalDetail.contains("WORKSPACE_EMPTY"));
+        const auto invalid = inspectWorkspace(QDir::tempPath(), document, QStringLiteral("v2:id"),
+                                             false, QStringLiteral("Choose a valid workspace"),
+                                             QStringLiteral("PATH_OVERLAP: x"));
+        QCOMPARE(invalid.kind, WorkspaceKind::InvalidPath);
+        QVERIFY(invalid.technicalDetail.contains("WORKSPACE_INVALID"));
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        const auto missing = inspectWorkspace(workspace.filePath(QStringLiteral("not-created")),
+                                             document, QStringLiteral("v2:id"), true);
+        QCOMPARE(missing.kind, WorkspaceKind::NotGenerated);
+        QVERIFY(missing.technicalDetail.contains("SOURCE_NOT_GENERATED"));
+
+        QDir(workspace.path()).mkpath(QStringLiteral("generated-project/src/contracts"));
+        const QByteArray source = BlueprintSerializer::toJson(document);
+        const QString digest = WorkspaceIo::sha256(source);
+        writeBytes(workspace.filePath(QStringLiteral("generated-project/src/contracts/source-blueprint.json")), source);
+        const auto writeManifest = [&](const QJsonObject &batches, const QJsonArray &modules = QJsonArray{QStringLiteral("m1")}) {
+            const QJsonObject manifest{
+                {QStringLiteral("version"), 2},
+                {QStringLiteral("blueprintSha256"), digest},
+                {QStringLiteral("modules"), modules},
+                {QStringLiteral("protectedFiles"), QJsonObject{{QStringLiteral("src/contracts/source-blueprint.json"), digest}}},
+                {QStringLiteral("batches"), batches},
+                {QStringLiteral("files"), QJsonObject{}}};
+            writeBytes(workspace.filePath(QStringLiteral("generation-manifest.json")),
+                       QJsonDocument(manifest).toJson(QJsonDocument::Compact));
+        };
+        writeManifest({});
+        const auto fresh = inspectWorkspace(workspace.path(), document, QStringLiteral("v2:id"), true);
+        QCOMPARE(fresh.kind, WorkspaceKind::IncompleteModules);
+        QCOMPARE(fresh.remainingModules, 1);
+        QCOMPARE(fresh.blockedModules, 0);
+
+        const QString hash(64, QLatin1Char('a'));
+        const QString candidatePath = QStringLiteral("src/modules/m1/implementation/a.cpp");
+        writeManifest(QJsonObject{{QStringLiteral("gen1"), QJsonObject{
+            {QStringLiteral("nodeId"), QStringLiteral("m1")},
+            {QStringLiteral("model"), QStringLiteral("test")},
+            {QStringLiteral("summary"), QString()},
+            {QStringLiteral("promptSha256"), hash},
+            {QStringLiteral("state"), QStringLiteral("active")},
+            {QStringLiteral("files"), QJsonObject{{candidatePath, QJsonObject{
+                {QStringLiteral("sha256"), hash},
+                {QStringLiteral("baselineSha256"), QString()},
+                {QStringLiteral("state"), QStringLiteral("pending")}}}}}}}});
+        const auto blockedBatch = inspectWorkspace(workspace.path(), document, QStringLiteral("v2:id"), true);
+        QCOMPARE(blockedBatch.kind, WorkspaceKind::ReviewBlocked);
+        QCOMPARE(blockedBatch.blockedModules, 1);
+        QCOMPARE(blockedBatch.remainingModules, 0);
+        QVERIFY(blockedBatch.userDetail.contains("missing its review"));
+        QVERIFY(blockedBatch.technicalDetail.contains("REVIEW_BLOCKED"));
+
+        writeManifest({}, QJsonArray{});
+        const auto blockedInvalid = inspectWorkspace(workspace.path(), document, QStringLiteral("v2:id"), true);
+        QCOMPARE(blockedInvalid.kind, WorkspaceKind::ReviewBlocked);
+        QCOMPARE(blockedInvalid.blockedModules, 1);
+        QVERIFY(blockedInvalid.userDetail.contains("unavailable or outdated"));
+
+        Input base;
+        base.v2Mode = true;
+        base.writable = true;
+        base.compiledReady = true;
+        base.hasAiModules = true;
+        base.workspace.totalModules = 2;
+
+        Input blocked = base;
+        blocked.workspace = blockedBatch;
+        const auto blockedHint = evaluate(blocked);
+        QCOMPARE(blockedHint.phase, Phase::ReviewBlocked);
+        QVERIFY(blockedHint.statusText.contains("blocked"));
+        QVERIFY(blockedHint.nextStepLabel.contains("new empty workspace"));
+        QVERIFY(!blockedHint.nextStepLabel.contains("Open Generation plan to generate remaining"));
+        QVERIFY(blockedHint.statusTooltip.contains("REVIEW_BLOCKED"));
+
+        Input setup = base;
+        setup.workspace = missing;
+        setup.aiConfig.state = AiConfigState::MissingCredential;
+        setup.aiConfig.userDetail = QStringLiteral("Enter a session API key in AI Settings before generating (local F5 checks are free), or try the offline example.");
+        setup.aiConfig.technicalDetail = QStringLiteral("CREDENTIAL_UNAVAILABLE: session key missing");
+        const auto aiHint = evaluate(setup);
+        QCOMPARE(aiHint.phase, Phase::AiSetupRequired);
+        QCOMPARE(aiHint.statusText, QStringLiteral("AI not configured"));
+        QVERIFY(aiHint.nextStepLabel.contains("Configure AI Settings"));
+        QVERIFY(aiHint.statusTooltip.contains("CREDENTIAL_UNAVAILABLE"));
+
+        Input localOnly = setup;
+        localOnly.hasAiModules = false;
+        localOnly.aiConfig = {};
+        const auto localHint = evaluate(localOnly);
+        QCOMPARE(localHint.phase, Phase::LocalScaffoldNeeded);
+        QVERIFY(localHint.nextStepLabel.contains("Create local project in Generation plan"));
+        QVERIFY(localHint.nextStepTooltip.contains("without configuring AI"));
+
+        Input wrong = setup;
+        wrong.aiConfig.state = AiConfigState::Ready;
+        wrong.aiConfig.userDetail.clear();
+        wrong.aiConfig.technicalDetail.clear();
+        wrong.workspace.kind = WorkspaceKind::WrongWorkspace;
+        wrong.workspace.userDetail = QStringLiteral("Generated workspace does not match this Blueprint.");
+        wrong.workspace.technicalDetail = QStringLiteral("WORKSPACE_MISMATCH: expected sha256=a, manifest sha256=b, version=2");
+        wrong.canRestoreOriginalWorkspace = true;
+        wrong.restoreTargetVerified = false;
+        const auto unverified = evaluate(wrong);
+        QCOMPARE(unverified.phase, Phase::WorkspaceMismatch);
+        QVERIFY(unverified.nextStepLabel.contains("Restore the original workspace folder"));
+        QVERIFY(!unverified.statusTooltip.contains("paying again"));
+        QVERIFY(unverified.statusTooltip.contains("WORKSPACE_MISMATCH:"));
+        wrong.restoreTargetVerified = true;
+        const auto verified = evaluate(wrong);
+        QVERIFY(verified.nextStepLabel.contains("reuse generated code"));
+        QVERIFY(verified.statusTooltip.contains("without paying again"));
+
+        Input pending = base;
+        pending.workspace.kind = WorkspaceKind::PendingReview;
+        pending.workspace.pendingModules = 1;
+        pending.workspace.acceptedModules = 1;
+        pending.workspace.userDetail = QStringLiteral("1 module(s) awaiting local review.");
+        pending.workspace.technicalDetail = QStringLiteral("REVIEW_PENDING: 1 pending, 1 accepted, 2 total");
+        pending.aiConfig = setup.aiConfig;
+        const auto pendingHint = evaluate(pending);
+        QCOMPARE(pendingHint.phase, Phase::PendingReview);
+        QCOMPARE(pendingHint.statusText, QStringLiteral("Pending review (1)"));
+        QVERIFY(pendingHint.nextStepLabel.contains("no new AI request"));
+        QVERIFY(pendingHint.statusTooltip.contains("without sending a new AI request"));
+        QVERIFY(pendingHint.statusTooltip.contains("REVIEW_PENDING:"));
+
+        Input incomplete = base;
+        incomplete.workspace.kind = WorkspaceKind::IncompleteModules;
+        incomplete.workspace.acceptedModules = 1;
+        incomplete.workspace.remainingModules = 1;
+        incomplete.aiConfig = setup.aiConfig;
+        const auto partialMissingAi = evaluate(incomplete);
+        QCOMPARE(partialMissingAi.phase, Phase::AiSetupRequired);
+        QVERIFY(partialMissingAi.nextStepLabel.contains("Configure AI Settings to generate remaining modules"));
+        QVERIFY(partialMissingAi.statusTooltip.contains("Only unfinished modules need AI; accepted code is reused."));
+        incomplete.aiConfig = {};
+        const auto partial = evaluate(incomplete);
+        QCOMPARE(partial.phase, Phase::IncompleteModules);
+        QCOMPARE(partial.statusText, QStringLiteral("1/2 modules accepted"));
+        QCOMPARE(partial.nextStepLabel, QStringLiteral("Open Generation plan to generate remaining modules"));
+        QVERIFY(partial.nextStepTooltip.contains("reusing accepted code"));
+
+        Input ready = base;
+        ready.workspace.kind = WorkspaceKind::ReadyToBuild;
+        ready.workspace.acceptedModules = 2;
+        ready.writable = false;
+        const auto readOnly = evaluate(ready);
+        QCOMPARE(readOnly.phase, Phase::ReadyToBuild);
+        QVERIFY(readOnly.statusText.startsWith(QStringLiteral("Read-only · ")));
+        QVERIFY(readOnly.nextStepLabel.contains("Build the project"));
+        QVERIFY(readOnly.nextStepTooltip.contains("Read-only project"));
+
+        Input draft;
+        draft.v2Mode = true;
+        draft.writable = true;
+        draft.checkFailed = true;
+        draft.compileHint = errorHint(QStringLiteral("QT_END_NODE_COUNT"));
+        const auto draftHint = evaluate(draft);
+        QCOMPARE(draftHint.phase, Phase::CheckFailed);
+        QCOMPARE(draftHint.statusText, QStringLiteral("Generation unavailable"));
+        QCOMPARE(draftHint.nextStepLabel, QStringLiteral("Save and check (F5)"));
+        QCOMPARE(draftHint.statusTooltip, draft.compileHint);
+        draft.checkFailed = false;
+        draft.compileHint.clear();
+        draft.semanticModified = true;
+        const auto dirtyHint = evaluate(draft);
+        QCOMPARE(dirtyHint.statusText, QStringLiteral("Save changes before generating"));
+        QVERIFY(dirtyHint.nextStepTooltip.contains("no AI request, build, or run"));
+
+        Input exported = ready;
+        exported.writable = true;
+        exported.exported = true;
+        const auto exportedHint = evaluate(exported);
+        QCOMPARE(exportedHint.phase, Phase::Exported);
+        QVERIFY(exportedHint.nextStepLabel.contains("Export complete"));
+        Input runnable = ready;
+        runnable.writable = true;
+        runnable.canRun = true;
+        const auto runHint = evaluate(runnable);
+        QCOMPARE(runHint.phase, Phase::ReadyToRun);
+        QCOMPARE(runHint.nextStepLabel, QStringLiteral("Run or export the project"));
+        Input running = runnable;
+        running.runtimeRunning = true;
+        QCOMPARE(evaluate(running).phase, Phase::RunningApp);
+    }
+
+    void workflowGuidanceRestoreDismissAndDirectoryRoles()
+    {
+        QTemporaryDir projectDir, wrongDir, emptyWorkspace;
+        QVERIFY(projectDir.isValid() && wrongDir.isValid() && emptyWorkspace.isValid());
+        MainWindow w;
+        QVERIFY(createProject(w, projectDir.path()));
+        auto *next = w.findChild<QLabel *>("workflowNextStep");
+        auto *status = w.findChild<QLabel *>("generationStatus");
+        auto *dismiss = w.findChild<QPushButton *>("dismissNextStepButton");
+        auto *toggle = w.findChild<QAction *>("toggleNextStepGuidanceAction");
+        auto *purpose = w.findChild<QLabel *>("directoryPurposeGuide");
+        auto *workspaceEdit = w.findChild<QLineEdit *>("workspacePathEdit");
+        auto *restore = w.findChild<QPushButton *>("restoreOriginalWorkspaceButton");
+        QVERIFY(next && status && dismiss && toggle && purpose && workspaceEdit && restore);
+        QVERIFY(purpose->text().contains("Workspace root"));
+        QVERIFY(purpose->text().contains("Build directory"));
+        QVERIFY(purpose->text().contains("Empty export directory"));
+        QVERIFY(purpose->text().contains("never nested inside each other"));
+
+        QCOMPARE(next->text(), QStringLiteral("Next: Save and check (F5)"));
+        QCOMPARE(status->text(), QStringLiteral("Generation unavailable"));
+        dismiss->click();
+        QVERIFY(!next->isVisible());
+        QVERIFY(!dismiss->isVisible());
+        QVERIFY(!toggle->isChecked());
+        QVERIFY(QSettings().value(QStringLiteral("ui/nextStepDismissed")).toBool());
+        toggle->trigger();
+        QVERIFY(toggle->isChecked());
+        QVERIFY(next->isVisible());
+        QVERIFY(dismiss->isVisible());
+        QVERIFY(!QSettings().value(QStringLiteral("ui/nextStepDismissed")).toBool());
+
+        QVERIFY(applyTopology(w, QJsonArray{
+            addNode("start", "start"), addNode("end", "end"),
+            addEdge("flow", {"start", "flow-out"}, {"end", "flow-in"})}));
+        QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+        w.findChild<QAction *>("saveAndCheckAction")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(checked.first().first().toBool());
+        // No workspace yet: source has not been generated and no AI is needed.
+        QTRY_COMPARE(status->text(), QStringLiteral("Workspace not configured"));
+        QVERIFY(next->text().contains("Prepare output folders"));
+        workspaceEdit->setText(emptyWorkspace.path());
+        QTRY_COMPARE(status->text(), QStringLiteral("Ready for local project (no AI needed)"));
+        QVERIFY(next->text().contains("Create local project in Generation plan"));
+        QVERIFY(next->toolTip().contains("without configuring AI"));
+        QVERIFY(restore->isHidden());
+
+        writeBytes(wrongDir.filePath(QStringLiteral("other.txt")), "not generated");
+        workspaceEdit->setText(wrongDir.path());
+        QTRY_COMPARE(status->text(), QStringLiteral("Workspace does not match Blueprint"));
+        QVERIFY(next->text().contains("Switch to the matching workspace"));
+        QVERIFY(!next->toolTip().contains("paying again"));
+        QVERIFY(status->toolTip().contains("WORKSPACE_MISMATCH:"));
+
+        workspaceEdit->setText(w.projectDirectory());
+        QTRY_COMPARE(status->text(), QStringLiteral("Workspace path invalid"));
+        QVERIFY(next->text().contains("Choose a valid workspace outside the blueprint project"));
+        QVERIFY(status->toolTip().contains("separate from the blueprint project directory"));
+
+        workspaceEdit->clear();
+        QTRY_COMPARE(status->text(), QStringLiteral("Workspace not configured"));
+        QVERIFY(next->text().contains("Prepare output folders"));
+    }
+
+    void workflowGuidanceAiSetupPendingReviewAndVerifiedRestore()
+    {
+        QTemporaryDir projectDir, workspaceDir, wrongDir;
+        QVERIFY(projectDir.isValid() && workspaceDir.isValid() && wrongDir.isValid());
+        copyQtProject(projectDir);
+        QSettings().setValue(QStringLiteral("ai/credentialSource"), QStringLiteral("session"));
+        int requests = 0;
+        MainWindow w([&](const AiProviderSettings &, QObject *parent) -> IAiClient * {
+            ++requests;
+            return new FakeQtCandidateClient(parent);
+        });
+        configure(w);
+        QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+        QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
+        w.show();
+        w.openV2Project(projectDir.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+        QVERIFY(loaded.first().first().toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 25000);
+        QVERIFY(compiled.first().first().toBool());
+
+        auto *status = w.findChild<QLabel *>("generationStatus");
+        auto *next = w.findChild<QLabel *>("workflowNextStep");
+        auto *workspaceEdit = w.findChild<QLineEdit *>("workspacePathEdit");
+        auto *restore = w.findChild<QPushButton *>("restoreOriginalWorkspaceButton");
+        QVERIFY(status && next && workspaceEdit && restore);
+        workspaceEdit->setText(workspaceDir.path());
+        QTRY_COMPARE(status->text(), QStringLiteral("AI not configured"));
+        QVERIFY(next->text().contains("Configure AI Settings"));
+        QVERIFY(status->toolTip().contains("CREDENTIAL_UNAVAILABLE"));
+        QVERIFY(restore->isHidden());
+
+        selectSourceIndex(w, 1);
+        auto *generate = w.findChild<QAction *>("generateSelectedNodeAction");
+        QVERIFY(generate && generate->isEnabled());
+        generate->trigger();
+        QVERIFY(waitFor([&] { return w.findChild<CandidateReviewDialog *>() != nullptr; }, 25000));
+        QCOMPARE(requests, 1);
+        w.findChild<CandidateReviewDialog *>()->close();
+        QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+        QTRY_COMPARE(status->text(), QStringLiteral("Pending review (1)"));
+        QVERIFY(next->text().contains("Resume review"));
+        QVERIFY(next->text().contains("no new AI request"));
+        QVERIFY(next->toolTip().contains("without sending a new AI request"));
+        QVERIFY(status->toolTip().contains("REVIEW_PENDING:"));
+
+        selectSourceIndex(w, 1);
+        auto *resume = w.findChild<QAction *>("resumeReviewAction");
+        QVERIFY(resume && resume->isEnabled());
+        resume->trigger();
+        QVERIFY(waitFor([&] { return w.findChild<CandidateReviewDialog *>() != nullptr; }, 25000));
+        QCOMPARE(requests, 1);
+        QVERIFY(acceptAllReviewFiles(w));
+        QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+        QTRY_COMPARE(status->text(), QStringLiteral("AI not configured"));
+        QVERIFY(next->text().contains("Configure AI Settings to generate remaining modules"));
+        QVERIFY(next->toolTip().contains("Only unfinished modules need AI; accepted code is reused."));
+
+        // The accepted custom workspace was verified; switching away offers a
+        // restore target that really matches this Blueprint.
+        writeBytes(wrongDir.filePath(QStringLiteral("other.txt")), "not generated");
+        workspaceEdit->setText(wrongDir.path());
+        QTRY_VERIFY(!restore->isHidden() && restore->isEnabled());
+        QTRY_VERIFY(next->text().contains("Restore the original workspace to reuse generated code"));
+        QVERIFY(next->toolTip().contains("without paying again"));
+        restore->click();
+        QTRY_COMPARE(workspaceEdit->text(), workspaceDir.path());
+        QTRY_COMPARE(status->text(), QStringLiteral("AI not configured"));
+        QTRY_VERIFY(restore->isHidden());
+        QCOMPARE(requests, 1);
     }
 };
 

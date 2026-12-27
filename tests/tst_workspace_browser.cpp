@@ -17,6 +17,7 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTextDocument>
+#include <QTextDocumentFragment>
 #include <QTimer>
 #include <QTreeView>
 #include <QtTest>
@@ -114,11 +115,12 @@ private slots:
         QTest::keyClick(editor, Qt::Key_Backspace);
         QVERIFY(!widget.hasUnsavedChanges());
         typeAtEnd(editor, " edit");
+        QTest::keyClick(editor, Qt::Key_Return, Qt::ShiftModifier); // A line break, not U+2028.
         QVERIFY(widget.hasUnsavedChanges());
         QVERIFY(widget.saveCurrentFile());
         QVERIFY(!widget.hasUnsavedChanges());
         QFile file(source); QVERIFY(file.open(QIODevice::ReadOnly));
-        QCOMPARE(file.readAll(), original + " edit");
+        QCOMPARE(file.readAll(), original + " edit\r"); // The new line uses the ending before it.
     }
     void unicodeSeparatorDeletion_data()
     {
@@ -150,6 +152,234 @@ private slots:
         QFile file(source); QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), QByteArray("headtail"));
     }
+    void newLineBesideUnicodeSeparatorUsesLineEnding_data()
+    {
+        QTest::addColumn<ushort>("codePoint");
+        QTest::newRow("paragraph-separator") << ushort(0x2029);
+        QTest::newRow("noncharacter-fdd0") << ushort(0xfdd0);
+        QTest::newRow("noncharacter-fdd1") << ushort(0xfdd1);
+    }
+    void newLineBesideUnicodeSeparatorUsesLineEnding()
+    {
+        QFETCH(ushort, codePoint);
+        QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
+        const QString source = dir.path() + "/generated-project/src/unicode.cpp";
+        const QByteArray original = (QStringLiteral("auto s = \"head") + QChar(codePoint)
+            + QStringLiteral("tail\";\r\n")).toUtf8();
+        QVERIFY(write(source, original));
+        WorkspaceBrowserWidget widget; widget.setWorkspacePath(dir.path()); widget.show();
+        widget.openFile("src/unicode.cpp");
+        auto *editor = preview(widget);
+        QVERIFY(!editor->isReadOnly());
+        editor->moveCursor(QTextCursor::Start);
+        QTest::keyClick(editor, Qt::Key_Return);
+        QVERIFY(widget.saveCurrentFile());
+        QFile file(source); QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), "\r\n" + original);
+    }
+    void replaceLiteralWithLineBreak_data()
+    {
+        QTest::addColumn<ushort>("separator");
+        QTest::addColumn<bool>("shift");
+        QTest::addColumn<bool>("deleteFirst");
+        for (ushort code : {0x2029, 0xfdd0, 0xfdd1}) {
+            for (bool shift : {false, true}) {
+                const auto name = QString::number(code, 16) + (shift ? "-shift" : "-return");
+                QTest::newRow(qPrintable(name + "-selected")) << code << shift << false;
+                QTest::newRow(qPrintable(name + "-deleted")) << code << shift << true;
+            }
+        }
+    }
+    void replaceLiteralWithLineBreak()
+    {
+        QFETCH(ushort, separator);
+        QFETCH(bool, shift);
+        QFETCH(bool, deleteFirst);
+        QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
+        const QString path = dir.filePath("generated-project/src/replace.cpp");
+        const auto tail = QStringLiteral("b\r\nc\u2028d\ne\r").toUtf8();
+        const auto original = "a" + QString(QChar(separator)).toUtf8() + tail;
+        const auto replaced = "a\r\n" + tail;
+        QVERIFY(write(path, original));
+        WorkspaceBrowserWidget widget; QVERIFY(widget.setWorkspacePath(dir.path()));
+        widget.openFile("src/replace.cpp");
+        auto *editor = preview(widget);
+        auto cursor = editor->textCursor();
+        cursor.setPosition(1);
+        if (!deleteFirst) cursor.setPosition(2, QTextCursor::KeepAnchor);
+        editor->setTextCursor(cursor);
+        if (deleteFirst) QTest::keyClick(editor, Qt::Key_Delete);
+        QTest::keyClick(editor, Qt::Key_Return, shift ? Qt::ShiftModifier : Qt::NoModifier);
+        auto save = [&] {
+            if (!widget.hasUnsavedChanges() || !widget.saveCurrentFile()) return QByteArray();
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(save(), replaced);
+        editor->undo();
+        if (deleteFirst) editor->undo();
+        QCOMPARE(save(), original);
+        editor->redo();
+        if (deleteFirst) editor->redo();
+        QCOMPARE(save(), replaced);
+
+        // Branch after undo. A new line before the literal must not replay the old replacement.
+        editor->undo();
+        if (deleteFirst) editor->undo();
+        cursor = editor->textCursor();
+        cursor.setPosition(1);
+        editor->setTextCursor(cursor);
+        QTest::keyClick(editor, Qt::Key_Return, Qt::ShiftModifier);
+        QVERIFY(!editor->document()->isRedoAvailable());
+        QCOMPARE(save(), QByteArray(original).insert(1, "\r\n"));
+        editor->undo();
+        QCOMPARE(save(), original);
+    }
+    void compositionAndRepeatedEnterKeepAdjacentLiteral()
+    {
+        QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
+        const QString path = dir.filePath("generated-project/src/input.cpp");
+        const auto tail = QStringLiteral("\u2029b\r\nc\u2028d\n").toUtf8();
+        QVERIFY(write(path, "a" + tail));
+        WorkspaceBrowserWidget widget; QVERIFY(widget.setWorkspacePath(dir.path()));
+        widget.openFile("src/input.cpp");
+        auto *editor = preview(widget);
+        auto cursor = editor->textCursor();
+        cursor.setPosition(1);
+        editor->setTextCursor(cursor);
+        QInputMethodEvent preedit(QStringLiteral("ni"), {});
+        QApplication::sendEvent(editor, &preedit);
+        QInputMethodEvent commit;
+        commit.setCommitString(QStringLiteral("\u4f60"));
+        QApplication::sendEvent(editor, &commit);
+        QTest::keyClick(editor, Qt::Key_Return);
+        QTest::keyClick(editor, Qt::Key_Return);
+        QVERIFY(widget.saveCurrentFile());
+        QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QStringLiteral("a\u4f60\r\n\r\n").toUtf8() + tail);
+    }
+    void multilineReplacementUsesSelectionNotCommonEdges()
+    {
+        QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
+        const QString path = dir.filePath("generated-project/src/input.cpp");
+        QVERIFY(write(path, QStringLiteral("a\u2029\ufdd0b\r\n").toUtf8()));
+        WorkspaceBrowserWidget widget; QVERIFY(widget.setWorkspacePath(dir.path()));
+        widget.openFile("src/input.cpp");
+        auto *editor = preview(widget);
+        auto cursor = editor->textCursor();
+        cursor.setPosition(1);
+        cursor.setPosition(2, QTextCursor::KeepAnchor);
+        editor->setTextCursor(cursor);
+        QInputMethodEvent preedit(QStringLiteral("ni"), {});
+        QApplication::sendEvent(editor, &preedit);
+        QInputMethodEvent commit;
+        commit.setCommitString(QStringLiteral("\u4f60"));
+        QApplication::sendEvent(editor, &commit);
+        QVERIFY(widget.saveCurrentFile());
+        QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QStringLiteral("a\u4f60\ufdd0b\r\n").toUtf8());
+        file.close();
+
+        cursor.setPosition(0);
+        cursor.setPosition(4, QTextCursor::KeepAnchor);
+        editor->setTextCursor(cursor);
+        editor->insertPlainText("xx\nb");
+        QVERIFY(widget.saveCurrentFile());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("xx\r\nb\r\n"));
+    }
+    void redoIgnoresSelectionChangedAfterUndo()
+    {
+        QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
+        const QString path = dir.filePath("generated-project/src/redo.cpp");
+        QVERIFY(write(path, QStringLiteral("a\r\nz\u2029b").toUtf8()));
+        WorkspaceBrowserWidget widget; QVERIFY(widget.setWorkspacePath(dir.path()));
+        widget.openFile("src/redo.cpp");
+        auto *editor = preview(widget);
+        auto cursor = editor->textCursor();
+        cursor.setPosition(1);
+        cursor.setPosition(3, QTextCursor::KeepAnchor);
+        editor->setTextCursor(cursor);
+        editor->insertPlainText("xx\nz");
+        editor->undo();
+        cursor.setPosition(2);
+        cursor.setPosition(3, QTextCursor::KeepAnchor);
+        editor->setTextCursor(cursor);
+        editor->redo();
+        QVERIFY(widget.saveCurrentFile());
+        QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QStringLiteral("axx\r\nz\u2029b").toUtf8());
+    }
+    void movingSelectedTextKeepsLineEndings_data()
+    {
+        QTest::addColumn<QByteArray>("original");
+        QTest::addColumn<int>("from");
+        QTest::addColumn<int>("to");
+        QTest::addColumn<int>("target");
+        QTest::addColumn<QByteArray>("moved");
+        QTest::newRow("one-line-down") << QByteArray("a\r\nint value = 1;\r\nend\r\n") << 0 << 2 << 17
+                                       << QByteArray("int value = 1;\r\na\r\nend\r\n");
+        QTest::newRow("two-lines-to-end") << QByteArray("a\r\nb\r\nint value = 1;\r\n") << 0 << 4 << 19
+                                          << QByteArray("int value = 1;\r\na\r\nb\r\n");
+        QTest::newRow("two-lines-up") << QByteArray("int value = 1;\r\na\r\nb\r\nend\r\n") << 15 << 19 << 0
+                                      << QByteArray("a\r\nb\r\nint value = 1;\r\nend\r\n");
+    }
+    void movingSelectedTextKeepsLineEndings()
+    {
+        QFETCH(QByteArray, original);
+        QFETCH(int, from);
+        QFETCH(int, to);
+        QFETCH(int, target);
+        QFETCH(QByteArray, moved);
+        QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
+        const QString path = dir.filePath("generated-project/src/move.cpp");
+        QVERIFY(write(path, original));
+        WorkspaceBrowserWidget widget; QVERIFY(widget.setWorkspacePath(dir.path()));
+        widget.openFile("src/move.cpp");
+        auto *editor = preview(widget);
+        auto cursor = editor->textCursor();
+        cursor.setPosition(from);
+        cursor.setPosition(to, QTextCursor::KeepAnchor);
+        editor->setTextCursor(cursor);
+        // The offscreen platform has no drag and drop. These are the steps Qt
+        // takes when the selection is dropped elsewhere in the same editor.
+        const auto selected = cursor.selection();
+        QTextCursor insertion(editor->document());
+        insertion.setPosition(target);
+        insertion.beginEditBlock();
+        cursor.removeSelectedText();
+        insertion.insertFragment(selected);
+        insertion.endEditBlock();
+        auto save = [&] {
+            if (!widget.hasUnsavedChanges() || !widget.saveCurrentFile()) return QByteArray();
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(save(), moved);
+        editor->undo();
+        QCOMPARE(save(), original);
+        editor->redo();
+        QCOMPARE(save(), moved);
+    }
+    void resetPreviewDropsOldLineEndings()
+    {
+        QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
+        const QString path = dir.filePath("generated-project/src/reset.cpp");
+        QVERIFY(write(path, QStringLiteral("a\u2029b\r\n").toUtf8()));
+        WorkspaceBrowserWidget widget; QVERIFY(widget.setWorkspacePath(dir.path()));
+        widget.openFile("src/reset.cpp");
+        auto *editor = preview(widget);
+        QTest::keyClick(editor, Qt::Key_Return);
+        editor->clear();
+        editor->setPlainText("x\ny");
+        editor->moveCursor(QTextCursor::End);
+        QTest::keyClick(editor, Qt::Key_Return);
+        editor->undo();
+        editor->redo();
+        QVERIFY(widget.saveCurrentFile());
+        QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("x\ny\n"));
+    }
     void unicodeDraftAndDiscardPreserveSourceBytes()
     {
         QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
@@ -169,6 +399,34 @@ private slots:
         QVERIFY(widget.saveCurrentFile());
         QFile file(source); QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), original + appended.toUtf8());
+    }
+    void deepFoldersDoNotConsumeTheWholeFileTree_data()
+    {
+        QTest::addColumn<int>("depth");
+        QTest::newRow("exactly-at-limit") << 32;
+        QTest::newRow("one-level-too-deep") << 33;
+    }
+    void deepFoldersDoNotConsumeTheWholeFileTree()
+    {
+        QFETCH(int, depth);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString root = dir.path() + "/generated-project";
+        // Two deep siblings make the check independent of filesystem iteration order.
+        for (const auto &folder : {QStringLiteral("a"), QStringLiteral("b")})
+            QVERIFY(QDir().mkpath(root + "/" + folder + QString("/d").repeated(depth - 1)));
+        QVERIFY(write(root + "/z.cpp", "// visible\n"));
+        WorkspaceBrowserWidget widget;
+        QVERIFY(widget.setWorkspacePath(dir.path()));
+        auto *tree = widget.findChild<QTreeView *>("workspaceFileTree");
+        QVERIFY(tree);
+        auto *model = tree->model();
+        QCOMPARE(model->rowCount(), 3);
+        QVERIFY(find(model, "z.cpp").isValid());
+        const QString deepest = "a" + QString("/d").repeated(31);
+        QVERIFY(find(model, deepest).isValid());
+        QVERIFY(!find(model, deepest + "/d").isValid());
+        QCOMPARE(status(widget).contains("32"), depth > 32);
     }
     void nestedUnicodeDoubleClickAndSwitch()
     {
@@ -310,6 +568,111 @@ private slots:
         protectedFiles.insert("src/custom.cpp", QString(64, 'a')); extraProtected.insert("protectedFiles", protectedFiles);
         QCOMPARE(classify("SRC/CUSTOM.CPP", extraProtected), Kind::ProtectedScaffold);
         QVERIFY(write(dir.path() + "/generation-manifest.json", "invalid")); QVERIFY(manifest(dir.path()).isEmpty());
+    }
+    void saveChecksFinalUtf8BytesAndKeepsDraft()
+    {
+        QTemporaryDir dir;
+        QVERIFY(scaffold(dir.path()));
+        const QString path = dir.path() + "/generated-project/src/limit.cpp";
+        const QByteArray bom = QByteArray::fromHex("efbbbf");
+        const QByteArray source = bom + (QByteArray(254, 'a') + "\r\n").repeated(4096)
+                                            .left(WorkspaceFilePolicy::PreviewLimit - bom.size() - 2);
+        QVERIFY(write(path, source));
+        WorkspaceBrowserWidget widget;
+        QVERIFY(widget.setWorkspacePath(dir.path()));
+        widget.openFile("src/limit.cpp");
+        auto *editor = preview(widget);
+        QVERIFY(!editor->isReadOnly());
+        const QString extra = QStringLiteral("中");
+        typeAtEnd(editor, extra);
+        QVERIFY(!widget.saveCurrentFile());
+        QVERIFY(status(widget).contains("1 MiB"));
+        QVERIFY(widget.hasUnsavedChanges());
+        QVERIFY(editor->toPlainText().endsWith(extra));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), source);
+        file.close();
+
+        editor->undo();
+        QVERIFY(!widget.hasUnsavedChanges());
+        QVERIFY(!status(widget).contains("1 MiB"));
+        typeAtEnd(editor, "ab");
+        QVERIFY(widget.saveCurrentFile());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), source + "ab");
+        file.close();
+        QVERIFY(widget.refresh());
+        widget.openFile("src/limit.cpp");
+        QVERIFY(!editor->isReadOnly());
+        QVERIFY(editor->toPlainText().endsWith("ab"));
+    }
+    void insertedNewlineAtSizeLimitDoesNotCopyLiteralSeparator_data()
+    {
+        QTest::addColumn<bool>("adjacent");
+        QTest::newRow("before-source-line") << false;
+        QTest::newRow("next-to-separator") << true;
+    }
+    void insertedNewlineAtSizeLimitDoesNotCopyLiteralSeparator()
+    {
+        QFETCH(bool, adjacent);
+        QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
+        const QString path = dir.path() + "/generated-project/src/limit.cpp";
+        const auto limit = WorkspaceFilePolicy::PreviewLimit;
+        const QByteArray head("int n=1;");
+        const QByteArray rest = QStringLiteral("const char *s=\"a\u2029b\";\r\n").toUtf8();
+        const QByteArray body = (QByteArray(254, 'x') + "\r\n").repeated(4096)
+                                    .left(limit - head.size() - rest.size() - 2);
+        const QByteArray source = head + rest + body;
+        QVERIFY(write(path, source));
+        WorkspaceBrowserWidget widget; QVERIFY(widget.setWorkspacePath(dir.path()));
+        widget.openFile("src/limit.cpp");
+        auto *editor = preview(widget);
+        auto cursor = editor->textCursor();
+        const auto position = adjacent ? source.indexOf(QByteArray::fromHex("e280a9")) : head.size();
+        QVERIFY(position > 0);
+        cursor.setPosition(position);
+        editor->setTextCursor(cursor);
+        QTest::keyClick(editor, Qt::Key_Return);
+        QVERIFY(widget.saveCurrentFile());
+        QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.size(), limit);
+        auto expected = source;
+        expected.insert(position, "\r\n");
+        const auto saved = file.readAll();
+        QVERIFY(saved == expected);
+        file.close();
+        if (adjacent) {
+            // The new CRLF and the original U+2029 are two distinct Qt paragraphs.
+            cursor = editor->textCursor();
+            cursor.setPosition(position);
+            editor->setTextCursor(cursor);
+            QTest::keyClick(editor, Qt::Key_Delete);
+            QVERIFY(widget.saveCurrentFile());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QVERIFY(file.readAll() == source);
+        }
+    }
+    void oversizedPreviewStaysReadOnlyAfterModeChange()
+    {
+        QTemporaryDir dir; QVERIFY(scaffold(dir.path()));
+        const QString path = dir.path() + "/generated-project/src/limit.cpp";
+        QVERIFY(write(path, QByteArray(WorkspaceFilePolicy::PreviewLimit + 1, 'a')));
+        WorkspaceBrowserWidget widget; QVERIFY(widget.setWorkspacePath(dir.path()));
+        auto *editor = preview(widget);
+        widget.openFile("src/limit.cpp");
+        QVERIFY(status(widget).contains("1 MiB"));
+        widget.setReadOnly(true);
+        widget.setReadOnly(false);
+        QVERIFY(editor->isReadOnly());
+        QVERIFY(write(path, {}));
+        widget.openFile("src/limit.cpp");
+        widget.setReadOnly(true);
+        widget.setReadOnly(false);
+        QVERIFY(!editor->isReadOnly());
+        QVERIFY(widget.refresh());
+        widget.setReadOnly(false);
+        QVERIFY(editor->isReadOnly());
     }
     void editableSaveAndProtection()
     {

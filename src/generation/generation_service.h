@@ -13,6 +13,8 @@
 
 #include <optional>
 
+struct ReviewSession;
+
 struct GeneratedFile
 {
     QString relativePath;
@@ -67,15 +69,18 @@ public:
     static std::optional<CandidatePreview> previewCandidate(
         const QString &workspace, const QString &generationId, const QString &nodeId,
         const QString &relativePath, QString *errorMessage = nullptr);
+    // Review dialogs supply the session they displayed. Recheck it under the
+    // node lock, without restricting legacy callers or regeneration cleanup.
     static bool acceptCandidate(const QString &workspace, const CandidatePreview &preview,
                                 bool confirmOverwrite = false,
                                 const std::optional<QByteArray> &editedContent = std::nullopt,
-                                QString *errorMessage = nullptr);
+                                QString *errorMessage = nullptr, const ReviewSession *expectedReview = nullptr);
     static bool rejectCandidate(const QString &workspace, const QString &generationId,
                                 const QString &nodeId, const QString &relativePath,
-                                QString *errorMessage = nullptr);
+                                QString *errorMessage = nullptr, const ReviewSession *expectedReview = nullptr);
     static bool cancelCandidate(const QString &workspace, const QString &generationId,
-                                const QString &nodeId, QString *errorMessage = nullptr);
+                                const QString &nodeId, QString *errorMessage = nullptr,
+                                const ReviewSession *expectedReview = nullptr);
 
     QUuid generate(const QString &prompt,
                    const QString &expectedNodeId,
@@ -92,6 +97,8 @@ public:
         QString *errorMessage = nullptr);
 
 signals:
+    void transferProgress(const QUuid &requestId, IAiClient::Transfer stage, qint64 receivedBytes);
+    void parsingResponse(const QUuid &requestId);
     void generationSucceeded(const QUuid &requestId, const GenerationResult &result);
     void generationFailed(const QUuid &requestId, const QString &errorMessage);
 

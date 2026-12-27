@@ -8,7 +8,7 @@ import { SOURCE_LIMIT } from "./blueprint-reader-protocol.js";
 import type { Diagnostic } from "./semantic-validator.js";
 import { copyTopologyJson, TopologyValueError } from "./blueprint-topology.js";
 export type BlueprintWireEdit = Exclude<BlueprintEdit, {kind:"node-property"}> | {kind:"node-property"; sourceIndex:number; property:string; valueLiteral:string};
-export type BlueprintDocumentRequest = {protocolVersion:2; requestId:string; registry:{descriptors:unknown;trustedLocks:unknown}} & (
+export type BlueprintDocumentRequest = {protocolVersion:2; requestId:string; readResultRef?:"/readResult"; registry:{descriptors:unknown;trustedLocks:unknown}} & (
   {operation:"load";directory:string} | {operation:"preview";sourceText:string;edits:readonly BlueprintWireEdit[]} |
   {operation:"save";directory:string;sourceText:string;expectedSha256:string;edits:readonly BlueprintWireEdit[]});
 type ProtocolFailure = {status:"failed";code:string;message:string;diagnostics:readonly Diagnostic[];writeState:"not-written";canGenerate:false};
@@ -36,10 +36,14 @@ export async function handleBlueprintDocumentRequest(input:unknown):Promise<Blue
         const bytes=Buffer.alloc(SOURCE_LIMIT+1);let bytesRead=0;
         while(bytesRead<bytes.length){const chunk=await handle.read(bytes,bytesRead,bytes.length-bytesRead,bytesRead);if(!chunk.bytesRead)break;bytesRead+=chunk.bytesRead;}
         if(bytesRead>SOURCE_LIMIT)return error("SOURCE_TOO_LARGE","Blueprint source exceeds 8 MiB");
-        sourceText=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes.subarray(0,bytesRead));
+        try {
+          sourceText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, bytesRead));
+        } catch {
+          return error("ENCODING_INVALID", "UTF-8 without BOM required");
+        }
         if(sourceText.startsWith("\ufeff"))return error("ENCODING_INVALID","UTF-8 without BOM required");
       } finally {await handle.close();}
-    } catch {return error("IO_ERROR","Cannot read blueprint.json as lossless UTF-8");}
+    } catch {return error("IO_ERROR","Cannot read blueprint.json");}
     const result=await loadBlueprintDocument(input.directory,registry);
     if(result.status==="loaded")return {...display(result,result.readResult),writable:true};
     if(result.code==="DIRECTORY_UNSUITABLE"||result.code==="PATH_UNSAFE")return {...display(result,readBlueprintDocument(sourceText,registry)),writable:false,readOnlyReason:result.code};
@@ -90,5 +94,5 @@ export async function handleBlueprintDocumentRequest(input:unknown):Promise<Blue
   if(operation==="preview")return display(prepared,prepared.readResult);
   if(typeof input.directory!=="string"||typeof input.expectedSha256!=="string")return error("PROTOCOL_INVALID","Save directory and baseline SHA-256 required");
   const result=await saveEditedBlueprintDocument({directory:input.directory,sourceText:input.sourceText,expectedSha256:input.expectedSha256,edits},registry);
-  return display(result,result.status==="saved"?result.readResult:undefined);
+  return display(result,"readResult" in result?result.readResult:undefined);
 }

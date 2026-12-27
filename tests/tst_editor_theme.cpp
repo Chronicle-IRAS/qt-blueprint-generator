@@ -4,6 +4,7 @@
 #include <QHeaderView>
 #include <QListWidget>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSplitter>
 #include <QTableWidget>
 #include <QPushButton>
@@ -26,10 +27,6 @@
 #include "app/main_window.h"
 #include "app/ai_settings_dialog.h"
 #include "app/candidate_review_dialog.h"
-#include "editor/blueprint_scene.h"
-#include "editor/edge_item.h"
-#include "editor/node_item.h"
-#include "editor/node_properties_editor.h"
 
 class EditorThemeTest : public QObject {
     Q_OBJECT
@@ -93,58 +90,6 @@ private slots:
         // borders stay soft against the window and the accent: the dark theme keeps them as
         // subtle as the light one, so those pairs are excluded on purpose.
     }
-    void customItemsFollowTheActiveTheme() {
-        BlueprintDocument document;
-        BlueprintScene scene(&document);
-        QGraphicsView view;
-        view.setScene(&scene);
-        BlueprintNode first;
-        first.id = QStringLiteral("first");
-        first.type = NodeType::LogicModule;
-        first.name = QStringLiteral("First");
-        BlueprintNode second = first;
-        second.id = QStringLiteral("second");
-        second.name = QStringLiteral("Second");
-        QVERIFY(scene.addNode(first, QPointF(0, 0)));
-        QVERIFY(scene.addNode(second, QPointF(320, 0)));
-        QVERIFY(scene.connectNodes(QStringLiteral("first"), QStringLiteral("second")));
-        QCOMPARE(document.edges.size(), 1);
-        QVERIFY(document.edges.constFirst().label.isEmpty());
-        NodeItem *firstItem = scene.nodeItem(QStringLiteral("first"));
-        EdgeItem *edge = scene.edgeItem(document.edges.constFirst().id);
-        QVERIFY(firstItem && edge);
-
-        // One scene unit maps to one image pixel, so a scene point can be sampled directly.
-        const QRectF region(0, 0, 700, 400);
-        auto render = [&scene, region](EditorTheme::Theme theme) {
-            EditorTheme::setTheme(*qApp, theme);
-            QImage image(700, 400, QImage::Format_ARGB32_Premultiplied);
-            image.fill(Qt::transparent);
-            QPainter painter(&image);
-            // Antialiasing off: every assertion samples a flat fill, not a blended edge.
-            painter.setRenderHint(QPainter::Antialiasing, false);
-            scene.render(&painter, region, region);
-            painter.end();
-            return image;
-        };
-        auto pixelAt = [](const QImage &image, const QPointF &point) {
-            return image.pixelColor(qRound(point.x()), qRound(point.y()));
-        };
-
-        for (auto theme : {EditorTheme::Theme::Light, EditorTheme::Theme::Dark}) {
-            const QImage image = render(theme);
-            const auto &c = EditorTheme::colors(theme);
-            // Inside the first node body: below the header band, clear of the text rows at
-            // y 30..84 and of the port circles on the left and right edge.
-            QCOMPARE(pixelAt(image, firstItem->scenePos() + QPointF(150, 70)), c.nodeBody);
-            // Empty canvas past both nodes, and off the grid lines drawn every 24 units.
-            QCOMPARE(pixelAt(image, QPointF(590, 290)), c.canvas);
-            // The edge runs from (180, 48) to (320, 48), so its midpoint lies on the stroke.
-            const QPointF midpoint = edge->path().pointAtPercent(0.5);
-            QCOMPARE(qRound(midpoint.y()), 48);
-            QCOMPARE(pixelAt(image, midpoint), c.edge);
-        }
-    }
     // Reapplied after every slot: a failing assertion above must not leave the rest of the
     // binary running under the dark theme.
     void cleanup() { EditorTheme::setTheme(*qApp, EditorTheme::Theme::Light); }
@@ -173,40 +118,58 @@ private slots:
             QCOMPARE(shot.pixelColor(disabled->geometry().center()), c.disabledSurface);
         }
     }
-    void inspectorBoundsTextColumns() {
-        NodePropertiesEditor editor("inspector");
-        const auto tables = editor.findChildren<QTableWidget *>("portItemsTable");
-        QCOMPARE(tables.size(), 2);
-        for (auto *table : tables) {
-            QCOMPARE(table->horizontalHeader()->sectionResizeMode(0), QHeaderView::Stretch);
-            QCOMPARE(table->horizontalHeader()->sectionResizeMode(1), QHeaderView::Stretch);
-        }
-        const auto addButtons = editor.findChildren<QPushButton *>("addPortButton");
-        QCOMPARE(addButtons.size(), 2);
-        for (auto *button : addButtons) button->click();
-        editor.resize(340, 760);
-        editor.show();
-        QTest::qWait(20);
-        for (auto *table : tables) {
-            QCOMPARE(table->rowCount(), 1);
-            auto *button = qobject_cast<QPushButton *>(table->cellWidget(0, 3));
-            QVERIFY(button);
-            QVERIFY(table->rowHeight(0) >= button->sizeHint().height());
-        }
-    }
     void buildFormScrollsIndependently() {
         MainWindow window;
         auto *scroll = window.findChild<QScrollArea *>("buildFormScrollArea");
         QVERIFY(scroll);
         QVERIFY(scroll->widgetResizable());
-        QVERIFY(scroll->maximumHeight() <= 112);
         QCOMPARE(window.findChild<QPlainTextEdit *>("buildLog")->font().family(), EditorTheme::codeFont().family());
         window.resize(1280, 800);
         window.show();
-        QTest::qWait(20);
-        QVERIFY(window.findChild<QDockWidget *>("buildExportDock")->height() <= 280);
+        auto *dock = window.findChild<QDockWidget *>("buildExportDock");
+        QVERIFY(dock);
+        dock->show();
+        auto *advanced = window.findChild<QPushButton *>("advancedBuildButton");
+        auto *target = window.findChild<QLineEdit *>("exportTargetEdit");
+        QVERIFY(advanced && target && !scroll->isVisible());
+        advanced->click();
+        QTRY_VERIFY(scroll->isVisible() && scroll->verticalScrollBar()->maximum() > 0);
+        // Three directory rows fit without scrolling. Extra build settings
+        // stay in the scroll area instead of displacing the canvas.
+        auto *row = target->parentWidget();
+        QTRY_VERIFY(scroll->viewport()->rect().contains(QRect(row->mapTo(scroll->viewport(), QPoint()), row->size())));
+        QVERIFY(scroll->height() <= 112);
+        // Resizing the scroll area queues a second layout pass in QMainWindow.
+        QTRY_VERIFY(dock->height() <= 280);
         // Native Windows may constrain the requested size to the available screen.
         QVERIFY(window.centralWidget()->height() >= window.height() - 380);
+        auto *splitter = window.findChild<QSplitter *>("buildOutputSplitter");
+        auto *log = window.findChild<QPlainTextEdit *>("buildLog");
+        auto *summary = window.findChild<QLabel *>("buildProjectSummary");
+        auto *copy = window.findChild<QPushButton *>("copyBuildLogButton");
+        auto *clear = window.findChild<QPushButton *>("clearBuildLogButton");
+        QVERIFY(splitter && log && summary && copy && clear);
+        QCOMPARE(splitter->orientation(), Qt::Horizontal);
+        QVERIFY(!splitter->childrenCollapsible());
+        const int summaryHeight = summary->height();
+        const int buttonHeight = advanced->height();
+        const int formHeight = scroll->height();
+        const int dockHeight = dock->height();
+        window.resizeDocks({dock}, {dockHeight + 100}, Qt::Vertical);
+        QTRY_VERIFY(scroll->height() > formHeight);
+        QCOMPARE(scroll->height() - formHeight, dock->height() - dockHeight);
+        QCOMPARE(log->height(), scroll->height());
+        QCOMPARE(summary->height(), summaryHeight);
+        QCOMPARE(advanced->height(), buttonHeight);
+        splitter->setSizes({500, 500});
+        const int logWidth = log->width();
+        advanced->click();
+        QTRY_COMPARE(log->width(), splitter->width());
+        advanced->click();
+        QTRY_COMPARE(log->width(), logWidth);
+        log->setPlainText("configure\nbuild");
+        clear->click();
+        QVERIFY(log->document()->isEmpty());
         auto *action = window.findChild<QAction *>("generateSelectedNodeAction");
         QVERIFY(action);
         QCOMPARE(window.findChild<QToolBar *>("blueprintToolbar")->widgetForAction(action)->property("role").toString(), QString("primary"));
@@ -241,7 +204,7 @@ private slots:
         QVERIFY(label);
         QVERIFY(!label->text().isEmpty());
         QCOMPARE(label->text(), QCoreApplication::translate("AiSettingsDialog", "Chat Completions Endpoint"));
-        QCOMPARE(form->rowCount(), 6);
+        QCOMPARE(form->rowCount(), 7);
         for (int row = 0; row < form->rowCount(); ++row) {
             auto *item = form->itemAt(row, QFormLayout::LabelRole);
             QVERIFY(item);

@@ -2,8 +2,10 @@
 #include <QDialog>
 #include <QJsonArray>
 #include <QJsonObject>
-#include <functional>
+class QCheckBox;
+class QComboBox;
 class QLineEdit;
+class QPlainTextEdit;
 class QLabel;
 class QPushButton;
 class BlueprintV2EditDialog final : public QDialog {
@@ -12,6 +14,7 @@ public:
     BlueprintV2EditDialog(const QJsonObject &targets, int sourceIndex, const QJsonObject &baselineTargets, const QJsonArray &pending, QWidget *parent=nullptr);
     QJsonArray edits() const;
     QJsonArray deltaEdits() const;
+    void setNodeType(const QString &typeId);
     void setPending(bool pending);
     void showError(const QString &error);
 signals:
@@ -19,14 +22,18 @@ signals:
 private:
     struct Field {
         QLineEdit *input = nullptr;
+        QComboBox *type = nullptr;
+        QCheckBox *boolean = nullptr;
         QJsonObject target;
         QString current;
-        QString original;
-        bool hasOriginal = false;
-        bool literal = false;
+        QPlainTextEdit *description = nullptr;
+        QString initialText;
+        QString value() const;
     };
     QList<Field> m_fields;
+    QJsonObject m_baseline;
     QJsonArray m_pending;
+    QWidget *m_formContents;
     QLabel *m_error;
     QPushButton *m_apply;
 protected:

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; connect-src 'none'">
+<title>首次试用记录 · Qt Blueprint Generator</title>
+<style>
+*{box-sizing:border-box}html{color:#162f43;background:#f3f6f9;font:15px/1.6 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+body{margin:0}button,input,textarea,select{font:inherit;color:inherit}
+main{max-width:1060px;padding:26px 30px 64px;margin:auto}header,.flex,.actions,.marks{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;color:#456078;padding-bottom:18px;border-bottom:1px solid #d8e2ea}
+.logo{display:inline-flex;align-items:center;gap:10px;font:600 16px "Segoe UI",sans-serif;color:#162f43}
+.logo b{font-size:18px;display:grid;place-items:center;background:#14538c;color:white;width:35px;height:35px;border-radius:9px}
+h1,h2,p{margin:0}h1{font-size:29px;letter-spacing:.02em;margin-top:19px}h2{font-size:18px}
+p,small,footer{color:#526a7c}small{font-size:13px}label{display:grid;gap:5px;color:#314e64;font-weight:600;font-size:14px}
+input,textarea,select{width:100%;min-width:0;font-weight:400;padding:9px 11px;border:1px solid #bfced9;background:#fcfdff;border-radius:6px}textarea{resize:vertical;min-height:74px}
+input:focus,textarea:focus,button:focus-visible,select:focus{outline:3px solid #9ac8fa;outline-offset:1px}
+button{border:1px solid #b7c7d5;background:white;font-weight:600;border-radius:7px;padding:8px 14px;cursor:pointer}
+button:hover{border-color:#195693;background:#f3f8ff}button:disabled{opacity:.45;cursor:default}button.primary{background:#135fa8;color:#fff;border-color:#135fa8}button.primary:hover{background:#0c4e8d}
+.panel{padding:20px 22px;margin:18px 0;background:white;border:1px solid #dbe4ec;border-radius:12px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:14px}.long{grid-column:1/-1}
+.stage{background:#112f49;color:white;border:0;padding:23px 25px}.stage p{color:#c5d8e6}.stage strong{color:#8dd4fe;font-size:14px;letter-spacing:1px}
+.task{font-size:23px;font-weight:600;line-height:1.6;margin:8px 0 18px}.stage button{background:transparent;color:#f0f8ff;border:1px solid #63849d}.stage button.primary{background:#eef8ff;color:#103b61}.stage button:focus-visible{outline-color:#e0f2fe}
+#clock{font:500 32px/1.2 Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:1px;margin-right:auto}
+.marks{color:#406380;margin:15px 0}.marks span{background:#eef4f9;border-radius:6px;padding:5px 12px}
+.actions{justify-content:flex-end}footer{font-size:13px}details summary{cursor:pointer;font-weight:600}[hidden]{display:none!important}
+dialog{width:min(92vw,760px);border:1px solid #afc1d4;padding:28px;border-radius:15px}dialog::backdrop{background:#10243c}dialog p{font-size:32px;color:#162f43;font-weight:600;margin-bottom:40px}dialog button{float:right}dialog textarea{height:50vh;margin-bottom:10px}
+#notice{margin:10px 0;min-height:24px;color:#155a76}#restore{margin-right:auto}
+@media(max-width:690px){main{padding:15px}.grid{grid-template-columns:1fr}.panel{padding:16px}.task{font-size:19px}#clock{width:100%}}
+@media print{main{padding:0}body,html,.panel,.stage{background:white;color:black}.stage strong,.stage p{color:black}.actions,button,#notice,footer,dialog{display:none!important}.panel{border:1px solid #ccc;break-inside:avoid}input,select,textarea{border:0;background:white;padding:2px}header{padding:0}h1{font-size:22px}}
+</style></head><body>
+<main>
+<header><span class="logo"><b>Qt</b>Blueprint Generator</span><span>首次试用　/　观察员专用</span></header>
+<h1>计数器试用记录</h1>
+<p>向参与者展示当前任务，准备好后开始计时。请勿演示步骤、指向控件或透露下一轮内容。</p>
+<details class="panel" open id="env"><summary>试用环境</summary>
+<div class="grid" id="fields">
+<label>参与者编号<input id="sid" placeholder="用编号代替姓名" autocomplete="off"></label>
+<label>试用日期<input type="date" id="day"></label>
+<label>观察员代号<input id="observer" autocomplete="off"></label>
+<label>首次使用及参与意愿<input id="confirmed" placeholder="请先确认是首次使用，并已同意参与"></label>
+<label class="long">版本或提交<input id="ver" placeholder="填写试用包文件名、提交或 SHA256"></label>
+<label>系统、分辨率与缩放<input id="system" placeholder="Windows 版本、屏幕尺寸、缩放比例"></label>
+<label>语言和主题<input id="locale" placeholder="例如简体中文、浅色"></label>
+<label class="long">已准备的依赖与生成服务状态<input id="deps" placeholder="填写 Qt、编译器、CMake、生成器版本及服务是否可用。不要填写密钥。"></label>
+</div></details>
+<section class="panel stage">
+<div class="flex"><strong id="stageName">第一轮</strong><p id="state">准备就绪</p></div>
+<div class="task" id="task"></div>
+<div class="flex"><span id="clock">00:00:00</span><button id="present">展示任务</button><button class="primary" id="advance">开始第一轮</button></div>
+</section>
+<div id="rounds"></div>
+<section class="panel"><h2>试用后的复核</h2>
+<div class="grid">
+<label>独立重建和点击验证<textarea id="build"></textarea></label>
+<label>阻塞、修复提交和复测结果<textarea id="fix"></textarea></label>
+<label class="long">脱敏证据和其他观察<textarea id="notes" placeholder="仅记录观察结果，不写入真实路径、账号或密钥。"></textarea></label>
+</div></section>
+<div class="actions"><button id="restore">新建空白记录</button><button id="print">打印</button><button id="show">查看记录</button><button id="save" class="primary">另存为 Markdown</button></div>
+<p id="notice" role="status"></p>
+<footer>离线表单，不联网。内容仅在当前页面中保留，关闭前请保存到 D 盘或 E 盘。只有已开始的轮次会统计用时，空白表示尚未观察。</footer>
+</main>
+<dialog id="card" aria-labelledby="cardTask"><p id="cardTask"></p><button id="back">返回</button></dialog>
+<dialog id="result" aria-label="试用记录"><textarea aria-label="Markdown 记录" id="output" readonly></textarea><div class="actions"><button id="copy">复制</button><button id="close">关闭</button></div></dialog>
+<script>
+"use strict";
+const by=id=>document.getElementById(id);
+const taskText=['做一个按钮计数器，每点击一次加一，运行并导出。','现在把每次点击增加的数改成 2。请检查你之前做的其他修改有没有保留。'];
+const phases=['第一轮','第二轮'];
+const questions=['首次卡点、所在界面和当时的意图','首次求助的原话和干预内容','实际点击结果、运行和导出情况','保留或意外改变的内容'];
+const now=()=>new Date().toLocaleTimeString('zh-CN',{hour12:false});
+const pad=n=>String(n).padStart(2,'0');
+const duration=(ms)=>{let s=Math.floor(ms/1000);return pad(Math.floor(s/3600))+':'+pad(Math.floor(s/60)%60)+':'+pad(s%60)};
+const states=phases.map(()=>({start:null,stop:null,when:'',end:'',block:null,helps:[]}));
+let index=0,dirty=false;
+const session=()=>states[index];
+const started=s=>s.start!==null;
+const running=s=>started(s)&&s.stop===null;
+const elapsed=s=>started(s)?(s.stop===null?performance.now():s.stop)-s.start:0;
+const val=id=>by(id).value.trim()||'未记录';
+function renderTime(){by('clock').textContent=duration(elapsed(session()))}
+function render(){
+ const s=session(), ready=!started(s),active=running(s),done=s.stop!==null;
+ by('stageName').textContent=phases[index];
+ by('task').textContent=taskText[index];
+ by('state').textContent=ready?'准备就绪':active?'计时中':'已结束';
+ by('advance').textContent=ready?'开始'+phases[index]:active?'结束'+phases[index]:index===0?'进入第二轮':'已完成计时';
+ by('advance').disabled=index===1&&done;
+ by('r1').hidden=index===0;
+ by('rounds').prepend(by('r'+index));
+ for(let i=0;i<2;i++){
+   const row=states[i];
+   by('b'+i).disabled=!running(row)||row.block!==null;
+   by('h'+i).disabled=!running(row);
+   by('m'+i).textContent=row.block===null?'尚未标记':duration(row.block);
+   by('c'+i).textContent='求助 '+row.helps.length+' 次';
+   by('u'+i).disabled=!row.helps.length;
+   by('title'+i).textContent=phases[i]+(row.stop!==null?'  ·  '+duration(elapsed(row)):'');
+ }
+ renderTime();
+}
+function next(){
+ const s=session();
+ if(!started(s)){s.start=performance.now();s.when=now();by('env').open=false;}
+ else if(running(s)){s.stop=performance.now();s.end=now();}
+ else if(index===0){index=1;}
+ dirty=true;render();
+}
+function compose(){
+ const lines=['# Qt Blueprint Generator 首次试用记录',''];
+ const add=(k,v)=>lines.push('**'+k+'**　'+String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/([\\\x60*_\[\]~|])/g,'\\$1').replace(/\r?\n/g,'  \n　'), '');
+ for(const field of by('fields').querySelectorAll('input'))add(field.parentElement.firstChild.textContent,val(field.id));
+ for(let i=0;i<2;i++){
+  const s=states[i];lines.push('## '+phases[i],'');
+  if(!started(s)){lines.push('尚未开始','');continue}
+  lines.push('> '+taskText[i],'');
+  add('时间',s.when+' — '+(s.end||'计时中')+'　'+duration(elapsed(s)));
+  add('首次卡点',s.block===null?'未标记':duration(s.block));
+  add('求助',s.helps.length+' 次'+(s.helps.length?'　'+s.helps.map(duration).join('、'):''));
+  questions.forEach((q,k)=>add(q,val('q'+i+k)));add('本轮结果',val('out'+i));
+ }
+ lines.push('## 试用后的复核','');
+ add('独立重建和点击验证',val('build'));add('阻塞和复测',val('fix'));add('其他观察',val('notes'));
+ return lines.join('\n');
+}
+function view(){by("copy").textContent="复制";by('output').value=compose();by('result').showModal();by('output').select()}
+function log(msg){by('notice').textContent=msg}
+for(let i=0;i<2;i++){
+ let section=document.createElement('section');section.className='panel';section.id='r'+i;
+ section.innerHTML='<div class="flex"><h2 id="title'+i+'"></h2><small>在观察到卡点或求助时点击相应按钮</small></div>'+
+ '<div class="marks"><button id="b'+i+'">标记首次卡点</button><span id="m'+i+'"></span>'+
+ '<button id="h'+i+'">求助 +1</button><span id="c'+i+'"></span><button id="u'+i+'">撤销上次求助</button></div>'+
+ '<div class="grid">'+questions.map((q,k)=>'<label>'+q+'<textarea id="q'+i+k+'"></textarea></label>').join('')+
+ '<label class="long">本轮结果<select id="out'+i+'"><option>未记录</option><option>独立完成</option><option>协助后完成</option><option>受阻</option><option>主动停止</option></select></label></div>';
+ by('rounds').appendChild(section);
+ by('b'+i).onclick=()=>{if(running(states[i])&&states[i].block===null){states[i].block=elapsed(states[i]);dirty=true;render()}};
+ by('h'+i).onclick=()=>{if(running(states[i])){states[i].helps.push(elapsed(states[i]));dirty=true;render()}};
+ by('u'+i).onclick=()=>{states[i].helps.pop();dirty=true;render()};
+}
+const today=new Date();by('day').value=today.getFullYear()+'-'+pad(today.getMonth()+1)+'-'+pad(today.getDate());
+by('advance').onclick=next;by('present').onclick=()=>{by('cardTask').textContent=taskText[index];by('card').showModal()};
+by('back').onclick=()=>by('card').close();by('close').onclick=()=>by('result').close();
+by('show').onclick=view;
+by('save').onclick=async ()=>{
+ if(!window.showSaveFilePicker){log('请复制当前记录并另存为 Markdown。');view();return}
+ try{
+ const record=compose();
+ const handle=await window.showSaveFilePicker({suggestedName:'qt-trial-'+by('day').value+'.md',types:[{description:'Markdown',accept:{'text/markdown':['.md']}}]});
+ const stream=await handle.createWritable();await stream.write(record);await stream.close();
+ dirty=states.some(running)||record!==compose();log(dirty?'已保存当前快照。计时结束后请再保存一次。':'记录已保存。')
+ }catch(e){if(e.name!=='AbortError'){log('无法直接保存。请复制记录到本地文件。');view()}}
+};
+by('copy').onclick=async()=>{try{await navigator.clipboard.writeText(by('output').value);by('copy').textContent='已复制'}catch{by('output').select();by('copy').textContent='请按 Ctrl+C'}};
+by('print').onclick=()=>{const t=document.createElement('pre');t.style.cssText='white-space:pre-wrap;margin:20px;font:14px/1.65 sans-serif';t.textContent=compose().replaceAll('**','');document.body.appendChild(t);document.querySelector('main').hidden=true;try{window.print()}finally{t.remove();document.querySelector('main').hidden=false}};
+by('restore').onclick=()=>{if(confirm('清空现有记录并重新开始？请先保存本次观察。')){dirty=false;document.querySelectorAll('textarea,input,select').forEach(f=>{f.value=f.defaultValue||''});location.reload()}};
+document.addEventListener('input',()=>{dirty=true});
+window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
+setInterval(renderTime,250);render();
+</script></body></html>

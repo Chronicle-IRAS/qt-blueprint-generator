@@ -9,12 +9,14 @@
 #include <QVector>
 #include <QWidget>
 #include <memory>
+#include <optional>
 
 #include "app/blueprint_v2_canvas_helpers.h"
 #include "app/blueprint_v2_layout.h"
 
 class QCheckBox;
 class QComboBox;
+class QGraphicsItem;
 class QGraphicsPathItem;
 class QGraphicsScene;
 class QGraphicsView;
@@ -25,6 +27,7 @@ class QPushButton;
 class QResizeEvent;
 class QShowEvent;
 class QSplitter;
+class QToolButton;
 class QTreeWidget;
 struct BlueprintV2GroupDragState;
 struct BlueprintV2PortDragState;
@@ -56,6 +59,7 @@ public:
 
     QGraphicsView *graphicsView() const { return m_view; }
     int selectedSourceIndex() const;
+    QString selectedNodeType() const;
     QVector<int> selectedSourceIndices() const;
     QStringList selectedEdgeIds() const;
 
@@ -78,18 +82,30 @@ public:
     void setLayoutSaveState(bool enabled, bool modified, const QString &status = {});
 
     void setEditState(bool writable, bool busy, const QString &reason = {});
-    void setGenerationCapability(bool available, const QString &hint = {});
+    void setGenerationCapability(bool available, const QString &hint = {}, const QJsonObject &diagnostic = {});
     void setOperationStatus(const QString &text);
+    QString operationStatus() const;
     void setLayoutStatus(const QString &text);
+    // Check codes and locations of the last failure, listed under Developer information.
+    void setFailureDetail(const QString &text);
 
     // P2D canvas editor state & catalog contract.
     void setEditorCatalog(const QJsonArray &nodes, const QString &unitId);
     void setEditorState(bool editable, bool canUndo, bool canRedo, const QString &error = {});
 
+    // P2E.7 layout move history contract.
+    void setExternalHistoryManaged(bool managed);
+    bool canUndoLayoutMove() const;
+    bool canRedoLayoutMove() const;
+    bool undoLayoutMove();
+    bool redoLayoutMove();
+    void clearLayoutMoveHistory();
+    void clearLayoutMoveRedo();
+
 signals:
-    void editRequested();
     void saveLayoutRequested();
-    void layoutChanged();
+    void layoutChanged(bool appliedPendingPlacement = false);
+    void layoutMoveCommitted();
     void selectionChanged();
     void topologyRequested(const QJsonArray &edits);
     void undoRequested();
@@ -97,33 +113,71 @@ signals:
     void editPropertiesRequested();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void changeEvent(QEvent *event) override;
     void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
 private:
+    struct NodeMoveRecord {
+        int sourceIndex = -1;
+        QString nodeId;
+        bool duplicateId = false;
+        QPointF beforePos;
+        QPointF afterPos;
+    };
+
+    struct LayoutMoveCommand {
+        QVector<NodeMoveRecord> moves;
+        quint64 revisionBefore = 0;
+        quint64 revisionAfter = 0;
+    };
+
     bool isTopologyEditable() const;
     bool canEditProperties() const;
+    bool canTriggerUndo() const;
+    bool canTriggerRedo() const;
+    bool acceptsCatalogNodeType(const QString &typeId) const;
+    void showDocumentControls(bool visible);
     void rebuildScene(bool preservePositions, bool preserveSelection, bool preserveViewport,
                       const BlueprintV2Layout *savedLayout);
     void clearSceneItems();
     void showSelection();
+    void syncMissingInputVisuals();
+    void syncLayoutDirtyFromRevision();
+    void applyLayoutPositions(const QVector<NodeMoveRecord> &moves, bool useBefore);
+    void updateMissingPortWarningPosition();
+    void refreshFindMatches();
+    void updateFindStatus(int selectedIndex);
+    void showFindResult(int direction);
     void updateBannerAndButtons();
+    void showDiagnostics();
     void retranslateUi();
     void rebuildNodeLibraryCategories();
     void rebuildNodeLibraryTree();
     void updateNodeLibraryVisibilityAndState();
     QString selectedLibraryTypeId() const;
-    void requestCreateNodeAt(const QString &typeId, const QPointF &scenePos);
-    void requestCreateNodeAtViewportCenter(const QString &typeId);
+    void requestCreateNode(const QString &typeId, std::optional<QPointF> scenePos = {},
+                           bool focusCanvasOnLand = false);
     void requestDeleteSelection();
     void requestUndo();
     void requestRedo();
     void requestEditPropertiesForNode(int sourceIndex);
+    void requestAddEdge(const QString &fromNodeId, const QString &fromPortId,
+                        const QString &toNodeId, const QString &toPortId);
+    void locateMissingInput();
     void beginPortDrag(int sourceNodeIndex, int sourcePortIndex);
     void updatePortDrag(const QPointF &scenePos);
     void finishPortDrag(const QPointF &scenePos);
     void cancelPortDrag();
+    void commitDragTransaction();
+    void cancelActiveDrag();
+    void updateDropGhost(const QString &typeId, const QPointF &scenePos);
+    void clearDropGhost();
+    void showPendingCreatePlaceholder(const QString &typeId, const QPointF &scenePos);
+    void clearPendingCreatePlaceholder();
+    void clearPendingReservations();
+    QString pendingCatalogTitle(const QString &typeId) const;
     void expandSceneRect(const QPointF *extraPoint = nullptr, double zoomHint = 0.0);
     QRectF nodesBoundingRect() const;
     void applyFitToNodes(bool markUserChanged);
@@ -139,20 +193,49 @@ private:
     bool m_hasDocument = false;
 
     QSplitter *m_mainSplitter = nullptr;
+    QSplitter *m_details = nullptr;
     QWidget *m_nodeLibraryPanel = nullptr;
     QLabel *m_libraryTitle = nullptr;
     QComboBox *m_libraryCategoryCombo = nullptr;
     QLineEdit *m_librarySearchEdit = nullptr;
+    bool m_librarySearchComposing = false;
+    QString m_singleLibraryMatch;
     QTreeWidget *m_libraryTree = nullptr;
     QPushButton *m_addNodeButton = nullptr;
 
     QGraphicsScene *m_scene = nullptr;
     QGraphicsView *m_view = nullptr;
+    QLabel *m_portDragHint = nullptr;
+    QLabel *m_missingPortWarning = nullptr;
+    QGraphicsItem *m_dropGhostItem = nullptr;
+    QGraphicsItem *m_pendingCreatePlaceholder = nullptr;
+    QCheckBox *m_developerInfo = nullptr;
     QLabel *m_propertiesTitle = nullptr;
-    QPushButton *m_editPropertiesButton = nullptr;
     QPlainTextEdit *m_properties = nullptr;
     QPlainTextEdit *m_diagnostics = nullptr;
+    QString m_documentDiagnostics;
+    QString m_failureDetail;
     QLabel *m_banner = nullptr;
+    QToolButton *m_findButton = nullptr;
+    void updateZoomLabel();
+    QToolButton *m_locateSelection = nullptr;
+    QToolButton *m_zoomIn = nullptr;
+    QToolButton *m_zoomOut = nullptr;
+    QToolButton *m_libraryToggle = nullptr;
+    QLabel *m_zoomLabel = nullptr;
+    QLabel *m_emptyGuide = nullptr;
+    QLabel *m_libraryGuide = nullptr;
+    QToolButton *m_fitButton = nullptr;
+    QWidget *m_findBar = nullptr;
+    QLineEdit *m_findEdit = nullptr;
+    QLabel *m_findStatus = nullptr;
+    QToolButton *m_findPrevious = nullptr;
+    QToolButton *m_findNext = nullptr;
+    QToolButton *m_findClose = nullptr;
+    QVector<int> m_findMatches;
+    QLabel *m_missingInputHint = nullptr;
+    QPushButton *m_locateInputButton = nullptr;
+    QPushButton *m_connectInputButton = nullptr;
     QLabel *m_status = nullptr;
     QLabel *m_layoutStatus = nullptr;
     QLabel *m_editorErrorLabel = nullptr;
@@ -164,7 +247,8 @@ private:
 
     QHash<int, QPointF> m_sessionPositions;
     QHash<QString, QPointF> m_sessionPositionsById;
-    QHash<QString, QPointF> m_pendingNodePositions;
+    // A library activation has no fixed position until its card has been measured.
+    QHash<QString, std::optional<QPointF>> m_pendingNodePositions;
     QSet<QString> m_pendingNodeIds;
     QSet<QString> m_pendingEdgeIds;
     QString m_pendingSelectNodeId;
@@ -183,11 +267,23 @@ private:
     QString m_editorError;
     bool m_generationAvailable = false;
     QString m_generationHint;
+    BlueprintV2IncidentEdgeInfo m_missingConnection;
 
     bool m_layoutSaveEnabled = false;
     bool m_layoutDirty = false;
     bool m_gridSnapEnabled = false;
     bool m_suppressLayoutNotifications = false;
+
+    bool m_externalHistoryManaged = false;
+    QVector<LayoutMoveCommand> m_layoutUndoStack;
+    QVector<LayoutMoveCommand> m_layoutRedoStack;
+    quint64 m_currentLayoutRevision = 0;
+    quint64 m_savedLayoutRevision = 0;
+    quint64 m_nextLayoutRevision = 0;
+    bool m_nonMoveLayoutDirty = false;
+
+    bool m_emittingCreateRequest = false;
+    bool m_pendingFocusCanvas = false;
 
     bool m_needsInitialFit = false;
     bool m_pendingViewportRestore = false;

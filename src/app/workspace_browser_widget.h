@@ -1,8 +1,9 @@
 #pragma once
 #include <QWidget>
 #include <QJsonObject>
-#include <QHash>
+#include <QMap>
 #include <QStringList>
+#include <functional>
 #include "workspace/workspace_file_policy.h"
 class QLabel;
 class QPushButton;
@@ -17,23 +18,24 @@ class WorkspaceBrowserWidget final : public QWidget
 public:
     explicit WorkspaceBrowserWidget(QWidget *parent = nullptr);
     bool setWorkspacePath(const QString &workspace);
+    void setManagedWorkspace(const QString &workspace);
     bool refresh();
     void openFile(const QString &relative);
     bool saveCurrentFile();
     void setReadOnly(bool readOnly);
-    bool requestCanDiscardChanges();
+    bool requestCanDiscardChanges(std::function<void()> *deferredDiscard = nullptr);
     bool hasUnsavedChanges() const;
     QString workspacePath() const;
 protected:
     void changeEvent(QEvent *event) override;
 private:
-    enum class Status { Missing, EmptyProject, Ready, Limited, Selected, EmptyFile, Unsafe, ReadError, Unsupported, TooLarge, SaveFailed, ReloadFailed, DiskChanged };
-    void populate(QStandardItem *parent, const QString &relative, int depth, int &remaining);
+    enum class Status { Missing, EmptyProject, Ready, Limited, Selected, EmptyFile, Unsafe, ReadError, Unsupported, TooLarge, SaveTooLarge, SaveFailed, ReloadFailed, DiskChanged };
+    bool populate(QStandardItem *parent, const QString &relative, int depth, int &remaining);
     void retranslateUi();
-    void trackTextChange();
+    void trackTextChange(int position, int charsRemoved, int charsAdded);
     void discardChanges();
     bool reloadCurrentFile();
-    QString m_workspace, m_root, m_currentPath;
+    QString m_workspace, m_managedWorkspace, m_root, m_currentPath;
     QString m_cleanText;
     QString m_saveError;
     QByteArray m_diskHash;
@@ -42,8 +44,11 @@ private:
     QStringList m_lineEndings;
     QStringList m_cleanLineEndings;
     QString m_observedText;
-    struct RemovedLineEndings { qsizetype index = 0; QStringList styles; };
-    QHash<QByteArray, RemovedLineEndings> m_removedLineEndings;
+    struct LineEndingChange { qsizetype index; QStringList before, after; };
+    QMap<int, LineEndingChange> m_lineEndingChanges;
+    int m_undoSteps = 0;
+    int m_selectionStart = 0, m_selectionEnd = 0;
+    bool m_newCommand = false;
     bool m_trackingEdits = false;
     bool m_readOnly = false;
     QJsonObject m_manifest;

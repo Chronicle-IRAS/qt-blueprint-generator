@@ -1,9 +1,11 @@
 #pragma once
 
 #include <QObject>
+#include <QProcessEnvironment>
 #include <QString>
 #include <QStringConverter>
 #include <QStringList>
+#include <optional>
 
 class QProcess;
 
@@ -20,6 +22,9 @@ struct BuildRequest
     QString cmakeExecutable = QStringLiteral("cmake");
     QStringList configureArguments;
     QStringList buildArguments;
+    // Optional process-level environment prepared by BuildEnvironment
+    // (vcvarsall capture or MinGW/Ninja PATH), already stripped of credentials.
+    std::optional<QProcessEnvironment> environment;
 };
 
 struct BuildResult
@@ -32,6 +37,7 @@ struct BuildResult
     QString standardOutput;
     QString standardError;
     QString error;
+    bool cmakeFailedToStart = false;
 };
 
 Q_DECLARE_METATYPE(BuildStage)
@@ -42,11 +48,14 @@ class BuildService final : public QObject
     Q_OBJECT
 
 public:
+    enum class InvalidField { None, SourceDirectory, BuildDirectory, CMakeExecutable, ConfigureArguments };
+
     explicit BuildService(QObject *parent = nullptr);
     ~BuildService() override;
 
-    bool start(const BuildRequest &request, QString *error = nullptr);
+    bool start(const BuildRequest &request, QString *error = nullptr, InvalidField *invalidField = nullptr);
     bool isRunning() const;
+    QString activeBuildDirectory() const { return m_running ? m_request.buildDirectory : QString(); }
 
 signals:
     void standardOutput(BuildStage stage, const QString &text);
