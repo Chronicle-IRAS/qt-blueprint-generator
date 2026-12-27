@@ -5622,7 +5622,8 @@ bool MainWindow::prepareWorkspaceOperation()
     const QString target = m_workspacePathEdit->text();
     // Both callers validate the paths and disk snapshot before doing any work.
     // An unchanged, clean browser has no switch or save prompt to guard.
-    if (target == m_workspaceBrowser->workspacePath() && !m_workspaceBrowser->hasUnsavedChanges())
+    if (!target.trimmed().isEmpty() && target == m_workspaceBrowser->workspacePath()
+        && !m_workspaceBrowser->hasUnsavedChanges())
         return current();
     if (inV2) {
         QString pathError;
