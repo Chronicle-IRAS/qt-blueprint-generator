@@ -315,6 +315,7 @@ The primary agent should preserve its context for reasoning about architecture, 
 
 In `tools/schema-contracts`, use the Node and npm versions from `package.json`. Run `npm ci`, `npm run build:qbg` and `npm link` once. You can also run `node tools/schema-contracts/dist/qbg-cli.js` from the repository root. Rebuild after changing TypeScript or catalog assets.
 
+- Run `qbg guide` for the local workflow or `qbg guide --json` for the same instructions in `data.text`.
 - Start with `qbg project inspect DIR --json`. Read `data.file`, `data.sha256`, the lock status, units and graph counts. Pass the returned file to the file-based commands.
 - Check `qbg plugins list --json` and `qbg plugins describe PLUGIN_ID --json` before choosing node and port IDs. Use the bundled catalog or pass an independently verified declaration bundle with `--trust FILE`. Never derive trust from the input document.
 - Run `qbg topology FILE --json` and follow `data.page.nextOffset` with `--offset N` until it is null. `inspect` and `topology` can show untrusted nodes. Use `qbg validate FILE --json` to check both schema and semantics.
@@ -323,5 +324,12 @@ In `tools/schema-contracts`, use the Node and npm versions from `package.json`. 
 - Use `qbg suggest FILE --prompt TEXT --json` for a local proposal. Send only `data.ops` as the UTF-8 JSON array to `qbg apply FILE --ops - --dry-run --expect-sha256 HASH --json`, where HASH is the original `data.sha256`. Review `data.diff` and diagnostics before removing `--dry-run`. Reuse the same operations and original digest. On a conflict, re-inspect and obtain a new preview. Run `validate` after committing.
 - Use `qbg compile FILE -o OUT --dry-run --json`. Check `data.files` for protected paths and conflicts. After review, drop `--dry-run` to generate the Qt Widgets scaffold. Keep implementation files and the manifest. Review the generated and retained sources before building.
 - Exit 0 means success, 1 internal failure, 2 arguments, 3 I/O or invalid trust, 4 invalid encoding, JSON or schema, 5 invalid semantics, 6 an edit or output conflict and 7 compile failure.
+
+### Using qbg as an MCP server
+
+Start `qbg mcp --root WORKSPACE` over stdio with an existing workspace directory. To pin an independently verified catalog, pass `--trust FILE` at startup and restart after changing it. Use regular files inside the workspace. Keep stdout reserved for JSON-RPC.
+
+- Discover tools with `tools/list`. Use `inspect`, `plugins` (optional `pluginId`), `topology`, `validate` and `suggest` before editing. Read the qbg JSON envelope in `result.structuredContent` or parse `result.content[0].text`. Check `result.isError`, diagnostics and the exit code.
+- `init` creates a project and requires `confirm: true`. `apply` and `compile` preview by default. Send `ops` and `expectedSha256` from the same proposal. Review the preview before retrying with `dryRun: false`. For compilation, inspect the plan first and supply `output` for standalone files.
 
 See [qbg usage](doc/qbg.md) for examples. Keep the desktop Reader CLI and its wire protocol separate from qbg.

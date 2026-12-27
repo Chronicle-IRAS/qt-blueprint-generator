@@ -4,7 +4,7 @@ This TypeScript package validates Blueprint v2 offline. [The machine JSON Schema
 
 ## Headless CLI
 
-Run `npm run build:qbg` after `npm ci`. Use `node dist/qbg-cli.js --help` or `npm link` and `qbg --help`. The [qbg guide](../../doc/qbg.md) covers trust, project discovery, pagination, diagnostics and exit codes. The desktop Reader uses its original entry point and protocol.
+Run `npm run build:qbg` after `npm ci`. Use `node dist/qbg-cli.js --help` or `npm link` and `qbg --help`. The [qbg guide](../../doc/qbg.md) covers trust, project discovery, pagination, diagnostics and exit codes. Run `qbg guide` to see the workflow or `qbg mcp --root WORKSPACE` for a local stdio MCP server. The desktop Reader uses its original entry point and protocol.
 
 ## Qt Target Adapter
 
