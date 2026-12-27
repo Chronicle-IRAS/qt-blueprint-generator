@@ -77,6 +77,7 @@ struct WorkspaceInspection {
     int rejectedModules = 0;
     int remainingModules = 0;
     int blockedModules = 0;
+    bool earlierBlueprint = false;
     QString firstPendingNodeId;
     QString firstBlockedNodeId;
     QString blockedReason;
@@ -366,6 +367,47 @@ inline QString appendReadOnlyGuidance(const QString &base, bool writable)
 
 // Cheap manifest + blueprint snapshot check without hashing module files.
 // Used to verify a restore target before promising that generated code is reusable.
+// Diagnose only after both manifest references authenticate the saved bytes.
+// The old snapshot is never used as authorization to build or replace files.
+inline QString workspaceDifference(const QJsonObject &manifest, const std::optional<QByteArray> &snapshot,
+                                   const BlueprintDocument &current, bool *sameProject = nullptr)
+{
+    const auto digest = snapshot ? WorkspaceIo::sha256(*snapshot) : QString();
+    if (manifest.value("version") != 2 || !snapshot || manifest.value("blueprintSha256") != digest
+        || manifest.value("protectedFiles").toObject().value("src/contracts/source-blueprint.json") != digest)
+        return QCoreApplication::translate("MainWindow", "Generated workspace snapshot is missing or damaged. Keep the files and restore a verified backup or use an empty folder.");
+    const auto previous = BlueprintSerializer::fromJson(*snapshot);
+    if (!previous || previous->projectId != current.projectId)
+        return QCoreApplication::translate("MainWindow", "Generated workspace belongs to another or unknown project (%1). Files are unchanged. Select the matching workspace or an empty folder.")
+            .arg(previous ? previous->projectId : QStringLiteral("?"));
+    if (sameProject) *sameProject = true;
+    QStringList changes;
+    QHash<QString, BlueprintNode> old;
+    for (const auto &node : previous->nodes) old.insert(node.id, node);
+    for (const auto &node : current.nodes) {
+        if (!old.contains(node.id)) {
+            changes << QCoreApplication::translate("MainWindow", "added node %1").arg(node.id);
+            continue;
+        }
+        const auto before = old.take(node.id);
+        if (before.name != node.name)
+            changes << QCoreApplication::translate("MainWindow", "node name (%1)").arg(node.id);
+        if (before.description != node.description)
+            changes << QCoreApplication::translate("MainWindow", "description (%1)").arg(node.id);
+        if (before.type != node.type || before.inputs != node.inputs || before.outputs != node.outputs
+            || before.constraints != node.constraints || before.acceptanceCriteria != node.acceptanceCriteria)
+            changes << QCoreApplication::translate("MainWindow", "node contract (%1)").arg(node.id);
+    }
+    if (!old.isEmpty())
+        changes << QCoreApplication::translate("MainWindow", "removed nodes (%1)").arg(old.size());
+    if (previous->edges != current.edges)
+        changes << QCoreApplication::translate("MainWindow", "connections");
+    if (changes.isEmpty() || previous->projectName != current.projectName || previous->target != current.target)
+        changes << QCoreApplication::translate("MainWindow", "project settings");
+    return QCoreApplication::translate("MainWindow", "Generated workspace for %1 (%2) uses an earlier Blueprint. Changed: %3. To keep the old source, restore that Blueprint or use Prepare output folders and open Generation plan. New AI requests may cost money.")
+        .arg(previous->projectName, previous->projectId, changes.mid(0, 4).join(QStringLiteral(", ")));
+}
+
 inline bool workspaceMatchesBlueprintSnapshot(const QString &workspace, BlueprintDocument document,
                                               QString *technicalDetail = nullptr)
 {
@@ -491,7 +533,7 @@ inline WorkspaceInspection inspectWorkspace(const QString &workspace,
         || manifest.value(QStringLiteral("protectedFiles")).toObject().value(snapshotPath).toString() != digest) {
         result.kind = WorkspaceKind::WrongWorkspace;
         result.remainingModules = result.totalModules;
-        result.userDetail = QCoreApplication::translate("MainWindow", "Generated workspace does not match this Blueprint.");
+        result.userDetail = workspaceDifference(manifest, snapshot, document, &result.earlierBlueprint);
         result.technicalDetail = QStringLiteral("WORKSPACE_MISMATCH: expected sha256=%1, manifest sha256=%2, version=%3")
                                      .arg(digest,
                                           manifest.value(QStringLiteral("blueprintSha256")).toString(),
@@ -795,6 +837,10 @@ inline Result evaluate(const Input &in)
                        : QCoreApplication::translate("MainWindow", "This workspace does not match the current Blueprint. Switch back to this project's original workspace folder, or choose an empty folder."))
                 : QCoreApplication::translate("MainWindow", "This workspace does not match the current Blueprint. Switch back to the workspace where code was already generated, or pick an empty folder."),
             in.writable);
+        if (in.workspace.earlierBlueprint && !in.restoreTargetVerified)
+            out.nextStepLabel = QCoreApplication::translate("MainWindow", "Blueprint changed — keep old source and prepare new output folders");
+        if (!in.workspace.userDetail.isEmpty())
+            out.nextStepTooltip.prepend(in.workspace.userDetail + QLatin1Char('\n'));
         out.summaryNext = out.nextStepLabel;
         out.technicalDetail = in.workspace.technicalDetail;
         break;

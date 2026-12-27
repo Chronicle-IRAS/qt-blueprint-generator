@@ -606,7 +606,10 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>A reviewed file changed on disk since the review was submitted.</source><translation>审阅提交后，磁盘上的文件发生了变化。</translation></message>
         <message><source>The reviewed candidate snapshot changed. Reload the latest review before regenerating.</source><translation>候选快照已变化。请重新加载最新审阅后再返工。</translation></message>
         <message><source>The regeneration response omitted an existing candidate file.</source><translation>返工响应缺少已有的候选文件。</translation></message>
-    </context>
+        <message><source>AI generation timed out. No source was applied. Check the connection before retrying. A retry may incur charges.</source><translation>AI 生成超时，未应用源码。请检查网络后重试，重试可能产生费用。</translation></message>
+    <message><source>The configured AI model was not found. Check the model name in AI Settings. Existing source is unchanged.</source><translation>找不到指定的 AI 模型。请在 AI 设置中核对模型名称。已有源码未改动。</translation></message>
+    <message><source>AI returned an invalid or unsafe generation response. No source was applied. Check model compatibility in AI Settings before retrying.</source><translation>AI 返回的格式无效或内容未通过安全检查，未应用源码。请在 AI 设置中检查模型兼容性后再试。</translation></message>
+</context>
     <context>
         <name>GenerationPlanDialog</name>
         <message><source>    Awaiting review: %1</source><translation>    待审阅：%1</translation></message>
@@ -669,7 +672,20 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Waiting for model response...</source><translation>正在等待模型响应...</translation></message>
         <message><source>Reused cached validated response (no provider request sent). Local validation and human review still apply.</source><translation>已复用通过验证的缓存响应（未向服务提供方发送请求）。本地验证与人工审阅仍然适用。</translation></message>
         <message><source>Reused existing review record (no provider request sent). Local validation and human review still apply.</source><translation>已复用现有审阅记录（未向服务提供方发送请求）。本地验证与人工审阅仍然适用。</translation></message>
-    </context>
+        <message><source>Preparing workspace</source><translation>正在准备工作区</translation></message>
+    <message><source>Parsing and checking code</source><translation>正在解析并校验代码</translation></message>
+    <message><source>Preparing candidate files</source><translation>正在准备候选文件</translation></message>
+    <message><source>Request started</source><translation>请求已发起</translation></message>
+    <message><source>Connecting</source><translation>正在连接</translation></message>
+    <message><source>TLS established</source><translation>TLS 连接已建立</translation></message>
+    <message><source>Sending request</source><translation>正在发送请求</translation></message>
+    <message><source>Request sent</source><translation>请求已发送</translation></message>
+    <message><source>Receiving response</source><translation>正在接收响应</translation></message>
+    <message><source>Response received</source><translation>接收完毕</translation></message>
+    <message><source>%1 bytes</source><translation>%1 字节</translation></message>
+    <message><source>Stage: %1</source><translation>本阶段用时 %1</translation></message>
+    <message><source>Request sent. Waiting for model response...</source><translation>请求已发送，正在等待模型返回生成结果。</translation></message>
+</context>
     <context>
         <name>MainWindow</name>
         <message><source>Keep one Start and one End node, connect the steps and press F5.</source><translation>请添加或保留一个开始节点和一个结束节点，按顺序连通后按 F5 检查。</translation></message>
@@ -1205,7 +1221,30 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Open Generation plan to retry rejected or remaining modules</source><translation>打开生成计划以重试被拒绝或剩余的模块</translation></message>
         <message><source>Open Generation plan to generate remaining modules</source><translation>打开生成计划以生成剩余模块</translation></message>
         <message><source>%1/%2 modules accepted (%3 remaining). Open Generation plan to generate only unfinished modules while reusing accepted code.</source><translation>已接受 %1/%2 个模块（剩余 %3 个）。请打开生成计划，仅生成未完成的模块并复用已接受的代码。</translation></message>
-    </context>
+        <message><source>Generated workspace is linked to a different project directory on this computer. Open the original project or choose an empty folder. Existing files are unchanged.</source><translation>本机记录显示此工作区已关联其他工程目录。请打开原工程或选择空目录。现有文件未改动。</translation></message>
+    <message><source>Copy log</source><translation>复制日志</translation></message>
+    <message><source>Clear log</source><translation>清空日志</translation></message>
+    <message><source>Already accepted: %1. Build the existing source or open Generation plan for remaining modules. No AI request was sent.</source><translation>%1 的源码已经接受。可直接构建，或打开生成计划处理剩余模块。本次未发送 AI 请求。</translation></message>
+    <message><source>Source or review records for %1 have changed. No AI request was sent. Keep your edits and use a new empty workspace, or restore a verified backup.</source><translation>%1 的源码或审阅记录已变化。本次未发送 AI 请求。请保留修改并选择新空工作区，或从可靠备份恢复。</translation></message>
+    <message><source>Generated workspace snapshot is missing or damaged. Keep the files and restore a verified backup or use an empty folder.</source><translation>工作区快照缺失或损坏。请保留文件，从可靠备份恢复或选择空目录。</translation></message>
+    <message><source>Generated workspace belongs to another or unknown project (%1). Files are unchanged. Select the matching workspace or an empty folder.</source><translation>工作区属于其他工程或归属未知（%1）。文件未改动。请选择匹配的工作区或空目录。</translation></message>
+    <message><source>added node %1</source><translation>新增节点 %1</translation></message>
+    <message><source>node name (%1)</source><translation>节点名称（%1）</translation></message>
+    <message><source>description (%1)</source><translation>描述（%1）</translation></message>
+    <message><source>node contract (%1)</source><translation>节点接口（%1）</translation></message>
+    <message><source>removed nodes (%1)</source><translation>删除节点（%1）</translation></message>
+    <message><source>connections</source><translation>连线</translation></message>
+    <message><source>project settings</source><translation>工程设置</translation></message>
+    <message><source>Generated workspace for %1 (%2) uses an earlier Blueprint. Changed: %3. To keep the old source, restore that Blueprint or use Prepare output folders and open Generation plan. New AI requests may cost money.</source><translation>%1（%2）的工作区对应旧版蓝图。变更内容为%3。要保留旧源码，请恢复原蓝图，或使用“准备输出目录”后打开生成计划。新的 AI 请求可能产生费用。</translation></message>
+    <message><source>Blueprint changed — keep old source and prepare new output folders</source><translation>蓝图已更改，保留旧源码并准备新输出目录</translation></message>
+    <message><source>Choose a new local build folder outside the project, workspace and export folder.</source><translation>请在工程、工作区和导出目录之外选择新的本机构建目录。</translation></message>
+    <message><source>Build setup</source><translation>构建配置</translation></message>
+    <message><source>The build folder has incompatible or unreadable CMake settings. Choose a fresh folder or restore a matching toolchain.</source><translation>当前构建目录的 CMake 配置不兼容或无法读取。请选择新目录，或恢复匹配的编译环境。</translation></message>
+    <message><source>The selected build tools cannot be used together. Detect installed tools and choose a compatible kit.</source><translation>当前构建工具无法配合使用。请重新检测本机环境，选择兼容的工具套件。</translation></message>
+    <message><source>Your blueprint and source are unchanged. No AI request is needed. Check the settings, then build again.</source><translation>蓝图和已有源码未改动，无需重新调用 AI。核对配置后即可再次构建。</translation></message>
+    <message><source>Use new folder</source><translation>使用推荐目录</translation></message>
+    <message><source>Restore kit</source><translation>恢复原环境</translation></message>
+</context>
     <context>
         <name>ProjectExporter</name>
         <message><source>Workspace and export target must not overlap</source><translation>工作区和导出目录不能相同或互相包含。请选择另一个空文件夹。</translation></message>
