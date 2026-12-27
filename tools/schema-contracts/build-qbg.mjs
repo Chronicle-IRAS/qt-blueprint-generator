@@ -36,7 +36,7 @@ if (!allowed.has(join("tools", "schema-contracts", "qbg-cli.js"))) throw new Err
 
 for (const file of [
   "schemas/blueprint-v2.schema.json", "schemas/plugin-descriptor-v1.schema.json",
-  "examples/blueprint-v2-editor/trust.json",
+  "examples/blueprint-v2-editor/trust.json", "examples/blueprint-v2-editor/pipeline.json",
 ]) {
   const destination = join(out, file);
   mkdirSync(dirname(destination), { recursive: true });

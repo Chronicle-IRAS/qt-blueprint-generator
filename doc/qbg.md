@@ -62,3 +62,93 @@ qbg validate examples/blueprint-v2-readonly/blueprint.json --trust examples/blue
 | 3 | 文件读取、路径或信任声明错误 | 检查路径、文件和独立声明 |
 | 4 | 编码、JSON 或 Schema 错误 | 先修复结构，重复的 JSON 键也会被拒绝 |
 | 5 | 语义校验失败 | 核对锁、节点定义、端口、方向和连接 |
+| 6 | 编辑冲突或写入保护 | 检查 `writeState` 后重新读取，先预览再决定是否提交 |
+
+## 初始化与无损修改
+
+### 从需求到第一次提交
+
+在仓库旁新建一个空目录，进入该目录后执行以下命令。这里假设仓库名为 `qt-blueprint-generator`，已构建并链接 `qbg`。示例中的相对路径可替换为本机的 `dist/qbg-cli.js` 路径。
+
+```sh
+qbg init stations --name "观测站" --json
+qbg project inspect stations --json
+```
+
+`init` 接受空目录，或在已存在的父目录下新建工程。默认用目录名命名工程，`--target` 可指定受信插件提供的目标 ID。目录结构沿用桌面工程选择器。默认 Qt 0.2 节点库支持多步工作流。P2E 桌面运行器只认识原有节点，需继续在该版本运行的工程请在初始化时传入 `--trust`，选择仓库的 `examples/blueprint-v2-editor/trust.json`（Qt 0.1）。不要把 0.2 新节点直接交给 P2E 运行器。工程根目录的 `trust.json` 记录初始化时的插件声明和锁，蓝图的 `pluginLocks` 记录相应版本和摘要。请将操作文件放在 `blueprint/` 外，该子目录只存放 `blueprint.json`。
+
+将下面的代码保存为 `draft.mjs`。第一次运行会把建议中的 `data.ops` 数组通过标准输入送给 `apply`，用 `data.sha256` 锁定建议所依据的蓝图。示例脚本将已预览的操作和原始摘要保存到 `plan.json`。第二次运行时复用同一份提案。
+
+```js
+import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+
+const [bin, action] = process.argv.slice(2);
+const write = action === "--write";
+const file = "stations/blueprint/blueprint.json";
+function qbg(args, input) {
+  const p = spawnSync(process.execPath, [bin, ...args, "--json"], { input, encoding: "utf8" });
+  if (p.error) throw p.error;
+  if (p.status !== 0) throw new Error(p.stdout || p.stderr);
+  return JSON.parse(p.stdout).data;
+}
+
+const { ops, sha256 } = write
+  ? JSON.parse(readFileSync("plan.json", "utf8"))
+  : qbg(["suggest", file, "--prompt", "读入观测站列表，去重，按海拔排序，显示结果"]);
+const args = ["apply", file, "--ops", "-", "--expect-sha256", sha256];
+if (!write) args.push("--dry-run");
+const result = qbg(args, JSON.stringify(ops));
+if (!write) writeFileSync("plan.json", JSON.stringify({ ops, sha256 }, null, 2), { flag: "wx" });
+console.log(JSON.stringify(result, null, 2));
+```
+
+```sh
+node draft.mjs ../qt-blueprint-generator/tools/schema-contracts/dist/qbg-cli.js
+```
+
+检查 `plan.json` 和预览结果。这个示例增加 6 个节点和 11 条连线。确认内容符合预期后再执行下列命令。最后一条只提出下一轮修改，预期仅调整排序节点的说明。
+
+```sh
+node draft.mjs ../qt-blueprint-generator/tools/schema-contracts/dist/qbg-cli.js --write
+qbg validate stations/blueprint/blueprint.json --json
+qbg suggest stations/blueprint/blueprint.json --mode modify --prompt "把排序改成按名称降序" --json
+```
+
+`suggest` 在本机为语义有效、只有一个生成单元的 Qt Widgets 工程生成提案，返回 `ops`、`changes` 和受影响的节点及连线 ID。它不会写盘或请求付费模型。提示词须非空，最多 4096 个 UTF-16 代码单元。收到澄清提示时补充需求再试。
+
+- `--mode draft` 用于空画布，默认在没有节点时选用。
+- `--mode modify` 用于已有节点的局部修改，是非空画布的默认模式。
+- `--mode connect` 用于补线。可用 `--prompt "input.items-out -> stage-1.items-in"` 指定两个已有端口，前提是该连接尚未建立。
+
+### 批量操作
+
+`qbg apply <file> --ops <path|-> [--dry-run] [--expect-sha256 HASH]` 接收 1 至 256 个操作组成的 JSON 数组。文件和标准输入均使用无 BOM 的 UTF-8，操作数组不超过 8 MiB。可直接把 `[{"kind":"project-name","value":"站点列表"}]` 存成 `ops.json` 并传入 `--ops ops.json`。示例脚本中的 `plan.json` 还包含摘要，使用其中的 `ops` 数组即可。
+
+每个操作都需要 `kind`。下表中 `?` 表示字段可省略。使用唯一 ID 定位目标，操作按数组顺序解析，后续操作可以引用本批新建的节点。连续的标量操作不能重复改写同一字段。
+
+| `kind` | 其他字段 | 约束 |
+| --- | --- | --- |
+| `project-name` | `value` | 工程名字符串 |
+| `add-node` | `nodeId`, `unitId`, `typeId`, `properties?` | 节点 ID 必须唯一。已有单元必须支持该受信类型。自动填入声明的静态端口和默认属性 |
+| `node-property` | `nodeId`, `property`, `value` 或 `valueLiteral` | 只改已声明且已存在的直接标量属性。`valueLiteral` 是包含 JSON 标量的字符串，例如 `"\"新名称\""` |
+| `remove-node` | `nodeId`, `edgeIds` | 列出当时全部关联边 ID，不能重复。无边时给 `[]`。通道引用该节点或单元仍有驱动绑定时不能删除 |
+| `port-name` | `nodeId`, `portId`, `value`, `portIndex?` | 修改静态端口显示名，保留端口 ID。给定索引时须与 ID 对应 |
+| `add-port` | `nodeId`, `portId`, `name?` | 从受信节点声明恢复缺失的静态端口 |
+| `update-port` | `nodeId`, `portId`, `name?` | 按声明修正现有端口契约，省略 `name` 会保留原名 |
+| `remove-port` | `nodeId`, `portId` | 端口不能被边或通道引用，最终端口仍须满足节点声明 |
+| `add-edge`、`update-edge` | `edgeId`, `from`, `to` | 两端均为 `{"nodeId":"…","portId":"…"}`。连接从输出到输入，类型及连接数要符合契约。更新时保留边 ID |
+| `remove-edge` | `edgeId` | 删除唯一匹配的连线 |
+| `remove-selection` | `items` | 非空数组，只接受 `remove-edge` 与 `remove-node`。每个子项和每个列出的关联边各计一项，整批最多 4096 项。展开后的删除操作也计入 256 个操作上限 |
+| `add-driver-binding` | `binding` | 对象包含 `id`、`unitId`、`mode`、`interfaceContract` 和 `files`。`mode` 为 `Snapshot` 或 `Reference`，`files` 为含 `path` 与 `sha256` 的记录数组 |
+| `update-driver-binding` | `bindingId`, `changes` | 在 `changes` 中指定要替换的 `unitId`、`mode`、`interfaceContract` 或 `files`，至少一项。只改记录，不访问驱动文件 |
+| `remove-driver-binding` | `bindingId` | 删除绑定后不能留下悬空引用 |
+
+`node-property` 和 `port-name` 还可用从 0 开始的 `sourceIndex` 代替 `nodeId`。提供两者时必须一致。操作对象的字段须符合上表，不能使用重复 JSON 键。无法安全往返的输入数字会被拒绝。蓝图中未修改的字段、原始转义、换行和不透明 JSON 值都会保留。
+
+### 审阅与恢复
+
+- 先用 `--dry-run` 查看 `data.diff`。其中 `projectName` 表示名称是否变化，`nodes`、`edges`、`ports`、`driverBindings` 分别列出 `added`、`modified` 和 `removed`。端口按节点 ID 与端口 ID 成对标识。
+- 预览只在内存中编辑。实际提交前去掉 `--dry-run`，继续使用原始 `data.originalSha256` 作为 `--expect-sha256`。成功写入后，`data.writeState` 为 `verified`，`data.sha256` 应与预览的 `data.proposedSha256` 一致。无变化时可返回 `not-written`。
+- 一批操作只提交一次。若候选蓝图仍有语义错误，只有纯 `project-name` 批次允许提交，并保留诊断。检查 `data.semanticValid` 再继续。
+- 发生冲突时重新检查蓝图和提案。示例脚本拒绝覆盖旧的 `plan.json`，重新预览前请先另存该文件。若返回 `committed-unverified`，先检查实际文件、信任声明及 `retainedTempPath`（如有），核实写入结果后再决定如何恢复，避免重复提交。
