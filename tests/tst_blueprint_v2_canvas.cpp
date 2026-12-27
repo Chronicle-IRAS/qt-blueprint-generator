@@ -14,8 +14,11 @@
 #include <QContextMenuEvent>
 #include <QDialog>
 #include <QDragEnterEvent>
+#include <QDragLeaveEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QScopeGuard>
+#include <QTranslator>
 #include <QFile>
 #include <QGraphicsItem>
 #include <QGraphicsLineItem>
@@ -403,6 +406,72 @@ QTreeWidgetItem *findLeafByTypeId(QTreeWidget *tree, const QString &typeId)
             if (leaf->data(0, Qt::UserRole).toString() == typeId) {
                 return leaf;
             }
+        }
+    }
+    return nullptr;
+}
+
+class TestChineseTranslator final : public QTranslator
+{
+public:
+    bool isEmpty() const override { return false; }
+
+    QString translate(const char *, const char *sourceText, const char * = nullptr, int = -1) const override
+    {
+        static const QHash<QString, QString> map{
+            {QStringLiteral("Start"), QString::fromUtf8("开始")},
+            {QStringLiteral("End"), QString::fromUtf8("结束")},
+            {QStringLiteral("Logic"), QString::fromUtf8("逻辑")},
+            {QStringLiteral("Page"), QString::fromUtf8("页面")},
+            {QStringLiteral("Logic module"), QString::fromUtf8("逻辑模块")},
+            {QStringLiteral("User interface page"), QString::fromUtf8("界面页面")},
+        };
+        return map.value(QString::fromUtf8(sourceText));
+    }
+};
+
+QColor controlPortColour()
+{
+    return EditorTheme::theme() == EditorTheme::Theme::Dark ? QColor(QStringLiteral("#f59e0b"))
+                                                            : QColor(QStringLiteral("#b45309"));
+}
+
+QString sceneCardText(QGraphicsScene *scene, int sourceIndex)
+{
+    QGraphicsRectItem *node = nodeItemForIndex(scene, sourceIndex);
+    if (!node) {
+        return {};
+    }
+    QStringList lines;
+    for (QGraphicsItem *child : node->childItems()) {
+        if (auto *text = dynamic_cast<QGraphicsTextItem *>(child)) {
+            lines << text->toPlainText();
+        }
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+QImage renderedNode(QGraphicsRectItem *node)
+{
+    if (!node) {
+        return {};
+    }
+    const QRectF bounds = node->boundingRect();
+    QImage image(QSize(int(std::ceil(bounds.width())) + 4, int(std::ceil(bounds.height())) + 4),
+                 QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.translate(-bounds.topLeft() + QPointF(2, 2));
+    node->paint(&painter, nullptr, nullptr);
+    painter.end();
+    return image;
+}
+
+QGraphicsItem *sceneItemWithTag(QGraphicsScene *scene, const QString &tag)
+{
+    for (QGraphicsItem *item : scene->items()) {
+        if (item->data(1).toString() == tag) {
+            return item;
         }
     }
     return nullptr;
@@ -1510,7 +1579,7 @@ private slots:
             QVERIFY(gv->viewport()->rect().contains(start));
             QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, start);
             QVERIFY(portDragPreviewItem(gv->scene()));
-            QCOMPARE(inputColour(a, 0), EditorTheme::colors().portInput);
+            QCOMPARE(inputColour(a, 0), controlPortColour());
             QCOMPARE(inputColour(end, 0), EditorTheme::colors().accent);
             sendHeldMouseMove(gv, target, Qt::LeftButton);
             QVERIFY(hint->text().contains(source == 1 ? "cycle" : "directly to End"));
@@ -2463,6 +2532,599 @@ private slots:
         EditorTheme::setTheme(*qApp, EditorTheme::Theme::Light);
         reopened.refreshPresentation();
         QVERIFY(pointsNear(reopened.nodePosition(1), QPointF(480.0, 96.0), 0.5));
+    }
+
+    void builtInNamesLocalizeOnlyDefaults()
+    {
+        TestChineseTranslator translator;
+        QVERIFY(qApp->installTranslator(&translator));
+        bool installed = true;
+        const auto restore = qScopeGuard([&] {
+            if (installed) {
+                qApp->removeTranslator(&translator);
+            }
+        });
+        const QJsonArray nodes{
+            makeNodeData("start", "main", "org.blueprint.qt/start", {},
+                         {{"name", "Start"}}),
+            makeNodeData("custom", "main", "org.blueprint.qt/logic-module", {},
+                         {{"name", QStringLiteral("温度采集")},
+                          {"description", QStringLiteral("读取温度并显示")}}),
+            makeNodeData("default-logic", "main", "org.blueprint.qt/logic-module", {},
+                         {{"name", "Logic Module"}, {"description", "Produce a message and count"}}),
+            makeNodeData("default-ui", "main", "org.blueprint.qt/ui-page", {},
+                         {{"name", "UI Page"}, {"description", "Display message and count"}}),
+            makeNodeData("custom-ui", "main", "org.blueprint.qt/ui-page", {},
+                         {{"name", QStringLiteral("我的页面")}, {"description", QStringLiteral("自定义显示")}}),
+            makeNodeData("end", "main", "org.blueprint.qt/end", {},
+                         {{"name", "End"}}),
+        };
+        BlueprintV2View view;
+        view.resize(1200, 760);
+        view.show();
+        view.openDocument(makeReadResult(nodes, {}));
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false);
+        QCoreApplication::processEvents();
+        auto *scene = view.graphicsView()->scene();
+        const auto card = [&](int index) { return sceneCardText(scene, index); };
+
+        QVERIFY2(card(0).contains(QString::fromUtf8("开始")), qPrintable(card(0)));
+        QVERIFY(card(0).contains(QString::fromUtf8("从这里开始流程，连接到第一个任务。")));
+        QVERIFY(!card(0).contains(QStringLiteral("Start")));
+        QVERIFY2(card(1).contains(QStringLiteral("温度采集")), qPrintable(card(1)));
+        QVERIFY(card(1).contains(QStringLiteral("读取温度并显示")));
+        QVERIFY(!card(1).contains(QString::fromUtf8("逻辑模块")));
+        QVERIFY2(card(2).contains(QString::fromUtf8("逻辑模块")), qPrintable(card(2)));
+        QVERIFY(card(2).contains(QString::fromUtf8("生成消息与计数")));
+        QVERIFY(!card(2).contains(QStringLiteral("Logic Module")));
+        QVERIFY(!card(2).contains(QStringLiteral("Produce a message and count")));
+        QVERIFY2(card(3).contains(QString::fromUtf8("界面页面")), qPrintable(card(3)));
+        QVERIFY(card(3).contains(QString::fromUtf8("显示消息与计数")));
+        QVERIFY2(card(4).contains(QStringLiteral("我的页面")), qPrintable(card(4)));
+        QVERIFY(card(4).contains(QStringLiteral("自定义显示")));
+        QVERIFY2(card(5).contains(QString::fromUtf8("结束")), qPrintable(card(5)));
+        QVERIFY(card(5).contains(QString::fromUtf8("将最后一个任务连接到这里以结束启动流程。")));
+
+        auto *properties = view.findChild<QPlainTextEdit *>(QStringLiteral("v2Properties"));
+        QVERIFY(properties);
+        scene->clearSelection();
+        nodeItemForIndex(scene, 2)->setSelected(true);
+        QVERIFY(properties->toPlainText().contains(QString::fromUtf8("逻辑模块")));
+        QVERIFY(properties->toPlainText().contains(QString::fromUtf8("生成消息与计数")));
+        scene->clearSelection();
+        nodeItemForIndex(scene, 1)->setSelected(true);
+        QVERIFY(properties->toPlainText().contains(QStringLiteral("温度采集")));
+        QVERIFY(properties->toPlainText().contains(QStringLiteral("读取温度并显示")));
+
+        auto *tree = view.findChild<QTreeWidget *>(QStringLiteral("v2NodeLibraryTree"));
+        QVERIFY(tree);
+        QCOMPARE(findLeafByTypeId(tree, "org.blueprint.qt/start")->text(0), QString::fromUtf8("开始"));
+        QCOMPARE(findLeafByTypeId(tree, "org.blueprint.qt/end")->text(0), QString::fromUtf8("结束"));
+        QCOMPARE(findLeafByTypeId(tree, "org.blueprint.qt/logic-module")->text(0), QString::fromUtf8("逻辑模块"));
+        QCOMPARE(findLeafByTypeId(tree, "org.blueprint.qt/ui-page")->text(0), QString::fromUtf8("界面页面"));
+
+        QVERIFY(qApp->removeTranslator(&translator));
+        installed = false;
+        view.refreshPresentation();
+        QCoreApplication::processEvents();
+        scene = view.graphicsView()->scene();
+        QVERIFY2(card(2).contains(QStringLiteral("Logic Module")), qPrintable(card(2)));
+        QVERIFY(!card(2).contains(QString::fromUtf8("逻辑模块")));
+        QVERIFY(!card(2).contains(QString::fromUtf8("生成消息与计数")));
+        QVERIFY(card(1).contains(QStringLiteral("温度采集")));
+        QVERIFY(card(1).contains(QStringLiteral("读取温度并显示")));
+        QVERIFY(!card(1).contains(QString::fromUtf8("逻辑模块")));
+    }
+
+    void portHoverTooltipsKindColoursMissingHintAndWireEndpoints()
+    {
+        BlueprintV2View view;
+        view.resize(1200, 760);
+        view.show();
+        view.activateWindow();
+        BlueprintV2Layout layout;
+        layout.positions = {{"start", {0, 0}}, {"compute", {480, 0}},
+                            {"result", {960, 0}}, {"isolated", {0, 320}}};
+        layout.center = QPointF(480, 180);
+        layout.zoom = 0.5;
+        view.openDocument(makeSampleReadResult(), &layout);
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false);
+        QCoreApplication::processEvents();
+
+        auto *gv = view.graphicsView();
+        auto *compute = nodeItemForIndex(gv->scene(), 1);
+        auto *result = nodeItemForIndex(gv->scene(), 2);
+        QVERIFY(compute && result);
+        // Execution (control) and data ports are visually distinct.
+        QCOMPARE(inputColour(compute, 0), controlPortColour());
+        QCOMPARE(inputColour(result, 1), EditorTheme::colors().portInput);
+        QVERIFY(controlPortColour() != EditorTheme::colors().portInput);
+
+        const auto tooltipAt = [&](QGraphicsRectItem *node, qreal localX, int row) {
+            const QPoint viewportPos = gv->mapFromScene(node->mapToScene(localX, expectedPortY(row)));
+            QHelpEvent help(QEvent::ToolTip, viewportPos, gv->viewport()->mapToGlobal(viewportPos));
+            QApplication::sendEvent(gv->viewport(), &help);
+            const QString tip = QToolTip::text();
+            QToolTip::hideText();
+            return tip;
+        };
+        auto *start = nodeItemForIndex(gv->scene(), 0);
+        QVERIFY(start);
+        const QString outputTip = tooltipAt(start, start->rect().width(), 0);
+        QVERIFY2(outputTip.contains("Output") && outputTip.contains("Execution"), qPrintable(outputTip));
+        QVERIFY(outputTip.contains("flow-out") && outputTip.contains("control-flow@1"));
+        QVERIFY(outputTip.contains("Flow"));
+        const QString controlInputTip = tooltipAt(compute, 0, 0);
+        QVERIFY2(controlInputTip.contains("Input") && controlInputTip.contains("Execution"),
+                 qPrintable(controlInputTip));
+        const QString dataInputTip = tooltipAt(result, 0, 1);
+        QVERIFY2(dataInputTip.contains("Input") && dataInputTip.contains("Data"), qPrintable(dataInputTip));
+        QVERIFY(dataInputTip.contains("msg-in") && dataInputTip.contains("QString@1"));
+        const QPoint cardPos = gv->mapFromScene(compute->sceneBoundingRect().center());
+        QHelpEvent cardHelp(QEvent::ToolTip, cardPos, gv->viewport()->mapToGlobal(cardPos));
+        QApplication::sendEvent(gv->viewport(), &cardHelp);
+        const QString cardTip = QToolTip::text();
+        QToolTip::hideText();
+        QVERIFY2(cardTip.contains("compute"), qPrintable(cardTip));
+        QVERIFY(!cardTip.contains(QStringLiteral("Input ·")));
+
+        // Missing input diagnostic highlights the port and explains the repair on canvas.
+        const auto sampleDoc = makeSampleReadResult().value("document").toObject();
+        auto nodes = sampleDoc.value("nodes").toArray();
+        auto edges = sampleDoc.value("edges").toArray();
+        edges.removeLast();
+        view.setReply(makeReadResult(nodes, edges));
+        view.setEditorState(true, false, false);
+        view.setGenerationCapability(false, "compile failed",
+                                     QJsonObject{{"code", "QT_DATA_INPUT_UNBOUND"},
+                                                 {"nodeId", "result"},
+                                                 {"portId", "msg-in"}});
+        QCoreApplication::processEvents();
+        auto *warning = view.findChild<QLabel *>(QStringLiteral("v2MissingPortWarning"));
+        QVERIFY(warning && warning->isVisible());
+        QVERIFY(warning->text().contains("result.msg-in"));
+        gv = view.graphicsView();
+        result = nodeItemForIndex(gv->scene(), 2);
+        compute = nodeItemForIndex(gv->scene(), 1);
+        QVERIFY(result && compute);
+        const QString missingTip = tooltipAt(result, 0, 1);
+        QVERIFY2(missingTip.contains("Missing connection"), qPrintable(missingTip));
+        const QString sourceTip = tooltipAt(compute, compute->rect().width(), 1);
+        QVERIFY2(sourceTip.contains("Suggested output"), qPrintable(sourceTip));
+        view.setGenerationCapability(false);
+        QCoreApplication::processEvents();
+        QVERIFY(warning->isHidden());
+        QVERIFY(!tooltipAt(result, 0, 1).contains("Missing connection"));
+
+        // Selecting a wire emphasizes both endpoints without moving selection to the nodes.
+        view.openDocument(makeSampleReadResult(), &layout);
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false);
+        QCoreApplication::processEvents();
+        gv = view.graphicsView();
+        auto *edge = edgeItemForId(gv->scene(), "e-start-compute");
+        auto *startNode = nodeItemForIndex(gv->scene(), 0);
+        auto *targetNode = nodeItemForIndex(gv->scene(), 1);
+        auto *otherNode = nodeItemForIndex(gv->scene(), 3);
+        QVERIFY(edge && startNode && targetNode && otherNode);
+        const QImage startBefore = renderedNode(startNode);
+        const QImage targetBefore = renderedNode(targetNode);
+        const QImage otherBefore = renderedNode(otherNode);
+        QVERIFY(!startBefore.isNull());
+        gv->scene()->clearSelection();
+        edge->setSelected(true);
+        QCoreApplication::processEvents();
+        QCOMPARE(view.selectedEdgeIds(), QStringList{QStringLiteral("e-start-compute")});
+        QVERIFY(view.selectedSourceIndices().isEmpty());
+        QVERIFY(renderedNode(startNode) != startBefore);
+        QVERIFY(renderedNode(targetNode) != targetBefore);
+        QCOMPARE(renderedNode(otherNode), otherBefore);
+        edge->setSelected(false);
+        QCoreApplication::processEvents();
+        QCOMPARE(renderedNode(startNode), startBefore);
+        QCOMPARE(renderedNode(targetNode), targetBefore);
+    }
+
+    void ctrlMultiSelectDragUndoRedoGridSaveCancelAndTextFocus()
+    {
+        BlueprintV2View view;
+        view.resize(1200, 760);
+        view.show();
+        view.activateWindow();
+        BlueprintV2Layout layout;
+        layout.positions = {{"start", {48, 72}}, {"compute", {480, 96}},
+                            {"result", {912, 144}}, {"isolated", {192, 384}}};
+        layout.center = QPointF(480, 200);
+        layout.zoom = 0.4;
+        view.openDocument(makeSampleReadResult(), &layout);
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false);
+        QCoreApplication::processEvents();
+        auto *gv = view.graphicsView();
+        auto *start = nodeItemForIndex(gv->scene(), 0);
+        auto *compute = nodeItemForIndex(gv->scene(), 1);
+        auto *isolated = nodeItemForIndex(gv->scene(), 3);
+        QVERIFY(start && compute && isolated);
+        const auto centerOf = [gv](QGraphicsItem *item) {
+            return gv->mapFromScene(item->sceneBoundingRect().center());
+        };
+        const QPoint startCenter = centerOf(start);
+        const QPoint computeCenter = centerOf(compute);
+        QVERIFY(gv->viewport()->rect().contains(startCenter));
+        QVERIFY(gv->viewport()->rect().contains(computeCenter));
+        QVERIFY(gv->viewport()->rect().contains(centerOf(isolated)));
+
+        // Ctrl multi-select then drag either selected node.
+        QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::NoModifier, startCenter);
+        QTest::mouseClick(gv->viewport(), Qt::LeftButton, Qt::ControlModifier, computeCenter);
+        QCOMPARE(view.selectedSourceIndices(), QVector<int>({0, 1}));
+        const QPointF before0 = start->pos();
+        const QPointF before1 = compute->pos();
+        QSignalSpy committed(&view, &BlueprintV2View::layoutMoveCommitted);
+        QSignalSpy changed(&view, &BlueprintV2View::layoutChanged);
+        QVERIFY(changed.isEmpty());
+        gv->setFocus();
+        QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, startCenter);
+        sendHeldMouseMove(gv, startCenter + QPoint(60, 60), Qt::LeftButton);
+        QVERIFY(view.isLayoutModified());
+        QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, startCenter + QPoint(60, 60));
+        QCOMPARE(committed.size(), 1);
+        const QPointF after0 = start->pos();
+        const QPointF after1 = compute->pos();
+        QVERIFY(after0 != before0);
+        QVERIFY(pointsNear(after0 - before0, after1 - before1, 0.5));
+        QVERIFY(view.isLayoutModified());
+        QVERIFY(view.canUndoLayoutMove());
+        QVERIFY(!view.canRedoLayoutMove());
+        QVERIFY(!changed.isEmpty());
+
+        // One drag = one undo, restoring both selected nodes.
+        QSignalSpy undos(&view, &BlueprintV2View::undoRequested);
+        QTest::keyClick(gv, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(undos.isEmpty());
+        QVERIFY(pointsNear(start->pos(), before0, 0.01));
+        QVERIFY(pointsNear(compute->pos(), before1, 0.01));
+        QVERIFY(!view.isLayoutModified());
+        QVERIFY(!view.canUndoLayoutMove());
+        QVERIFY(view.canRedoLayoutMove());
+        QTest::keyClick(gv, Qt::Key_Y, Qt::ControlModifier);
+        QVERIFY(pointsNear(start->pos(), after0, 0.01));
+        QVERIFY(pointsNear(compute->pos(), after1, 0.01));
+        QVERIFY(view.isLayoutModified());
+        QVERIFY(view.canUndoLayoutMove());
+        QVERIFY(!view.canRedoLayoutMove());
+
+        // Save clears dirty while history stays; undo/redo compare against the saved revision.
+        view.setLayoutModified(false);
+        QVERIFY(!view.isLayoutModified());
+        QVERIFY(view.canUndoLayoutMove());
+        QTest::keyClick(gv, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(pointsNear(start->pos(), before0, 0.01));
+        QVERIFY(view.isLayoutModified());
+        QTest::keyClick(gv, Qt::Key_Y, Qt::ControlModifier);
+        QVERIFY(pointsNear(start->pos(), after0, 0.01));
+        QVERIFY(!view.isLayoutModified());
+
+        // Grid snap keeps a group rigid; a second drag is another independent undo step.
+        view.setGridSnapEnabled(true);
+        const QPoint secondDragStart = centerOf(start);
+        QVERIFY(gv->viewport()->rect().contains(secondDragStart));
+        QVERIFY(gv->viewport()->rect().contains(secondDragStart + QPoint(37, 29)));
+        QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, secondDragStart);
+        sendHeldMouseMove(gv, secondDragStart + QPoint(37, 29), Qt::LeftButton);
+        QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, secondDragStart + QPoint(37, 29));
+        QCOMPARE(committed.size(), 2);
+        const QPointF gridAfter0 = start->pos();
+        const QPointF gridAfter1 = compute->pos();
+        QVERIFY(pointsNear(gridAfter0 - after0, gridAfter1 - after1, 0.01));
+        QCOMPARE(gridAfter0.x(), std::round(gridAfter0.x() / view.gridStep()) * view.gridStep());
+        QCOMPARE(gridAfter0.y(), std::round(gridAfter0.y() / view.gridStep()) * view.gridStep());
+        QTest::keyClick(gv, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(pointsNear(start->pos(), after0, 0.01));
+        QVERIFY(pointsNear(compute->pos(), after1, 0.01));
+        QVERIFY(!view.isLayoutModified());
+        QTest::keyClick(gv, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(pointsNear(start->pos(), before0, 0.01));
+        QVERIFY(pointsNear(compute->pos(), before1, 0.01));
+        QVERIFY(view.isLayoutModified());
+        QTest::keyClick(gv, Qt::Key_Y, Qt::ControlModifier);
+        QTest::keyClick(gv, Qt::Key_Y, Qt::ControlModifier);
+        QVERIFY(pointsNear(start->pos(), gridAfter0, 0.01));
+        QVERIFY(pointsNear(compute->pos(), gridAfter1, 0.01));
+        view.setLayoutModified(false);
+
+        // Escape cancels an active drag, restoring positions without a history entry.
+        gv->scene()->clearSelection();
+        isolated->setSelected(true);
+        gv->setFocus();
+        QTRY_VERIFY(gv->hasFocus());
+        const QPoint isolatedCenter = centerOf(isolated);
+        const QPointF isolatedBefore = isolated->pos();
+        QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, isolatedCenter);
+        sendHeldMouseMove(gv, isolatedCenter + QPoint(48, 36), Qt::LeftButton);
+        QVERIFY(isolated->pos() != isolatedBefore);
+        QTest::keyClick(gv, Qt::Key_Escape);
+        QVERIFY(pointsNear(isolated->pos(), isolatedBefore, 0.01));
+        QVERIFY(!view.isLayoutModified());
+        QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, isolatedCenter + QPoint(48, 36));
+        QVERIFY(pointsNear(isolated->pos(), isolatedBefore, 0.01));
+        QCOMPARE(committed.size(), 2);
+        QVERIFY(!view.isLayoutModified());
+
+        // Text inputs keep their own undo/delete shortcuts and cannot mutate the canvas.
+        QSignalSpy topology(&view, &BlueprintV2View::topologyRequested);
+        auto *search = view.findChild<QLineEdit *>(QStringLiteral("v2NodeLibrarySearchEdit"));
+        QVERIFY(search);
+        search->clear();
+        search->setFocus();
+        QTRY_VERIFY(search->hasFocus());
+        QTest::keyClicks(search, "abc");
+        QCOMPARE(search->text(), QStringLiteral("abc"));
+        QTest::keyClick(search, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(search->text() != QStringLiteral("abc"));
+        QTest::keyClick(search, Qt::Key_Delete);
+        QVERIFY(topology.isEmpty());
+        QVERIFY(pointsNear(start->pos(), gridAfter0, 0.01));
+        QVERIFY(pointsNear(isolated->pos(), isolatedBefore, 0.01));
+        QVERIFY(!view.isLayoutModified());
+
+        auto *findButton = view.findChild<QToolButton *>(QStringLiteral("v2FindNodeButton"));
+        auto *findEdit = view.findChild<QLineEdit *>(QStringLiteral("v2FindNodeEdit"));
+        QVERIFY(findButton && findEdit);
+        findButton->click();
+        QTRY_VERIFY(findEdit->hasFocus());
+        QTest::keyClicks(findEdit, "xy");
+        QCOMPARE(findEdit->text(), QStringLiteral("xy"));
+        QTest::keyClick(findEdit, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(findEdit->text() != QStringLiteral("xy"));
+        QTest::keyClick(findEdit, Qt::Key_Delete);
+        QVERIFY(topology.isEmpty());
+        QVERIFY(pointsNear(start->pos(), gridAfter0, 0.01));
+        QVERIFY(!view.isLayoutModified());
+
+        // Back on the canvas, Ctrl+Z still undoes the latest drag once.
+        gv->setFocus();
+        QTRY_VERIFY(gv->hasFocus());
+        QTest::keyClick(gv, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(pointsNear(start->pos(), after0, 0.01));
+        QVERIFY(pointsNear(compute->pos(), after1, 0.01));
+        QVERIFY(view.isLayoutModified());
+    }
+
+    void gridScalesAcrossZoomAndWheelAnchorStaysStable()
+    {
+        BlueprintV2View view;
+        view.resize(1000, 680);
+        view.show();
+        view.activateWindow();
+        view.openDocument(makeReadResult({}, {}));
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false);
+        QCoreApplication::processEvents();
+        auto *gv = view.graphicsView();
+        const QColor canvas = EditorTheme::colors().canvas;
+        for (double zoom : {0.25, 0.5, 1.0, 2.0, 3.0}) {
+            view.setViewportState(QPointF(0, 0), zoom);
+            QCoreApplication::processEvents();
+            QImage image(gv->viewport()->size(), QImage::Format_ARGB32);
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            gv->viewport()->render(&painter);
+            painter.end();
+            int changed = 0;
+            int border = 0;
+            for (int y = 0; y < image.height(); ++y) {
+                for (int x = 0; x < image.width(); ++x) {
+                    if (image.pixelColor(x, y) == canvas) {
+                        continue;
+                    }
+                    ++changed;
+                    if (x < 10 || y < 10 || x >= image.width() - 10 || y >= image.height() - 10) {
+                        ++border;
+                    }
+                }
+            }
+            QVERIFY2(changed > 0, qPrintable(QStringLiteral("no grid pixels at zoom %1").arg(zoom)));
+            QVERIFY2(border > 0, qPrintable(QStringLiteral("grid does not reach viewport edges at zoom %1").arg(zoom)));
+        }
+
+        view.setViewportState(QPointF(120, 80), 1.0);
+        QCoreApplication::processEvents();
+        const QPoint anchor = gv->viewport()->rect().center() + QPoint(80, 40);
+        const QPointF before = gv->mapToScene(anchor);
+        QWheelEvent wheel(QPointF(anchor), QPointF(gv->viewport()->mapToGlobal(anchor)), QPoint(),
+                          QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(gv->viewport(), &wheel);
+        QVERIFY(view.viewportZoom() > 1.0);
+        QVERIFY(pointsNear(gv->mapToScene(anchor), before, 2.0));
+        QVERIFY(view.isLayoutModified());
+    }
+
+    void dropGhostPlaceholderSelectionPropertiesAndNoLateDuplicate()
+    {
+        BlueprintV2View view;
+        view.resize(1200, 760);
+        view.show();
+        view.activateWindow();
+        view.openDocument(makeReadResult({}, {}));
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false);
+        view.setGridSnapEnabled(true);
+        QCoreApplication::processEvents();
+        auto *gv = view.graphicsView();
+        auto *scene = gv->scene();
+        QSignalSpy topology(&view, &BlueprintV2View::topologyRequested);
+
+        QMimeData mime;
+        mime.setData(QString::fromLatin1(BlueprintV2CanvasHelpers::NodeTypeMimeType),
+                     QByteArray("org.blueprint.qt/ui-page"));
+        const auto snapped = [&](const QPoint &viewportPos) {
+            const QPointF scenePos = gv->mapToScene(viewportPos);
+            return QPointF(std::round(scenePos.x() / view.gridStep()) * view.gridStep(),
+                           std::round(scenePos.y() / view.gridStep()) * view.gridStep());
+        };
+        const QPoint enterPos = gv->viewport()->rect().center() + QPoint(53, -37);
+        const QPointF dropPos = snapped(enterPos);
+        {
+            QDragEnterEvent enter(enterPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(gv->viewport(), &enter);
+            QVERIFY(enter.isAccepted());
+            auto *ghost = sceneItemWithTag(scene, QStringLiteral("v2DropPreviewGhost"));
+            QVERIFY(ghost && ghost->isVisible());
+            QVERIFY(pointsNear(ghost->pos(), dropPos, 0.5));
+        }
+        const QPoint movePos = enterPos + QPoint(30, 24);
+        const QPointF moveDropPos = snapped(movePos);
+        {
+            QDragMoveEvent move(movePos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(gv->viewport(), &move);
+            QVERIFY(move.isAccepted());
+            int ghosts = 0;
+            for (QGraphicsItem *item : scene->items()) {
+                if (item->data(1).toString() == QStringLiteral("v2DropPreviewGhost")) {
+                    ++ghosts;
+                    QVERIFY(pointsNear(item->pos(), moveDropPos, 0.5));
+                }
+            }
+            QCOMPARE(ghosts, 1);
+        }
+        {
+            QDragLeaveEvent leave;
+            QApplication::sendEvent(gv->viewport(), &leave);
+            QVERIFY(!sceneItemWithTag(scene, QStringLiteral("v2DropPreviewGhost")));
+        }
+        {
+            QMimeData unknown;
+            unknown.setData(QString::fromLatin1(BlueprintV2CanvasHelpers::NodeTypeMimeType),
+                            QByteArray("org.example/unknown"));
+            QDragEnterEvent enter(enterPos, Qt::CopyAction, &unknown, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(gv->viewport(), &enter);
+            QVERIFY(!enter.isAccepted());
+            QVERIFY(!sceneItemWithTag(scene, QStringLiteral("v2DropPreviewGhost")));
+        }
+        {
+            QDragEnterEvent enter(enterPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(gv->viewport(), &enter);
+            QVERIFY(enter.isAccepted());
+            QDropEvent drop(QPointF(enterPos), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(gv->viewport(), &drop);
+            QVERIFY(drop.isAccepted());
+            QCOMPARE(topology.size(), 1);
+            QVERIFY(!sceneItemWithTag(scene, QStringLiteral("v2DropPreviewGhost")));
+            auto *placeholder = sceneItemWithTag(scene, QStringLiteral("v2PendingNodePlaceholder"));
+            QVERIFY(placeholder && placeholder->isVisible());
+            QVERIFY(pointsNear(placeholder->pos(), dropPos, 0.5));
+        }
+        const QJsonArray docNodes{
+            makeNodeData("ui-page", "main", "org.blueprint.qt/ui-page",
+                         QJsonArray{makePort("flow-in", "Flow", "in", "control",
+                                             "org.blueprint.core/control-flow@1")},
+                         QJsonObject{{"name", "UI Page"},
+                                     {"description", "Display message and count"}}),
+        };
+        const QJsonObject reply = makeReadResult(docNodes, {});
+        view.setReply(reply);
+        QCoreApplication::processEvents();
+        QCOMPARE(topology.size(), 1);
+        QVERIFY(!sceneItemWithTag(scene, QStringLiteral("v2PendingNodePlaceholder")));
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        QVERIFY(pointsNear(view.nodePosition(0), dropPos, 0.5));
+        auto *properties = view.findChild<QPlainTextEdit *>(QStringLiteral("v2Properties"));
+        QVERIFY(properties && properties->toPlainText().contains("UI Page"));
+        QVERIFY(properties->toPlainText().contains("Display message and count"));
+        QTRY_VERIFY(gv->hasFocus());
+
+        // Delayed refresh/events must not add a second node or request.
+        view.setReply(reply);
+        QCoreApplication::processEvents();
+        QCOMPARE(topology.size(), 1);
+        int nodeCount = 0;
+        for (QGraphicsItem *item : scene->items()) {
+            if (item->data(0).isValid() && dynamic_cast<QGraphicsRectItem *>(item)) {
+                ++nodeCount;
+            }
+        }
+        QCOMPARE(nodeCount, 1);
+
+        // Read-only or busy state rejects drops and clears any active ghost.
+        view.setEditorState(false, false, false);
+        {
+            QDragEnterEvent enter(enterPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(gv->viewport(), &enter);
+            QVERIFY(!enter.isAccepted());
+            QVERIFY(!sceneItemWithTag(scene, QStringLiteral("v2DropPreviewGhost")));
+            QDropEvent drop(QPointF(enterPos), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(gv->viewport(), &drop);
+            QVERIFY(!drop.isAccepted());
+            QCOMPARE(topology.size(), 1);
+        }
+    }
+
+    void externalHistoryManagedCoordinatesLayoutUndoWithHost()
+    {
+        BlueprintV2View view;
+        view.resize(1000, 680);
+        view.show();
+        view.activateWindow();
+        BlueprintV2Layout layout;
+        layout.positions = {{"start", {48, 72}}, {"compute", {480, 96}},
+                            {"result", {912, 144}}, {"isolated", {192, 384}}};
+        layout.center = QPointF(480, 200);
+        layout.zoom = 0.4;
+        view.setExternalHistoryManaged(true);
+        view.openDocument(makeSampleReadResult(), &layout);
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false);
+        QCoreApplication::processEvents();
+        auto *gv = view.graphicsView();
+        auto *start = nodeItemForIndex(gv->scene(), 0);
+        QVERIFY(start);
+        gv->setFocus();
+        QTRY_VERIFY(gv->hasFocus());
+        const QPointF before = start->pos();
+        const QPoint startCenter = gv->mapFromScene(start->sceneBoundingRect().center());
+        QSignalSpy committed(&view, &BlueprintV2View::layoutMoveCommitted);
+        QSignalSpy undoSpy(&view, &BlueprintV2View::undoRequested);
+        QSignalSpy redoSpy(&view, &BlueprintV2View::redoRequested);
+        QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, startCenter);
+        sendHeldMouseMove(gv, startCenter + QPoint(50, 40), Qt::LeftButton);
+        QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, startCenter + QPoint(50, 40));
+        QCOMPARE(committed.size(), 1);
+        const QPointF after = start->pos();
+        QVERIFY(after != before);
+        QVERIFY(view.canUndoLayoutMove());
+        // Host owns the timeline, so the view neither consumes Ctrl+Z nor enables undo itself.
+        QTest::keyClick(gv, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(undoSpy.isEmpty());
+        QVERIFY(pointsNear(start->pos(), after, 0.01));
+
+        view.setEditorState(true, true, false, {});
+        QTest::keyClick(gv, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(undoSpy.size(), 1);
+        QVERIFY(pointsNear(start->pos(), after, 0.01));
+        QVERIFY(view.undoLayoutMove());
+        QVERIFY(pointsNear(start->pos(), before, 0.01));
+        QVERIFY(!view.isLayoutModified());
+        QVERIFY(view.canRedoLayoutMove());
+        QVERIFY(!view.canUndoLayoutMove());
+
+        view.setEditorState(true, false, true, {});
+        QTest::keyClick(gv, Qt::Key_Y, Qt::ControlModifier);
+        QCOMPARE(redoSpy.size(), 1);
+        QVERIFY(pointsNear(start->pos(), before, 0.01));
+        QVERIFY(view.redoLayoutMove());
+        QVERIFY(pointsNear(start->pos(), after, 0.01));
+        QVERIFY(view.isLayoutModified());
+        QVERIFY(view.canUndoLayoutMove());
+        QVERIFY(!view.canRedoLayoutMove());
+
+        // A semantic edit clears the view's layout redo stack as requested by the host.
+        QVERIFY(view.undoLayoutMove());
+        QVERIFY(view.canRedoLayoutMove());
+        view.clearLayoutMoveRedo();
+        QVERIFY(!view.canRedoLayoutMove());
     }
 };
 
