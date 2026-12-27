@@ -308,7 +308,10 @@ bool v2BuildAndExport(MainWindow &w, QTemporaryDir &root, QString *error) {
     }
     auto *exportAction = w.findChild<QAction *>(QStringLiteral("toolbarExportAction"));
     if (!exportAction->isEnabled()) return false;
+    QSignalSpy finished(&w, &MainWindow::exportFinished);
     exportAction->trigger();
+    if (finished.isEmpty() && !finished.wait()) return false;
+    if (!finished.constFirst().at(0).toBool()) return false;
     if (!QDir(exported).exists(QStringLiteral("src/runtime/workflow_controller.cpp"))) {
         if (error) *error = w.findChild<QPlainTextEdit *>(QStringLiteral("buildLog"))->toPlainText();
         return false;
@@ -2785,7 +2788,7 @@ private slots:
    QVERIFY(!w.findChild<BuildService *>()->isRunning());
    QVERIFY(!QFileInfo::exists(rejectedBuild));
    w.findChild<QAction *>(QStringLiteral("toolbarExportAction"))->trigger();
-   QVERIFY(buildLog->toPlainText().contains(QStringLiteral("Export failed: Generated workspace")));
+   QTRY_VERIFY(buildLog->toPlainText().contains(QStringLiteral("Export failed: Generated workspace")));
    QVERIFY(QDir(rejectedExport).isEmpty());
    QCOMPARE(read(snapshot), snapshotBytes + "\n");
    write(snapshot, snapshotBytes);

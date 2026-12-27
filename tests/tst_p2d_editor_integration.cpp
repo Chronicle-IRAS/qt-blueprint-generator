@@ -1542,7 +1542,7 @@ private slots:
             QVERIFY(!QFileInfo::exists(blockedBuild));
 
             w.findChild<QAction *>(QStringLiteral("toolbarExportAction"))->trigger();
-            QVERIFY(buildLog->toPlainText().contains(QStringLiteral("Export failed: Generated workspace")));
+            QTRY_VERIFY(buildLog->toPlainText().contains(QStringLiteral("Export failed: Generated workspace")));
             QVERIFY(QDir(blockedExport).isEmpty());
 
             selectSourceIndex(w, 1);

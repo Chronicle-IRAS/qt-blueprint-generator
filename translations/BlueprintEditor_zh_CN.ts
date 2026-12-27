@@ -945,6 +945,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Export failed: %1
 </source><translation>导出失败：%1
 </translation></message>
+        <message><source>Exporting project...</source><translation>正在导出工程…</translation></message>
         <message><source>Export finished successfully.
 </source><translation>导出成功。
 </translation></message>

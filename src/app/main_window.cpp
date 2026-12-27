@@ -3359,7 +3359,7 @@ void MainWindow::updateModePermissions() {
     m_buildDock->widget()->setEnabled(m_v2Operation.isEmpty());
     m_menuUndoAction->setEnabled(canUndoV2());
     m_menuRedoAction->setEnabled(canRedoV2());
-    m_workspaceBrowser->setReadOnly(m_v2Mode); updateGenerationUi();
+    m_workspaceBrowser->setReadOnly(m_v2Mode || m_exportInFlight); updateGenerationUi();
     const bool busy = !m_v2Operation.isEmpty() || m_v2Dialog;
     const bool canOpenProject = !busy && !m_buildService->isRunning() && !m_runtime->isRunning();
     m_welcome->setVisible(!m_v2Mode);
@@ -3480,6 +3480,11 @@ bool MainWindow::chooseSaveProjectDirectory()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    if (m_exportInFlight) {
+        statusBar()->showMessage(tr("Exporting project..."));
+        event->ignore();
+        return;
+    }
     if (m_runtime->isRunning()) {
         statusBar()->showMessage(tr("Close the running application or click Stop first."));
         event->ignore();
@@ -5092,7 +5097,7 @@ void MainWindow::updateGenerationUi()
     const bool generating = m_generationController->state() == GenerationController::State::Generating;
     if (m_reviewDialog)
         m_reviewDialog->setFollowingGenerationPending(m_plan && m_plan->remaining.size() > 1);
-    const bool idle = !generating && !m_plan && !m_reviewDialog && !m_v2Dialog
+    const bool idle = !m_exportInFlight && !generating && !m_plan && !m_reviewDialog && !m_v2Dialog
         && !m_buildService->isRunning() && !m_runtime->isRunning()
         && !(m_deployService && m_deployService->isRunning());
     const bool canBuild = idle && (!m_v2Mode || canUseV2BuildExport()) && m_v2Operation.isEmpty()
@@ -5380,7 +5385,7 @@ void MainWindow::updateGenerationProgressUi()
         || phase == GenerationController::Phase::Validating;
     const bool generating = m_generationController->state() == GenerationController::State::Generating
         || phaseInFlight;
-    const bool idle = !generating && !m_plan && !m_reviewDialog && !m_v2Dialog
+    const bool idle = !m_exportInFlight && !generating && !m_plan && !m_reviewDialog && !m_v2Dialog
         && !m_buildService->isRunning() && !m_runtime->isRunning();
 
     const int pendingCount = m_pendingReviewCount;
@@ -5595,6 +5600,7 @@ void MainWindow::clearCompletedExport()
 
 bool MainWindow::prepareWorkspaceOperation()
 {
+    if (m_exportInFlight) return false;
     if (!m_v2Operation.isEmpty()) return false;
     const bool inV2 = m_v2Mode;
     if (inV2 && !canUseV2BuildExport()) return false;
@@ -5614,6 +5620,10 @@ bool MainWindow::prepareWorkspaceOperation()
         m_deferredWorkspaceEdit = false;
     });
     const QString target = m_workspacePathEdit->text();
+    // Both callers validate the paths and disk snapshot before doing any work.
+    // An unchanged, clean browser has no switch or save prompt to guard.
+    if (target == m_workspaceBrowser->workspacePath() && !m_workspaceBrowser->hasUnsavedChanges())
+        return current();
     if (inV2) {
         QString pathError;
         if (!validateV2OutputPath(target, /*mustExist=*/true, m_v2CompileContext->directory,
@@ -6203,21 +6213,8 @@ void MainWindow::exportProject()
         if (!m_v2Mode || m_projectEpoch != epoch || m_v2DocumentEpoch != v2DocEpoch
             || m_v2SemanticEpoch != v2Semantic || !canUseV2BuildExport())
             return;
-        QString pathError;
         if (!validateOutputDirectories(m_exportTargetEdit)) return;
-        QString diskError;
-        if (!verifyV2DiskBlueprintUnchanged(m_v2CompileContext->directory, m_v2CompileContext->sourceText,
-                                            m_v2CompileContext->sourceSha256, &diskError)) {
-            appendBuildLog(tr("Export failed: %1\n").arg(diskError));
-            invalidateV2GenerationContext(diskError, /*clearCompiledPlan=*/true, /*showFeedback=*/true);
-            return;
-        }
-        if (!verifyV2GeneratedWorkspace(workspace, m_v2CompileContext->document, &pathError)) {
-            reportOutputIssue(m_workspacePathEdit, tr("Export failed: %1\n").arg(pathError));
-            return;
-        }
     }
-    QString error;
     if (m_v2Mode != inV2 || m_projectEpoch != epoch
         || (inV2 && (m_v2DocumentEpoch != v2DocEpoch || m_v2SemanticEpoch != v2Semantic || !canUseV2BuildExport())))
         return;
@@ -6227,19 +6224,73 @@ void MainWindow::exportProject()
             tr("Choose an export folder outside the active build directory.")));
         return;
     }
-    ProjectExporter::InvalidPath invalidPath;
-    const bool exported = ProjectExporter::exportProject(workspace, exportTarget, &error, &invalidPath);
-    if (exported) {
-        m_lastExportIdentity = WorkspaceFilePolicy::entryIdentity(QDir::cleanPath(exportTarget));
-        m_openExportFolder->setVisible(!m_lastExportIdentity.isEmpty());
-    } else if (invalidPath != ProjectExporter::InvalidPath::None) {
-        focusOutputField(invalidPath == ProjectExporter::InvalidPath::Target ? m_exportTargetEdit : m_workspacePathEdit);
-    }
-    const auto message = exported ? tr("Export finished successfully.\n") : tr("Export failed: %1\n").arg(error);
-    if (inV2) m_v2View->setOperationStatus({});
-    if (!exported) { m_buildDock->show(); m_advancedBuild->setChecked(true); }
-    appendBuildLog(message);
-    statusBar()->showMessage(message.trimmed());
+    if (m_exportInFlight) return;
+    struct ExportResult {
+        bool success = false;
+        bool diskChanged = false;
+        QString error;
+        QString identity;
+        ProjectExporter::InvalidPath invalid = ProjectExporter::InvalidPath::None;
+    };
+    const auto result = std::make_shared<ExportResult>();
+    // Snapshot the inputs. Neither widgets nor the live document belong to this worker.
+    auto *worker = QThread::create([workspace, exportTarget, result,
+                                    context = inV2 ? m_v2CompileContext : std::nullopt] {
+        if (context) {
+            if (!verifyV2DiskBlueprintUnchanged(context->directory, context->sourceText,
+                                                context->sourceSha256, &result->error)) {
+                result->diskChanged = true;
+                return;
+            }
+            if (!verifyV2GeneratedWorkspace(workspace, context->document, &result->error)) {
+                result->invalid = ProjectExporter::InvalidPath::Workspace;
+                return;
+            }
+        }
+        result->success = ProjectExporter::exportProject(workspace, exportTarget, &result->error, &result->invalid);
+        if (result->success)
+            result->identity = WorkspaceFilePolicy::entryIdentity(QDir::cleanPath(exportTarget));
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    connect(worker, &QThread::finished, this, [this, result, workspace, exportTarget, epoch,
+                                              inV2, v2DocEpoch, v2Semantic] {
+        m_exportInFlight = false;
+        m_workspaceBrowser->setReadOnly(m_v2Mode);
+        const bool sameDocument = m_projectEpoch == epoch && m_v2Mode == inV2
+            && (!inV2 || (m_v2DocumentEpoch == v2DocEpoch && m_v2SemanticEpoch == v2Semantic));
+        const bool current = sameDocument && m_exportTargetEdit->text() == exportTarget
+            && m_workspacePathEdit->text() == workspace;
+        if (sameDocument && result->diskChanged)
+            invalidateV2GenerationContext(result->error, true, true);
+        if (current) {
+            const auto message = result->success ? tr("Export finished successfully.\n")
+                                                 : tr("Export failed: %1\n").arg(result->error);
+            if (result->success) {
+                m_lastExportIdentity = result->identity;
+                m_openExportFolder->setVisible(!m_lastExportIdentity.isEmpty());
+            } else {
+                m_buildDock->show();
+                m_advancedBuild->setChecked(true);
+                if (result->invalid != ProjectExporter::InvalidPath::None)
+                    focusOutputField(result->invalid == ProjectExporter::InvalidPath::Target
+                                         ? m_exportTargetEdit : m_workspacePathEdit);
+            }
+            if (inV2 && !result->diskChanged)
+                m_v2View->setOperationStatus({});
+            appendBuildLog(message);
+            statusBar()->showMessage(message.trimmed());
+        } else if (statusBar()->currentMessage() == tr("Exporting project...")) {
+            statusBar()->clearMessage();
+        }
+        updateGenerationUi();
+        emit exportFinished(result->success);
+    }, Qt::QueuedConnection);
+    m_exportInFlight = true;
+    m_workspaceBrowser->setReadOnly(true);
+    clearCompletedExport();
+    updateGenerationUi();
+    statusBar()->showMessage(tr("Exporting project..."));
+    worker->start();
 }
 
 void MainWindow::resetWindowLayout()

@@ -100,6 +100,7 @@ signals:
     void v2LoadFinished(bool success);
     void v2CreateFinished(bool success);
     void v2PreviewFinished(bool success);
+    void exportFinished(bool success);
     void v2SaveFinished(bool success);
     void v2SaveAsFinished(bool success);
     void v2LayoutSaveFinished(bool success);
@@ -471,6 +472,7 @@ private:
     QPushButton *m_openBuildFolder = nullptr;
     QString m_lastBuildDirectory;
     QPushButton *m_openExportFolder = nullptr;
+    bool m_exportInFlight = false;
     QString m_lastExportIdentity;
     QLineEdit *m_cmakeExecutableEdit = nullptr;
     QLineEdit *m_configureArgumentsEdit = nullptr;

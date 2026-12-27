@@ -842,7 +842,10 @@ private slots:
         QVERIFY(EditorFixture::install(window, project.path()));
         window.findChild<QLineEdit *>("workspacePathEdit")->setText(from);
         window.findChild<QLineEdit *>("exportTargetEdit")->setText(to);
+        QSignalSpy exported(&window, &MainWindow::exportFinished);
         window.findChild<QAction *>("toolbarExportAction")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+        QVERIFY(exported.first().first().toBool());
         QVERIFY(QDir(sibling).isEmpty());
         QVERIFY(QFileInfo::exists(QDir(to).filePath("CMakeLists.txt")));
         QCOMPARE(EditorFixture::read(QDir(to).filePath("generation-manifest.json")),
@@ -1143,12 +1146,16 @@ private slots:
         QVERIFY(ProjectScaffolder::createRuntime(plan->document, source->text()));
         const auto destination = target->text();
         target->setText(build->text());
+        QSignalSpy exported(&window, &MainWindow::exportFinished);
         runExport->trigger();
+        QVERIFY(exported.isEmpty());
         QVERIFY(QDir(build->text()).isEmpty());
         QTRY_VERIFY(target->hasFocus());
         QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("构建目录")));
         target->setText(destination);
         runExport->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+        QVERIFY(exported.first().first().toBool());
         QVERIFY(QFileInfo::exists(QDir(destination).filePath("CMakeLists.txt")));
         window.findChild<QLineEdit *>("cmakeExecutableEdit")->clear();
         build->setText(QDir(destination).filePath("objects"));
@@ -1180,6 +1187,7 @@ private slots:
         dialogs.start(5);
         runExport->trigger();
         QCOMPARE(pickers, 1);
+        QCOMPARE(exported.size(), 1);
         QVERIFY(target->text().isEmpty());
         QCOMPARE(source->text(), workspace);
         QCOMPARE(build->text(), objects);
@@ -1188,6 +1196,8 @@ private slots:
         runExport->trigger();
         dialogs.stop();
         QCOMPARE(pickers, 2);
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 2, 30000);
+        QVERIFY(exported.last().first().toBool());
         QCOMPARE(target->text(), next.path());
         QVERIFY(QFileInfo::exists(next.filePath("CMakeLists.txt")));
         QVERIFY(!QFileInfo::exists(objects));
@@ -1215,7 +1225,10 @@ private slots:
         QDesktopServices::setUrlHandler("file", this, "captureDirectory");
         const auto reset = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
         const auto destination = target->text();
+        QSignalSpy exported(&window, &MainWindow::exportFinished);
         action->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+        QVERIFY(exported.first().first().toBool());
         QTRY_VERIFY(open->isVisible());
         QCOMPARE(open->text(), QStringLiteral("打开导出目录"));
         QVERIFY(QFileInfo::exists(QDir(destination).filePath("CMakeLists.txt")));
@@ -1229,6 +1242,8 @@ private slots:
         QCOMPARE(m_openedDirectories.size(), 1);
         QVERIFY(open->isHidden());
         action->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 2, 30000);
+        QVERIFY(exported.last().first().toBool());
         QTRY_VERIFY(open->isVisible());
         target->setText(parent.path());
         QVERIFY(open->isHidden());
@@ -1264,7 +1279,10 @@ private slots:
         keep.close();
         QVERIFY(!window.v2View()->operationStatus().isEmpty());
 
+        QSignalSpy exported(&window, &MainWindow::exportFinished);
         action->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+        QVERIFY(!exported.first().first().toBool());
         QCOMPARE(occupied.entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList{"keep.txt"});
         QCOMPARE(EditorFixture::read(keep.fileName()), QByteArray("keep"));
         QCOMPARE(target->text(), occupied.path());
@@ -1281,6 +1299,8 @@ private slots:
         QVERIFY(QDir().mkdir(retry));
         target->setText(retry);
         button->click();
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 2, 30000);
+        QVERIFY(exported.last().first().toBool());
         QVERIFY(QFileInfo::exists(QDir(retry).filePath("CMakeLists.txt")));
         QCOMPARE(EditorFixture::read(QDir(retry).filePath("generation-manifest.json")),
                  EditorFixture::read(workspace.filePath("generation-manifest.json")));
