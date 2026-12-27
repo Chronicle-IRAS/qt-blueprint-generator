@@ -60,6 +60,13 @@ add_test(NAME editor_theme COMMAND tst_editor_theme)
 set_tests_properties(editor_theme PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
+qt_add_executable(tst_incremental_generation tst_incremental_generation.cpp)
+target_link_libraries(tst_incremental_generation PRIVATE BlueprintEditorCore Qt6::Test)
+add_test(NAME incremental_generation COMMAND tst_incremental_generation)
+set_tests_properties(incremental_generation PROPERTIES TIMEOUT 180
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 set(generation_workflow_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_generation_workflow.moc")
 add_custom_command(OUTPUT "${generation_workflow_moc}"
     COMMAND Qt6::moc -o tst_generation_workflow.moc "${CMAKE_CURRENT_SOURCE_DIR}/tst_generation_workflow.cpp"
@@ -555,6 +562,17 @@ endforeach()
 qt_add_executable(tst_blueprint_v2_canvas tst_blueprint_v2_canvas.cpp)
 target_link_libraries(tst_blueprint_v2_canvas PRIVATE BlueprintEditorCore Qt6::Test)
 if(TARGET blueprint_v2_reader)
+    # Run manually in a fresh process for each input, outside the normal CTest workload.
+    add_executable(benchmark_blueprint_v2 EXCLUDE_FROM_ALL benchmark_blueprint_v2.cpp)
+    target_link_libraries(benchmark_blueprint_v2 PRIVATE BlueprintEditorCore Qt6::Test)
+    if(WIN32)
+        target_link_libraries(benchmark_blueprint_v2 PRIVATE psapi)
+    endif()
+    add_dependencies(benchmark_blueprint_v2 blueprint_v2_reader)
+    target_compile_definitions(benchmark_blueprint_v2 PRIVATE
+        V2_EDITOR_TRUST_FILE="${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor/trust.json"
+        V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
+        V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
     add_dependencies(tst_blueprint_v2_canvas blueprint_v2_reader)
     target_compile_definitions(tst_blueprint_v2_canvas PRIVATE
         V2_EDITOR_TRUST_FILE="${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor/trust.json"
@@ -569,6 +587,21 @@ qt_add_executable(tst_blueprint_v2_router tst_blueprint_v2_router.cpp)
 target_link_libraries(tst_blueprint_v2_router PRIVATE BlueprintEditorCore Qt6::Test)
 add_test(NAME blueprint_v2_router COMMAND tst_blueprint_v2_router)
 set_tests_properties(blueprint_v2_router PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+qt_add_executable(tst_node_templates tst_node_templates.cpp)
+target_link_libraries(tst_node_templates PRIVATE BlueprintEditorCore Qt6::Test)
+target_compile_definitions(tst_node_templates PRIVATE
+    V2_EDITOR_TRUST_FILE="${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor/trust.json"
+    V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
+    V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
+    V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
+if(TARGET blueprint_v2_reader)
+    add_dependencies(tst_node_templates blueprint_v2_reader)
+endif()
+add_test(NAME node_templates COMMAND tst_node_templates -o "${CMAKE_CURRENT_BINARY_DIR}/node_templates-qt.txt,txt")
+set_tests_properties(node_templates PROPERTIES TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
 qt_add_executable(tst_blueprint_v2_layout tst_blueprint_v2_layout.cpp)
@@ -717,6 +750,14 @@ set_tests_properties(validation_diagnostics_dialog PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
 )
+
+qt_add_executable(tst_build_repair tst_build_repair.cpp)
+target_link_libraries(tst_build_repair PRIVATE BlueprintEditorCore Qt6::Test)
+add_test(NAME build_repair COMMAND tst_build_repair
+    -o "${CMAKE_CURRENT_BINARY_DIR}/build_repair-qt.txt,txt")
+set_tests_properties(build_repair PROPERTIES TIMEOUT 90
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
 qt_add_executable(tst_runtime_launcher tst_runtime_launcher.cpp)
 target_link_libraries(tst_runtime_launcher PRIVATE BlueprintEditorCore Qt6::Test)

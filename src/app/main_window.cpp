@@ -18,6 +18,7 @@
 #include "app/ai_settings_dialog.h"
 #include "app/candidate_review_dialog.h"
 #include "app/validation_diagnostics_dialog.h"
+#include "app/build_repair_dialog.h"
 #include "blueprint/blueprint_serializer.h"
 
 #include "generation/blueprint_v2_runtime.h"
@@ -627,7 +628,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     connect(m_suggestBlueprintAction, &QAction::triggered, this, &MainWindow::suggestBlueprintEdits);
     m_planAction = m_aiMenu->addAction(tr("Generation plan..."));
     m_planAction->setObjectName("generationPlanAction");
-    connect(m_planAction, &QAction::triggered, this, &MainWindow::showGenerationPlan);
+    connect(m_planAction, &QAction::triggered, this, [this] { showGenerationPlan(); });
     m_blueprintToolbar->insertAction(m_toolbarBuildAction, m_planAction);
     // Keep example reviews reachable even when the build dock is closed.
     const auto reviewAction = [this](const QString &name, const QString &node) {
@@ -794,6 +795,11 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     run->setToolButtonStyle(Qt::ToolButtonTextOnly);
     buttons->addWidget(run);
     buttons->addWidget(m_exportProjectButton);
+    m_diagnoseBuild = new QPushButton(tr("Diagnose build…"), buildWidget);
+    m_diagnoseBuild->setObjectName("diagnoseBuildButton");
+    m_diagnoseBuild->hide();
+    buttons->addWidget(m_diagnoseBuild);
+    connect(m_diagnoseBuild, &QPushButton::clicked, this, &MainWindow::showBuildDiagnostics);
     m_openBuildFolder = new QPushButton(buildWidget);
     m_openBuildFolder->setObjectName(QStringLiteral("openBuildFolderButton"));
     m_openBuildFolder->hide();
@@ -952,7 +958,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_runtime = new RuntimeLauncher(this);
     for (auto *field : {m_workspacePathEdit, m_buildDirectoryEdit, m_generatorEdit, m_qtPrefixEdit, m_cmakeExecutableEdit, m_configureArgumentsEdit})
         connect(field, &QLineEdit::textChanged, this, [this] {
-            const bool hadBuild = !m_runtime->executablePath().isEmpty() || !m_runtime->unavailableReason().isEmpty();
+            const bool hadBuild = m_failedBuild || !m_runtime->executablePath().isEmpty() || !m_runtime->unavailableReason().isEmpty();
             invalidateBuild();
             if (hadBuild) updateGenerationUi();
         });
@@ -1018,12 +1024,14 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
             return;
         }
         QString reviewError;
-        auto reviewSession = ReviewStore::openInitial(
-            batch.workspace, batch.generationId, batch.result,
-            v2ReviewSourceIdentity(session.sourceSha256, session.documentSha256,
-                                   session.coreIrSha256, session.unitIrSha256),
-            &reviewError);
-        if (!reviewSession) {
+        // The controller already committed this review atomically with the
+        // candidate. A different window may have superseded it since then.
+        auto reviewSession = ReviewStore::loadLatest(batch.workspace, batch.result.nodeId, &reviewError);
+        const auto identity = v2ReviewSourceIdentity(session.sourceSha256, session.documentSha256,
+                                                     session.coreIrSha256, session.unitIrSha256);
+        if (!reviewSession || reviewSession->id != batch.generationId || reviewSession->sourceIdentity != identity
+            || reviewSession->versions.isEmpty() || reviewSession->versions.last().generationId != batch.generationId) {
+            if (reviewError.isEmpty()) reviewError = tr("Blueprint generation context became stale before review.");
             m_plan.reset();
             const QString message = tr("Cannot open review session: %1").arg(reviewError);
             m_v2LastGenerationError = message;
@@ -1314,7 +1322,7 @@ void MainWindow::finishV2Catalog(const QJsonObject &reply, const QString &error,
             && !currentUnit.unitId.isEmpty() && !currentUnit.targetId.isEmpty()) {
             m_v2CatalogNodes = filterV2CatalogNodesForTarget(
                 result.value(QStringLiteral("nodes")).toArray(), currentUnit.targetId);
-            if (m_v2View) m_v2View->setEditorCatalog(m_v2CatalogNodes, currentUnit.unitId);
+            if (m_v2View) m_v2View->setEditorCatalog(m_v2CatalogNodes, currentUnit.unitId, pending->registry);
             emit v2CatalogFinished(true);
             return;
         }
@@ -3011,6 +3019,7 @@ void MainWindow::retranslateUi()
     setFormLabel(m_buildForm, m_cmakeExecutableEdit, tr("CMake executable"));
     setFormLabel(m_buildForm, m_configureArgumentsEdit, tr("Configure arguments"));
     m_buildProjectButton->setText(tr("Build"));
+    m_diagnoseBuild->setText(tr("Diagnose build…"));
     m_exportProjectButton->setText(tr("Export project"));
     m_toolbarBuildAction->setText(tr("Build"));
     m_toolbarExportAction->setText(tr("Export"));
@@ -3234,22 +3243,36 @@ bool MainWindow::verifyV2SessionContext(const V2GenerationSession &session, QStr
     return true;
 }
 
-void MainWindow::showGenerationPlan()
+void MainWindow::showGenerationPlan(const QString &onlyNode)
 {
     if (!m_planAction->isEnabled() || !isV2GenerationAvailable()) return;
     const auto compiled = *m_v2CompileContext;
     const auto workspace = m_workspacePathEdit->text();
     QString error;
+    IncrementalGeneration::PlannedUpdate transition;
+    QStringList removedIds;
     const auto workspaceReady = [&] {
         if (!ProjectPaths::ensureWorkspace(compiled.directory, workspace, &error)) return false;
         if (!validateV2OutputPath(workspace, true, compiled.directory, compiled.canonicalDirectory,
                                   tr("Generated workspace"), &error)) return false;
         const QDir directory(workspace);
-        return (directory.isReadable()
-                && directory.isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot))
-            || verifyV2GeneratedWorkspace(workspace, compiled.document, &error);
+        if ((directory.isReadable()
+             && directory.isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot))
+            || verifyV2GeneratedWorkspace(workspace, compiled.document, &error)) return true;
+        QString detail;
+        transition = IncrementalGeneration::plan(workspace, compiled.document, &detail, &removedIds);
+        if (!transition && !detail.isEmpty()) error = detail;
+        return bool(transition);
     };
     if (!workspaceReady()) {
+        if (!removedIds.isEmpty()) {
+            auto *warning = new QMessageBox(QMessageBox::Warning, GenerationPlanDialog::tr("Generation plan"),
+                                            error, QMessageBox::Close, this);
+            warning->setObjectName("generationPlanRemovedModules");
+            warning->setTextFormat(Qt::PlainText);
+            warning->setAttribute(Qt::WA_DeleteOnClose);
+            warning->open();
+        }
         m_v2View->setOperationStatus(tr("%1 Choose an empty workspace or use Prepare output folders.").arg(error));
         focusOutputField(m_workspacePathEdit);
         return;
@@ -3268,8 +3291,8 @@ void MainWindow::showGenerationPlan()
             return;
         invalidateBuild();
         if (!verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText, compiled.sourceSha256, &error)
-            || !workspaceReady()
-            || !ProjectScaffolder::createRuntime(compiled.document, workspace, &error)) {
+            || !(transition ? transition->applyContracts(workspace, &error)
+                            : workspaceReady() && ProjectScaffolder::createRuntime(compiled.document, workspace, &error))) {
             m_v2View->setOperationStatus(error);
             return;
         }
@@ -3279,13 +3302,34 @@ void MainWindow::showGenerationPlan()
     const auto identity = v2ReviewSourceIdentity(compiled.sourceSha256, compiled.documentSha256,
                                                   compiled.coreIrSha256, compiled.unitIrSha256);
     const auto provider = AiProviderSettings::load(QSettings());
-    GenerationPlanDialog dialog(compiled.document, workspace, identity, provider, this);
+    GenerationPlanDialog dialog(compiled.document, workspace, identity, provider, this, transition);
+    if (!onlyNode.isEmpty()) dialog.selectOnly(onlyNode);
     if (dialog.exec() != QDialog::Accepted || !isV2GenerationAvailable()
         || compiled.projectEpoch != m_projectEpoch || compiled.documentEpoch != m_v2DocumentEpoch
         || compiled.semanticEpoch != m_v2SemanticEpoch || workspace != m_workspacePathEdit->text()
         || !m_planAction->isEnabled()) return;
     if (!dialog.resumeNode().isEmpty()) {
         resumeReview(dialog.resumeNode(), /*example=*/false, provider);
+        return;
+    }
+    if (m_workspaceBrowser->hasUnsavedChanges()) {
+        m_v2View->setOperationStatus(tr("Save your workspace edits before generating modules."));
+        return;
+    }
+    if (transition && dialog.contractsOnly()) {
+        invalidateBuild();
+        if (!verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText, compiled.sourceSha256, &error)
+            || !validateV2OutputPath(workspace, true, compiled.directory, compiled.canonicalDirectory,
+                                     tr("Generated workspace"), &error)
+            || (m_beforeWorkspaceChange
+                && (!m_beforeWorkspaceChange(workspace, tr("Before updating the project files"), &error)
+                    || !verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText,
+                                                       compiled.sourceSha256, &error)))
+            || !transition->applyContracts(workspace, &error)) {
+            m_v2View->setOperationStatus(error);
+            return;
+        }
+        m_v2View->setOperationStatus(tr("Local project ready to build. No AI requests were sent."));
         return;
     }
     const auto nodes = dialog.selectedNodes();
@@ -3393,6 +3437,15 @@ void MainWindow::generateNode(const QString &nodeId)
         && validateV2OutputPath(workspace, /*mustExist=*/true, compiled.directory,
                                                 compiled.canonicalDirectory, tr("Generated workspace"), &pathError);
     if (validPath && !m_plan) {
+        // Only offer a transition here for a runtime workspace with previous
+        // generation history. Bare or legacy scaffolds keep their diagnostics.
+        QJsonObject previous;
+        if (WorkspaceIo::loadManifestSnapshot(workspace, previous, nullptr)
+            && previous.value("version") == 2 && !previous.value("batches").toObject().isEmpty()
+            && !verifyV2GeneratedWorkspace(workspace, compiled.document, nullptr)) {
+            showGenerationPlan(nodeId);
+            return;
+        }
         // Leave invalid workspaces to the scaffold checks below. They can name
         // the exact untracked or modified file that prevented generation.
         const auto initial = ReviewStore::initialStatus(workspace, nodeId);
@@ -3452,7 +3505,9 @@ void MainWindow::generateNode(const QString &nodeId)
     };
     const bool started = m_generationController->startRuntime(
         m_generationSnapshot, m_generationNodeId, workspace, session.provider,
-        std::move(contextGuard));
+        std::move(contextGuard), planned ? planned->update : nullptr,
+        v2ReviewSourceIdentity(session.sourceSha256, session.documentSha256,
+                               session.coreIrSha256, session.unitIrSha256));
     if (!started) {
         m_plan.reset();
         m_v2ActiveGeneration.reset();
@@ -3761,6 +3816,7 @@ void MainWindow::updateGenerationUi()
     const bool canBuild = idle && (!m_v2Mode || canUseV2BuildExport()) && m_v2Operation.isEmpty();
     m_toolbarBuildAction->setEnabled(canBuild);
     m_buildProjectButton->setEnabled(canBuild);
+    m_diagnoseBuild->setEnabled(canBuild);
     m_openProjectFolder->setEnabled(m_v2Mode);
     m_copyProjectPath->setEnabled(m_v2Mode);
     m_exportProjectButton->setEnabled(canBuild);
@@ -3862,6 +3918,7 @@ void MainWindow::updateGenerationUi()
             : m_v2Uncertain ? tr("Reopen the project to verify the saved files")
             : m_v2CompileState == V2CompileState::Compiling ? tr("Checking the blueprint…")
             : m_runAction->isEnabled() ? tr("Run or export the project")
+            : m_failedBuild && canBuild ? tr("Diagnose the failure in Output settings")
             : checkFailed ? tooltip
             : !compiledReady ? tr("Save and check (F5)")
             : !runIssue.isEmpty() && m_runtime->requiresSingleConfigBuild()
@@ -3985,6 +4042,14 @@ void MainWindow::reportBuildFailure(const BuildResult &result)
     m_buildDock->show();
     m_advancedBuild->setChecked(true);
     appendBuildLog(tr("Build failed: %1\n").arg(result.error));
+    if (!m_lastBuildDirectory.isEmpty()) {
+        m_failedBuild = std::make_shared<BuildRepair::Report>(BuildRepair::Report::fromFailure(
+            result, m_workspacePathEdit->text(), m_lastBuildDirectory, isV2GenerationAvailable()));
+        m_diagnoseBuild->show();
+        const auto &issue = m_failedBuild->issues.first();
+        if (result.buildStarted) appendBuildLog(issue.title() + QStringLiteral(" · ") + issue.advice() + '\n');
+        updateGenerationUi();
+    }
     const auto hint = [this](QLineEdit *field, const QString &message) {
         // A changed project or tool setting invalidates the old build context.
         if (m_lastBuildDirectory.isEmpty())
@@ -4018,6 +4083,36 @@ void MainWindow::reportBuildFailure(const BuildResult &result)
         hint(m_qtPrefixEdit, tr("Qt 6 was not found or is incomplete. Set Qt installation to the matching kit root containing lib/cmake/Qt6. Check Qt Widgets and Qt Test.\n"));
     else if (reported("CMAKE_CXX_COMPILER") || reported("C++ compiler identification is unknown"))
         hint(m_configureArgumentsEdit, tr("Install a C++ compiler matching your Qt kit and add it to PATH. For MinGW, check g++ --version and restart the editor.\n"));
+}
+
+void MainWindow::showBuildDiagnostics()
+{
+    if (!m_failedBuild || !m_diagnoseBuild->isEnabled() || findChild<BuildRepairDialog *>()) return;
+    const auto current = [this, report = m_failedBuild, workspace = m_workspacePathEdit->text()] {
+        if (m_failedBuild != report || !m_toolbarBuildAction->isEnabled()
+            || m_workspacePathEdit->text() != workspace || !isV2GenerationAvailable()
+            || m_workspaceBrowser->hasUnsavedChanges()) return false;
+        const auto &compiled = *m_v2CompileContext;
+        return verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText,
+                                               compiled.sourceSha256, nullptr)
+            && verifyV2GeneratedWorkspace(workspace, compiled.document, nullptr);
+    };
+    const auto beforeApply = [this, workspace = m_workspacePathEdit->text()](QString *error) {
+        return !m_beforeWorkspaceChange
+            || m_beforeWorkspaceChange(workspace, tr("Before applying a build repair"), error);
+    };
+    BuildRepairDialog::Context context{m_generationController->clientFactory(), current, beforeApply};
+    auto *dialog = new BuildRepairDialog(*m_failedBuild, std::move(context), this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &BuildRepairDialog::repairApplied, this, [this](bool rebuild) {
+        invalidateBuild();
+        if (m_workspaceDock->isVisible() && !m_workspaceBrowser->hasUnsavedChanges())
+            m_workspaceBrowser->refresh();
+        appendBuildLog(tr("Reviewed repair saved as a local edit.\n"));
+        updateModePermissions();
+        if (rebuild) startBuild();
+    });
+    dialog->open();
 }
 
 void MainWindow::reportOutputIssue(QLineEdit *field, const QString &message)
@@ -4208,6 +4303,8 @@ void MainWindow::startBuild()
 void MainWindow::invalidateBuild()
 {
     m_pendingBuild.reset();
+    m_failedBuild.reset();
+    m_diagnoseBuild->hide();
     m_runtime->invalidate();
     m_runAction->setEnabled(false);
     m_lastBuildDirectory.clear();

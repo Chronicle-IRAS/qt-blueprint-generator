@@ -64,6 +64,8 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/generation_controller.h
     src/app/validation_diagnostics_dialog.cpp
     src/app/validation_diagnostics_dialog.h
+    src/app/build_repair_dialog.cpp
+    src/app/build_repair_dialog.h
     src/app/main_window.cpp
     src/app/main_window.h
     src/app/project_paths.cpp
@@ -83,6 +85,10 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/blueprint_welcome_panel.cpp
     src/app/blueprint_welcome_panel.h
     src/app/blueprint_v2_canvas_helpers.h
+    src/app/node_template_dialog.cpp
+    src/app/node_template_dialog.h
+    src/app/node_templates.cpp
+    src/app/node_templates.h
     src/app/blueprint_v2_layout.cpp
     src/app/blueprint_v2_layout.h
     src/app/blueprint_v2_edit_dialog.cpp
@@ -108,6 +114,8 @@ qt_add_library(BlueprintEditorCore STATIC
     src/generation/generation_service.h
     src/generation/prompt_compiler.cpp
     src/generation/prompt_compiler.h
+    src/generation/incremental_generation.cpp
+    src/generation/incremental_generation.h
     src/generation/project_scaffolder.cpp
     src/generation/project_scaffolder.h
     src/generation/review_feedback_formatter.cpp
@@ -124,6 +132,10 @@ qt_add_library(BlueprintEditorCore STATIC
     src/workspace/external_code_importer.h
     src/workspace/build_service.cpp
     src/workspace/build_service.h
+    src/workspace/build_diagnostics.cpp
+    src/workspace/build_repair.h
+    src/workspace/build_repair.cpp
+    src/workspace/build_repair_suggestion.cpp
     src/workspace/runtime_launcher.cpp
     src/workspace/runtime_launcher.h
     src/workspace/project_exporter.cpp
@@ -220,6 +232,7 @@ endif()
 
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
+    list(APPEND translation_targets tst_incremental_generation)
     add_subdirectory(tests)
     list(APPEND translation_targets tst_language_switch tst_theme_switch tst_ai_settings_dialog tst_generation_workflow tst_candidate_review_dialog tst_p2c_review_ui tst_editor_theme tst_validation_diagnostics_dialog tst_blueprint_persistence tst_workspace_browser tst_workspace_main_integration tst_blueprint_v2_gui
         tst_blueprint_suggestions)
