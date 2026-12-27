@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false, "noEmitOnError": true,
+    "rootDir": ".", "outDir": "./dist/tools/schema-contracts"
+  },
+  "include": ["qbg-cli.ts"],
+  "exclude": ["*.test.ts"]
+}
