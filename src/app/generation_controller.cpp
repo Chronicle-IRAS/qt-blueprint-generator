@@ -11,6 +11,8 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
+#include <QRegularExpression>
+#include <QTimer>
 #include <memory>
 #include <utility>
 
@@ -97,7 +99,46 @@ bool GenerationController::start(BlueprintDocument document, QString nodeId,
                                  QString workspace, AiProviderSettings provider)
 {
     return startInMode(std::move(document), std::move(nodeId), std::move(workspace), std::move(provider),
-                       ProjectScaffolder::Mode::ModulesOnly);
+                       ProjectScaffolder::Mode::ModulesOnly, {});
+}
+
+QString GenerationController::sanitizeSafeText(const QString &text)
+{
+    if (text.isEmpty())
+        return text;
+    QString safe = text;
+    static const QRegularExpression urlUserInfoRe(
+        QStringLiteral(R"(([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@:]+:[^/\s@]+@))"));
+    safe.replace(urlUserInfoRe, QStringLiteral(R"(\1[REDACTED]@)"));
+
+    static const QRegularExpression authHeaderRe(
+        QStringLiteral(R"(Authorization\s*[:=]\s*[^\r\n,;]+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    safe.replace(authHeaderRe, QStringLiteral("Authorization: [REDACTED]"));
+
+    static const QRegularExpression bearerRe(
+        QStringLiteral(R"(\bBearer\s+[A-Za-z0-9._~+/=-]+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    safe.replace(bearerRe, QStringLiteral("Bearer [REDACTED]"));
+
+    static const QRegularExpression skKeyRe(
+        QStringLiteral(R"(\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{8,})"));
+    safe.replace(skKeyRe, QStringLiteral("[REDACTED]"));
+
+    static const QRegularExpression secretKvRe(
+        QStringLiteral(R"(\b(api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key|secret|token|password|passwd)\b\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;]+))"),
+        QRegularExpression::CaseInsensitiveOption);
+    safe.replace(secretKvRe, QStringLiteral(R"(\1=[REDACTED])"));
+
+    return safe;
+}
+
+void GenerationController::setPhase(Phase phase)
+{
+    if (m_phase == phase)
+        return;
+    m_phase = phase;
+    emit phaseChanged(m_phase, m_activeNodeId, m_activeModel);
 }
 
 bool GenerationController::contextStillValid(const QUuid &token, const ContextGuard &contextGuard)
@@ -122,6 +163,10 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
     m_batch.reset();
     m_diagnostics.clear();
     m_errorDetail.clear();
+    m_activeNodeId = nodeId;
+    m_activeModel = provider.model;
+    m_requestDispatched = false;
+    const QPointer<GenerationController> startGuard(this);
     const auto fail = [this](const char *message) { finish(State::Failed, message); return false; };
     bool generatable = false;
     for (const auto &node : document.nodes) {
@@ -152,6 +197,13 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
             return false;
         }
     }
+    // Mark the session in flight before the first phase signal so cancel() and UI
+    // observers see the real state during preparation.
+    m_state = State::Generating;
+    m_error = nullptr;
+    setPhase(Phase::Preparing);
+    if (!startGuard || m_state != State::Generating) return false;
+
     QString scaffoldError;
     const auto scaffold = mode == ProjectScaffolder::Mode::LinearRuntime
         ? &ProjectScaffolder::createRuntime : &ProjectScaffolder::create;
@@ -170,6 +222,8 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
     const QJsonDocument parsed = QJsonDocument::fromJson(ir, &parseError);
     if (parseError.error != QJsonParseError::NoError || !parsed.isObject())
         return fail(QT_TR_NOOP("The workspace blueprint contract is invalid."));
+    setPhase(Phase::Composing);
+    if (!startGuard || m_state != State::Generating) return false;
     auto prompt = PromptCompiler::compileModulePrompt(parsed.object(), nodeId);
     if (!prompt) return fail(QT_TR_NOOP("Could not prepare the node generation prompt."));
     *prompt += QStringLiteral("\n\nPublic types:\n") + QString::fromUtf8(types)
@@ -203,8 +257,14 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
     if (!m_factory) return fail(QT_TR_NOOP("AI client is unavailable."));
     auto *session = new QObject(this);
     IAiClient *client = m_factory(provider, session);
+    if (!startGuard) return false;
     if (!client) { session->deleteLater(); return fail(QT_TR_NOOP("AI client is unavailable.")); }
     client->setParent(session);
+    m_document = document;
+    m_workspace = normalized(workspace);
+    m_session = session;
+    // Allocate identity before connecting/dispatching: a fake client may complete synchronously.
+    const QUuid token = m_token = QUuid::createUuid();
     // Capture only the structured kind before GenerationService forwards its failure.
     // Associate it with the request ID so unrelated or late client signals cannot classify it.
     auto providerFailure = std::make_shared<std::pair<QUuid, AiErrorKind>>();
@@ -212,12 +272,12 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
             [providerFailure](const QUuid &id, const AiClientError &error) {
         *providerFailure = {id, error.kind};
     });
+    connect(client, &IAiClient::responseReady, session,
+            [this, token](const QUuid &, const QByteArray &) {
+        if (m_token != token || m_state != State::Generating) return;
+        setPhase(Phase::Parsing);
+    });
     auto *service = new GenerationService(client, session);
-    m_document = document;
-    m_workspace = normalized(workspace);
-    m_session = session;
-    // Allocate identity before generate(): a fake client may complete inside that call.
-    const QUuid token = m_token = QUuid::createUuid();
     const QString generationId = QStringLiteral("generation_") + token.toString(QUuid::Id128);
     const QString capturedWorkspace = m_workspace;
     const auto reviewUnchanged = [mode, capturedWorkspace, nodeId, initialRevision](QString *error) {
@@ -232,7 +292,10 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
     connect(service, &GenerationService::generationSucceeded, this,
             [this, token, document, capturedWorkspace, provider, prompt = *prompt, generationId, mode, scaffold,
              contextGuard, reviewUnchanged](const QUuid &, const GenerationResult &result) {
-        if (!contextStillValid(token, contextGuard)) return;
+        if (m_token != token || m_state != State::Generating) return;
+        const QPointer<GenerationController> guard(this);
+        setPhase(Phase::Validating);
+        if (!guard || !contextStillValid(token, contextGuard)) return;
         if (!scaffold(document, capturedWorkspace, nullptr)) {
             finish(State::Failed, QT_TR_NOOP("The workspace scaffold changed during generation."));
             return;
@@ -255,7 +318,6 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
         }
         const CandidateBatch batch{generationId, capturedWorkspace, result, mode};
         m_batch = batch;
-        const QPointer<GenerationController> guard(this);
         finish(State::Success);
         if (guard && m_batch && m_batch->generationId == generationId)
             emit candidateReady(batch);
@@ -282,8 +344,7 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
         }
         finish(State::Failed, message);
     });
-    m_state = State::Generating;
-    m_error = nullptr;
+    if (!startGuard || m_state != State::Generating) return false;
     const QPointer<GenerationController> guard(this);
     emit stateChanged(m_state);
     if (!guard || m_token != token || m_state != State::Generating) return true;
@@ -294,6 +355,9 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
         finish(State::Failed, QT_TR_NOOP("Cannot start a new review: %1"), reviewError);
         return false;
     }
+    m_requestDispatched = true;
+    setPhase(Phase::Waiting);
+    if (!guard || m_token != token || m_state != State::Generating) return true;
     service->generate(*prompt, nodeId, QDir(capturedWorkspace).filePath("candidates/" + generationId + '/' + nodeId));
     return true;
 }
@@ -306,6 +370,10 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
     m_batch.reset();
     m_diagnostics.clear();
     m_errorDetail.clear();
+    m_activeNodeId = submitted.nodeId;
+    m_activeModel = provider.model;
+    m_requestDispatched = false;
+    const QPointer<GenerationController> regenGuard(this);
     const auto fail = [this](const char *message, const QString &detail = {}) {
         finish(State::Failed, message, detail);
         return false;
@@ -348,6 +416,10 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
             return false;
         }
     }
+    m_state = State::Generating;
+    m_error = nullptr;
+    setPhase(Phase::Preparing);
+    if (!regenGuard || m_state != State::Generating) return false;
     QString scaffoldError;
     const auto scaffold = mode == ProjectScaffolder::Mode::LinearRuntime
         ? &ProjectScaffolder::createRuntime : &ProjectScaffolder::create;
@@ -363,6 +435,8 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
     const QJsonDocument parsed = QJsonDocument::fromJson(ir, &parseError);
     if (parseError.error != QJsonParseError::NoError || !parsed.isObject())
         return fail(QT_TR_NOOP("The workspace blueprint contract is invalid."));
+    setPhase(Phase::Composing);
+    if (!regenGuard || m_state != State::Generating) return false;
     auto prompt = PromptCompiler::compileModulePrompt(parsed.object(), nodeId);
     if (!prompt) return fail(QT_TR_NOOP("Could not prepare the node generation prompt."));
     *prompt += QStringLiteral("\n\nPublic types:\n") + QString::fromUtf8(types)
@@ -416,23 +490,31 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
     m_regenerationLock = std::move(claim);
     if (!client) { session->deleteLater(); return fail(QT_TR_NOOP("AI client is unavailable.")); }
     client->setParent(session);
+    m_document = document;
+    m_workspace = normalized(absoluteWorkspace);
+    m_session = session;
+    const QUuid token = m_token = QUuid::createUuid();
     auto providerFailure = std::make_shared<std::pair<QUuid, AiErrorKind>>();
     connect(client, &IAiClient::requestFailed, session,
             [providerFailure](const QUuid &id, const AiClientError &error) {
         *providerFailure = {id, error.kind};
     });
+    connect(client, &IAiClient::responseReady, session,
+            [this, token](const QUuid &, const QByteArray &) {
+        if (m_token != token || m_state != State::Generating) return;
+        setPhase(Phase::Parsing);
+    });
     auto *service = new GenerationService(client, session);
-    m_document = document;
-    m_workspace = normalized(absoluteWorkspace);
-    m_session = session;
-    const QUuid token = m_token = QUuid::createUuid();
     const QString generationId = QStringLiteral("generation_") + token.toString(QUuid::Id128);
     const QString capturedWorkspace = m_workspace;
     connect(service, &GenerationService::generationSucceeded, this,
             [this, token, document, capturedWorkspace, provider, prompt = *prompt, generationId, mode, scaffold,
              contextGuard, frozen]
             (const QUuid &, const GenerationResult &result) {
-        if (!contextStillValid(token, contextGuard)) return;
+        if (m_token != token || m_state != State::Generating) return;
+        const QPointer<GenerationController> guard(this);
+        setPhase(Phase::Validating);
+        if (!guard || !contextStillValid(token, contextGuard)) return;
         if (!scaffold(document, capturedWorkspace, nullptr)) {
             finish(State::Failed, QT_TR_NOOP("The workspace scaffold changed during generation."));
             return;
@@ -475,7 +557,6 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
                                            result.nodeId, nullptr);
         const CandidateBatch batch{generationId, capturedWorkspace, result, mode};
         m_batch = batch;
-        const QPointer<GenerationController> guard(this);
         finish(State::Success);
         if (guard && m_batch && m_batch->generationId == generationId)
             emit candidateRegenerated(batch);
@@ -502,8 +583,7 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
         }
         finish(State::Failed, message);
     });
-    m_state = State::Generating;
-    m_error = nullptr;
+    if (!regenGuard || m_state != State::Generating) return false;
     const QPointer<GenerationController> guard(this);
     emit stateChanged(m_state);
     if (!guard || m_token != token || m_state != State::Generating) return true;
@@ -512,6 +592,9 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
         return fail(QT_TR_NOOP("The review session changed. Reload the latest submitted review before regenerating."));
     if (!baselineMatches(capturedWorkspace, frozen.versions.last().files))
         return fail(QT_TR_NOOP("A reviewed file changed on disk since the review was submitted."));
+    m_requestDispatched = true;
+    setPhase(Phase::Waiting);
+    if (!guard || m_token != token || m_state != State::Generating) return true;
     service->generate(*prompt, nodeId, QDir(capturedWorkspace).filePath("candidates/" + generationId + '/' + nodeId));
     return true;
 }
@@ -524,8 +607,26 @@ void GenerationController::finish(State state, const char *safeError, const QStr
     m_session.clear();
     m_state = state;
     m_error = safeError;
-    m_errorDetail = localDetail;
-    emit stateChanged(state);
+    m_errorDetail = sanitizeSafeText(localDetail);
+    const QPointer<GenerationController> guard(this);
+    switch (state) {
+    case State::Idle:
+        setPhase(Phase::Idle);
+        break;
+    case State::Generating:
+        break;
+    case State::Success:
+        setPhase(Phase::Reviewing);
+        break;
+    case State::Failed:
+        setPhase(Phase::Failed);
+        break;
+    case State::Cancelled:
+        setPhase(Phase::Cancelled);
+        break;
+    }
+    if (guard)
+        emit stateChanged(state);
 }
 
 void GenerationController::cancel()
@@ -539,6 +640,9 @@ void GenerationController::resetContext()
     m_diagnostics.clear();
     m_document = {};
     m_workspace.clear();
+    m_activeNodeId.clear();
+    m_activeModel.clear();
+    m_requestDispatched = false;
     finish(State::Idle);
 }
 
