@@ -13,11 +13,14 @@ npm run build:qbg
 npm link
 cd ../..
 qbg --help
+qbg guide
 qbg plugins list --json
 qbg plugins describe org.blueprint.qt --json
 ```
 
 无需全局链接也能使用。在仓库根目录，把下文的 `qbg` 换成 `node tools/schema-contracts/dist/qbg-cli.js`。在其他目录使用脚本的绝对路径。若 PowerShell 禁止运行 npm 生成的脚本，可使用 `npm.cmd` 和 `qbg.cmd`。开发时修改源码、Schema 或内置目录后，需要重新构建。运行 `npm run typecheck` 和 `npm test` 可在 `tools/schema-contracts` 复验。
+
+运行 `qbg guide` 可查看初始化、提案、预览和生成步骤。脚本可执行 `qbg guide --json` 读取 `data.text`。需要在客户端中直接使用工具时，请参阅[通过 MCP 调用](#通过-mcp-调用)。
 
 ## 先了解工程，再判断能否生成
 
@@ -41,6 +44,8 @@ qbg validate examples/blueprint-v2-readonly/blueprint.json --trust examples/blue
 `inspect` 按顺序查找 `DIR/blueprint.json`、`DIR/blueprint/blueprint.json` 和 `DIR/project/blueprint.json`。其余文件命令直接接收蓝图文件路径。输入使用无 BOM 的 UTF-8，单个文件最大 8 MiB。不要把密钥、服务配置或未经核实的项目声明当作信任文件。工具不会根据蓝图中的锁自行构造信任，也不会执行插件代码。
 
 结构有效但缺少信任时，仍可用 `inspect` 和 `topology` 看清引用关系。判断语义是否通过请检查 `semanticValid`，或执行 `validate`。仓库的 `tests/fixtures/blueprint-v2/valid` 验证结构，部分夹具使用占位锁，不能凭文件所在目录推断其语义有效。
+
+若插件 ID 或路径以连字符开头，请把所有选项放在分隔符 `--` 之前。例如查询名为 `-local` 的受信插件时，可用 `qbg plugins describe --trust catalog.json --json -- -local`。
 
 大图按列表分页。`inspect` 每页各取 24 项，`topology` 取 16 项，`validate` 取 32 项。将返回的 `data.page.nextOffset` 传给同一命令的 `--offset N`，直到它为 `null`。原始 `sourceIndex` 不随分页变化。节点摘要的长名称会截短并标注 `nameTruncated`。用 `data.counts` 核对总量。
 
@@ -200,3 +205,63 @@ ctest --test-dir stations/build --output-on-failure
 ```
 
 程序目标名为 `generated_app`。内置 `blueprint_runtime` 测试以离屏模式启动程序。运行前先审查 C++ 源码，特别是上次保留的手写实现。
+
+## 通过 MCP 调用
+
+让本地客户端通过标准输入输出（stdio）启动 `qbg mcp --root <目录>`。客户端管理进程，无需启动 Qt、监听端口或添加 `--json`。
+
+### 连接本地客户端
+
+先把示例中的三条路径替换为本机的 Node 可执行文件、已构建的脚本和已有的工作目录。Windows 可用 `node -p "process.execPath"` 查找 `node.exe`。每个参数独占一个数组元素，路径中有空格也无需再加引号。若已有其他服务，保留它们并加入 `qbg` 项。
+
+使用 **[Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)** 时，在 `~/.codex/config.toml` 中加入以下配置。
+
+```toml
+[mcp_servers.qbg]
+command = "E:/Node/node.exe"
+args = ["E:/qt-blueprint-generator/tools/schema-contracts/dist/qbg-cli.js", "mcp", "--root", "E:/Blueprints"]
+```
+
+**[Claude Code](https://code.claude.com/docs/en/mcp#project-scope)** 使用项目根目录的 `.mcp.json`，**[Cursor](https://cursor.com/guides/coding-agent-mcp)** 使用项目中的 `.cursor/mcp.json`。两者都可以使用以下 JSON。
+
+```json
+{
+  "mcpServers": {
+    "qbg": {
+      "command": "E:/Node/node.exe",
+      "args": ["E:/qt-blueprint-generator/tools/schema-contracts/dist/qbg-cli.js", "mcp", "--root", "E:/Blueprints"]
+    }
+  }
+}
+```
+
+在客户端确认并启用服务。其他 stdio 客户端可复用相同的 `command` 和 `args`。连接后，`tools/list` 应返回下列八个工具。先用空参数对象 `{}` 调用 `plugins`，确认能列出内置插件。
+
+`--root` 默认取进程的工作目录。建议只指定要操作的工程所在目录。工具的相对路径从这里解析，输入和输出都须在范围内，避免使用符号链接、目录联接或硬链接。若要使用经独立核验的插件声明，可在启动参数末尾追加 `"--trust", "E:/Catalog/trust.json"`。服务启动时读入该文件，更新后须重启服务。工具调用无法替换信任来源。
+
+### 工具与写入确认
+
+| 工具 | 必填参数 | 可选参数及结果 |
+| --- | --- | --- |
+| `inspect` | `dir` | `offset`，查看工程、锁、节点和摘要 `data.sha256` |
+| `plugins` | 无 | 传 `pluginId` 查看节点、端口与类型契约 |
+| `topology` | `file` | `offset`，查看连线和跨构建单元依赖 |
+| `validate` | `file` | `offset`，检查结构与语义，定位错误 |
+| `init` | `dir`、`confirm: true` | `name`、`target`，创建空白工程和信任文件 |
+| `suggest` | `file`、`prompt` | `mode` 可取 `draft`、`connect` 或 `modify`，返回本地提案 |
+| `apply` | `file`、`ops` | `expectedSha256`、`dryRun`，按序处理 1 至 256 项操作 |
+| `compile` | `file` | `output`、`dryRun`，预览或生成 Qt 工程骨架 |
+
+**通过 MCP 调用时，`apply` 和 `compile` 默认只预览。**
+
+1. 用 `inspect` 查询工程。若 `data.page.nextOffset` 有值，将它作为下一次调用的 `offset`。用 `data.file` 作为后续工具的 `file`。
+2. 把 `suggest` 的 `data.ops` 数组原样传给 `apply`，并把同一份提案的 `data.sha256` 传给 `expectedSha256`。核对 `data.diff` 后，保留这些参数并显式设 `dryRun: false` 才写入。
+3. 调用 `validate` 后再用 `compile` 预览文件清单。查看 `data.files` 中受保护的路径后，用相同参数加 `dryRun: false` 生成。独立蓝图文件需指定 `output`。
+
+工具结果可从 `result.structuredContent` 读取，`result.content[0].text` 也提供同一份 JSON。遇到 `result.isError: true`，先看 `error.code` 和 `diagnostics`。若摘要已过期，重新读取并预览，保留冲突现场。中断已开始的写入后，先检查磁盘状态再重试。
+
+### 协议边界
+
+服务仅支持本地 stdio。每行一条 UTF-8 JSON-RPC 消息，输入每条上限 8 MiB。启动失败时查看标准错误。无效的协议请求会返回 JSON-RPC `error`。
+
+客户端可按 [MCP 版本协商规则](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) 使用 `2026-07-28` 的逐请求元数据和 `server/discover`，也可通过 `initialize` 协商 `2025-11-25`、`2025-06-18`、`2025-03-26` 或 `2024-11-05`。仅 `2025-03-26` 允许在初始化后批量传入 JSON-RPC 请求。通常将多项修改放入一次 `apply` 的 `ops` 数组即可。
