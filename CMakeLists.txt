@@ -70,6 +70,12 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/main_window.h
     src/app/project_paths.cpp
     src/app/project_paths.h
+    src/app/project_history.h
+    src/app/project_history_dialog.h
+    src/app/project_history_dialog.cpp
+    src/app/project_history.cpp
+    src/app/project_snapshot.cpp
+    src/app/project_snapshot_p.h
     src/app/blueprint_v2_history.h
     src/app/blueprint_v2_reader.cpp
     src/app/blueprint_v2_reader.h
@@ -231,6 +237,7 @@ if(BUILD_MANUAL_AI_INTEGRATION)
 endif()
 
 if(BUILD_TESTING)
+    list(APPEND translation_targets tst_project_history)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     list(APPEND translation_targets tst_incremental_generation)
     add_subdirectory(tests)

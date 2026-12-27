@@ -318,6 +318,9 @@ private:
     bool chooseSaveProjectDirectory();
     void resetProjectGenerationContext();
     QString restoreProjectWorkspace(bool creatingExample = false);
+    bool snapshotProject(const QString &workspace, const QString &name, QString *error);
+    void showProjectHistory();
+    QAction *m_projectHistoryAction = nullptr;
     QString m_outputProjectKey;
     std::unique_ptr<ProjectPaths> m_newPaths;
     QLabel *m_buildSummary = nullptr;
