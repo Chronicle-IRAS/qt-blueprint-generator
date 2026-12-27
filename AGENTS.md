@@ -319,6 +319,7 @@ In `tools/schema-contracts`, use the Node and npm versions from `package.json`. 
 - Parse stdout as one JSON object with `ok`, `command`, `exitCode`, `data`, `diagnostics` and optional `error` containing `code` and `message`. A diagnostic has a code, severity, message, JSON pointer and optional hint or IDs. Check `diagnosticCount` for truncated unpaged replies. Keep stderr separate.
 - Run `qbg init DIR` in a new or empty location. The document lives at `DIR/blueprint/blueprint.json`. Keep all other files outside the blueprint subdirectory. The sibling `trust.json` records the chosen catalog.
 - Use `qbg suggest FILE --prompt TEXT --json` for a local proposal. Send only `data.ops` as the UTF-8 JSON array to `qbg apply FILE --ops - --dry-run --expect-sha256 HASH --json`, where HASH is the original `data.sha256`. Review `data.diff` and diagnostics before removing `--dry-run`. Reuse the same operations and original digest. On a conflict, re-inspect and obtain a new preview. Run `validate` after committing.
-- Exit 0 means success, 1 internal failure, 2 arguments, 3 I/O or invalid trust, 4 invalid encoding, JSON or schema, 5 invalid semantics and 6 an edit conflict or protected path.
+- Use `qbg compile FILE -o OUT --dry-run --json`. Check `data.files` for protected paths and conflicts. After review, drop `--dry-run` to generate the Qt Widgets scaffold. Keep implementation files and the manifest. Review the generated and retained sources before building.
+- Exit 0 means success, 1 internal failure, 2 arguments, 3 I/O or invalid trust, 4 invalid encoding, JSON or schema, 5 invalid semantics, 6 an edit or output conflict and 7 compile failure.
 
 See [qbg usage](doc/qbg.md) for examples. Keep the desktop Reader CLI and its wire protocol separate from qbg.

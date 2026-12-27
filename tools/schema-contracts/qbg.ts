@@ -5,9 +5,11 @@ import {
 import { inspect, plugins, topology, validate } from "./qbg-inspect.js";
 import { apply } from "./qbg-apply.js";
 import { init, suggest } from "./qbg-project.js";
+import { compile } from "./qbg-compile.js";
 
 const commands = {
   init: { syntax: "<dir> [--name TEXT] [--target ID]", options: ["name", "target"] },
+  compile: { syntax: "<file> [-o DIR] [--dry-run]", options: ["output", "dry-run"] },
   apply: { syntax: "<file> --ops <path|-> [--dry-run] [--expect-sha256 HASH]", options: ["ops", "dry-run", "expect-sha256"] },
   suggest: { syntax: "<file> --prompt TEXT [--mode draft|connect|modify]", options: ["prompt", "mode"] },
   "project inspect": { syntax: "<dir>", options: ["offset"] },
@@ -22,6 +24,7 @@ const flags = {
   help: { type: "boolean", short: "h" },
   trust: { type: "string" },
   offset: { type: "string" },
+  output: { type: "string", short: "o" },
   name: { type: "string" }, target: { type: "string" },
   prompt: { type: "string" }, mode: { type: "string" },
   ops: { type: "string" }, "dry-run": { type: "boolean" }, "expect-sha256": { type: "string" },
@@ -100,6 +103,7 @@ export async function run(args: string[], stdin?: string): Promise<Envelope> {
       case "project inspect": return ok(inspect(ctx, source, offset));
       case "topology": return ok(topology(ctx, source, offset));
       case "validate": return ok(validate(ctx, source, offset));
+      case "compile": return ok(await compile(ctx, source, { output: options.output, dryRun: !!options["dry-run"] }));
       case "suggest": return ok(await suggest(ctx, source, options.prompt!, options.mode));
       case "apply": return ok(await apply(ctx, source, await operations(options.ops!, stdin), {
         expectedSha256: options["expect-sha256"]?.toLowerCase(), dryRun: !!options["dry-run"],
