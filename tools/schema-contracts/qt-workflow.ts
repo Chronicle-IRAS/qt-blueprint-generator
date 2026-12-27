@@ -48,7 +48,7 @@ const capabilities: Capability[] = [
   { role: "source", match: /配置|设置|初始化|\b(?:configur\w*|initialize)\b/i, title: ["Configure", "配置参数"] },
 ];
 
-const unsupported = /并行分支|并发分支|(?:[二两三四五六七八九十]|[2-9])个?分支|分支节点|条件分支|否则|并行执行|循环(?:节点|连线|控制流)|控制流循环|回边|多(?:个)?(?:独立)?(?:页面|窗口|单元)|(?:[二两三四五六七八九十]|[2-9]|\d{2,})\s*个?(?:独立)?(?:页面|窗口)|(?:事件|异步)(?:连线|端口|边)|跨单元|自定义(?:插件|端口类型)|\b(?:parallel (?:branches|tasks|flows)|run in parallel|conditional branch\w*|control[- ]flow (?:loop|cycle)|event (?:edge|port)s?|multi[- ]?(?:unit|page)|(?:two|three|multiple|[2-9]) (?:independent )?(?:pages|windows)|(?:custom|dynamic) (?:plugins|port types))\b/i;
+const unsupported = /并行分支|并发分支|(?:[二两三四五六七八九十]|[2-9])个?分支|分支节点|条件分支|否则|并行执行|循环(?:节点|连线|控制流)|控制流循环|回边|多(?:个)?(?:独立)?(?:页面|主?窗口|单元)|(?:[二两三四五六七八九十]|[2-9]|\d{2,})\s*(?:个\s*)?(?:独立\s*)?(?:页面|主?窗口)|(?:事件|异步)(?:连线|端口|边)|跨单元|自定义(?:插件|端口类型)|\b(?:parallel (?:branches|tasks|flows)|run in parallel|conditional branch\w*|control[- ]flow (?:loop|cycle)|event (?:edge|port)s?|multi[- ]?(?:unit|page)|(?:two|three|four|five|six|seven|eight|nine|ten|multiple|several|[2-9]|\d{2,})\s+(?:independent\s+)?(?:pages|(?:main\s+)?windows)|(?:custom|dynamic) (?:plugins|port types))\b/i;
 const alternatives = /或者|还是|或是|或(?!许)|\b(?:or|versus)\b/i;
 const continuous = /定时|每(?:隔|\s*\d|[一二三四五六七八九十两]*(?:秒|分|小?时|日|天))|轮询|实时|监控|监测|监听|持续|周期|点击|交互|收发|\b(?:every|real[- ]?time|poll\w*|continuous\w*|click|interactive|listen|monitor\w*)\b/i;
 // Earliest recognized action wins within a clause. For example "read a log"

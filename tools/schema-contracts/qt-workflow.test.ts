@@ -99,9 +99,19 @@ it("recognizes an unseen equivalent workflow without using an application name",
   expect(cn.steps.filter(s => s.kind === "LogicModule")).toHaveLength(3);
 });
 
+it.each(["读入数据，显示在一个主窗口中", "Load records and display them in one main window"])(
+  "keeps a single main window supported (case %#)", async prompt => {
+    const { steps } = await apply(prompt);
+    expect(steps.filter(s => s.kind === "UiPage")).toHaveLength(1);
+  },
+);
+
 it.each([
   ["做个应用", "NEEDS_DETAIL"], ["读取 CSV 或 Excel 文件，显示结果", "AMBIGUOUS_REQUEST"],
   ["Read from disk or a web service", "AMBIGUOUS_REQUEST"], ["做两个独立页面", "UNSUPPORTED_WORKFLOW"],
+  ["读取数据库并打开三个独立主窗口", "UNSUPPORTED_WORKFLOW"], ["读取数据并显示在多个主窗口", "UNSUPPORTED_WORKFLOW"],
+  ["Load records into two independent main windows", "UNSUPPORTED_WORKFLOW"],
+  ["Read files and display them in multiple main windows", "UNSUPPORTED_WORKFLOW"],
   ["Make two parallel branches and join them", "UNSUPPORTED_WORKFLOW"], ["添加控制流循环", "UNSUPPORTED_WORKFLOW"],
   ["读取文件，然后写入".repeat(120), "WORKFLOW_TOO_LONG"],
 ])("asks for clarification or names the limit (case %#)", async (prompt, code) => {
@@ -170,6 +180,8 @@ it("checks eligibility locally before a paid request, without returning executab
   expect(await check("Load work orders, validate the rows and show a table"))
     .toEqual({ status: "eligible", canGenerate: false, writeState: "not-written" });
   expect(await check("读取账号，再显示在两个独立窗口")).toMatchObject({ code: "UNSUPPORTED_WORKFLOW" });
+  expect(await check("读入数据，显示在两个独立主窗口中")).toMatchObject({ code: "UNSUPPORTED_WORKFLOW" });
+  expect(await check("Load records and show them in four main windows")).toMatchObject({ code: "UNSUPPORTED_WORKFLOW" });
   expect(await check("Read items, ask for approval, then send them")).toMatchObject({ code: "UNSUPPORTED_WORKFLOW" });
   expect(await check("Read files", { edits: [] })).toMatchObject({ code: "PROTOCOL_INVALID" });
   expect(await check("Read files", { preflight: "yes" })).toMatchObject({ code: "PROTOCOL_INVALID" });
