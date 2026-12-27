@@ -1,9 +1,11 @@
 #pragma once
 
 #include <QObject>
+#include <QProcessEnvironment>
 #include <QString>
 #include <QStringConverter>
 #include <QStringList>
+#include <optional>
 
 class QProcess;
 
@@ -20,6 +22,9 @@ struct BuildRequest
     QString cmakeExecutable = QStringLiteral("cmake");
     QStringList configureArguments;
     QStringList buildArguments;
+    // Optional process-level environment prepared by BuildEnvironment
+    // (vcvarsall capture or MinGW/Ninja PATH), already stripped of credentials.
+    std::optional<QProcessEnvironment> environment;
 };
 
 struct BuildResult
