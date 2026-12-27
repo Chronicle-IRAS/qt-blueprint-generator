@@ -101,6 +101,8 @@ Primary Agent
 └─ Subagent D: independently review the result
         ↓
 Primary Agent: integrate, verify, and deliver
+```
+
 This is an example, not a fixed requirement.
 
 Use fewer or more subagents depending on task complexity.
@@ -308,3 +310,15 @@ For substantial engineering work:
 Delegate implementation depth; retain orchestration depth.
 
 The primary agent should preserve its context for reasoning about architecture, integration, scope, risk, and final validation rather than consuming most of it on low-level implementation details.
+
+## Headless Blueprint v2 work with qbg
+
+In `tools/schema-contracts`, use the Node and npm versions from `package.json`. Run `npm ci`, `npm run build:qbg` and `npm link` once. You can also run `node tools/schema-contracts/dist/qbg-cli.js` from the repository root. Rebuild after changing TypeScript or catalog assets.
+
+- Start with `qbg project inspect DIR --json`. Read `data.file`, `data.sha256`, the lock status, units and graph counts. Pass the returned file to the file-based commands.
+- Check `qbg plugins list --json` and `qbg plugins describe PLUGIN_ID --json` before choosing node and port IDs. Use the bundled catalog or pass an independently verified declaration bundle with `--trust FILE`. Never derive trust from the input document.
+- Run `qbg topology FILE --json` and follow `data.page.nextOffset` with `--offset N` until it is null. `inspect` and `topology` can show untrusted nodes. Use `qbg validate FILE --json` to check both schema and semantics.
+- With `--json`, parse stdout as one JSON object with `ok`, `command`, `exitCode`, `data`, `diagnostics` and optional `error` containing `code` and `message`. A diagnostic has a code, severity, message, JSON pointer and optional hint or IDs. Check `diagnosticCount` for truncated unpaged replies. Keep stderr separate.
+- Exit 0 means success, 1 internal failure, 2 arguments, 3 I/O or invalid trust, 4 invalid encoding, JSON or schema, and 5 invalid semantics.
+
+See [qbg usage](doc/qbg.md) for examples. Keep the desktop Reader CLI and its wire protocol separate from qbg.

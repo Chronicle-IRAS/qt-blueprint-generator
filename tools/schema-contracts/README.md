@@ -2,6 +2,10 @@
 
 This TypeScript package validates Blueprint v2 offline. [The machine JSON Schema](../../schemas/blueprint-v2.schema.json) defines its structure. Qt uses the compiled Node CLI to read and edit documents, manage projects and compile a Qt Unit. The desktop application handles candidate review, generation, builds and export. See [schemas/README](../../schemas/README.md) for setup, tests and type checking.
 
+## Headless CLI
+
+Run `npm run build:qbg` after `npm ci`. Use `node dist/qbg-cli.js --help` or `npm link` and `qbg --help`. The [qbg guide](../../doc/qbg.md) covers trust, project discovery, pagination, diagnostics and exit codes. The desktop Reader uses its original entry point and protocol.
+
 ## Qt Target Adapter
 
 Within this package, pass the source text and an independently configured registry to the compiler. The same caller can project any validated Unit and inspect diagnostics at the step that produced them.
