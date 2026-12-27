@@ -17,7 +17,7 @@ qbg plugins list --json
 qbg plugins describe org.blueprint.qt --json
 ```
 
-不方便创建全局链接时，把下文的 `qbg` 换成 `node tools/schema-contracts/dist/qbg-cli.js`。开发时修改源码、Schema 或内置目录后，需要重新构建。运行 `npm run typecheck` 和 `npm test` 可在 `tools/schema-contracts` 复验。
+无需全局链接也能使用。在仓库根目录，把下文的 `qbg` 换成 `node tools/schema-contracts/dist/qbg-cli.js`。在其他目录使用脚本的绝对路径。若 PowerShell 禁止运行 npm 生成的脚本，可使用 `npm.cmd` 和 `qbg.cmd`。开发时修改源码、Schema 或内置目录后，需要重新构建。运行 `npm run typecheck` 和 `npm test` 可在 `tools/schema-contracts` 复验。
 
 ## 先了解工程，再判断能否生成
 
@@ -32,11 +32,11 @@ qbg validate examples/blueprint-v2-readonly/blueprint.json --trust examples/blue
 
 | 目的 | 命令 | 关注的结果 |
 | --- | --- | --- |
-| 识别工程 | `qbg project inspect DIR` | `data.file`、`sha256`、信任来源、插件锁、构建单元、节点和边 |
-| 查找插件 | `qbg plugins list` | 可信的插件 ID、版本、目标和节点类型 |
-| 查端口契约 | `qbg plugins describe ID` | 节点定义、静态端口方向和类型、属性约束及依赖 |
-| 跟踪连接 | `qbg topology FILE` | 节点、端口、连接端点、跨单元通道和驱动绑定 |
-| 检查可用性 | `qbg validate FILE` | `schemaValid`、`semanticValid`、错误定位和修复建议 |
+| 识别工程 | `qbg project inspect DIR --json` | `data.file`、`sha256`、信任来源、插件锁、构建单元、节点和边 |
+| 查找插件 | `qbg plugins list --json` | 可信的插件 ID、版本、目标和节点类型 |
+| 查端口契约 | `qbg plugins describe ID --json` | 节点定义、静态端口方向和类型、属性约束及依赖 |
+| 跟踪连接 | `qbg topology FILE --json` | 节点、端口、连接端点、跨单元通道和驱动绑定 |
+| 检查可用性 | `qbg validate FILE --json` | `schemaValid`、`semanticValid`、错误定位和修复建议 |
 
 `inspect` 按顺序查找 `DIR/blueprint.json`、`DIR/blueprint/blueprint.json` 和 `DIR/project/blueprint.json`。其余文件命令直接接收蓝图文件路径。输入使用无 BOM 的 UTF-8，单个文件最大 8 MiB。不要把密钥、服务配置或未经核实的项目声明当作信任文件。工具不会根据蓝图中的锁自行构造信任，也不会执行插件代码。
 
@@ -68,14 +68,14 @@ qbg validate examples/blueprint-v2-readonly/blueprint.json --trust examples/blue
 
 ### 从需求到第一次提交
 
-在仓库旁新建一个空目录，进入该目录后执行以下命令。这里假设仓库名为 `qt-blueprint-generator`，已构建并链接 `qbg`。示例中的相对路径可替换为本机的 `dist/qbg-cli.js` 路径。
+在仓库旁新建一个空目录，进入该目录后执行以下命令。这里假设仓库名为 `qt-blueprint-generator`，已构建并链接 `qbg`。未执行 `npm link` 时，可在这个目录用 `node "../qt-blueprint-generator/tools/schema-contracts/dist/qbg-cli.js"` 替代命令中的 `qbg`。
 
 ```sh
 qbg init stations --name "观测站" --json
 qbg project inspect stations --json
 ```
 
-`init` 接受空目录，或在已存在的父目录下新建工程。默认用目录名命名工程，`--target` 可指定受信插件提供的目标 ID。目录结构沿用桌面工程选择器。默认 Qt 0.2 节点库支持多步工作流。P2E 桌面运行器只认识原有节点，需继续在该版本运行的工程请在初始化时传入 `--trust`，选择仓库的 `examples/blueprint-v2-editor/trust.json`（Qt 0.1）。不要把 0.2 新节点直接交给 P2E 运行器。工程根目录的 `trust.json` 记录初始化时的插件声明和锁，蓝图的 `pluginLocks` 记录相应版本和摘要。请将操作文件放在 `blueprint/` 外，该子目录只存放 `blueprint.json`。
+`init` 接受空目录，或在已存在的父目录下新建工程。默认用目录名命名工程，`--target` 可指定受信插件提供的目标 ID。目录结构沿用桌面工程选择器。默认 Qt 0.2 节点库支持多步工作流。下面的观测站示例使用该版本。工程根目录的 `trust.json` 记录初始化时的插件声明和锁，蓝图的 `pluginLocks` 记录相应版本和摘要。请将操作文件放在 `blueprint/` 外，该子目录只存放 `blueprint.json`。
 
 将下面的代码保存为 `draft.mjs`。第一次运行会把建议中的 `data.ops` 数组通过标准输入送给 `apply`，用 `data.sha256` 锁定建议所依据的蓝图。示例脚本将已预览的操作和原始摘要保存到 `plan.json`。第二次运行时复用同一份提案。
 
@@ -152,3 +152,13 @@ qbg suggest stations/blueprint/blueprint.json --mode modify --prompt "把排序�
 - 预览只在内存中编辑。实际提交前去掉 `--dry-run`，继续使用原始 `data.originalSha256` 作为 `--expect-sha256`。成功写入后，`data.writeState` 为 `verified`，`data.sha256` 应与预览的 `data.proposedSha256` 一致。无变化时可返回 `not-written`。
 - 一批操作只提交一次。若候选蓝图仍有语义错误，只有纯 `project-name` 批次允许提交，并保留诊断。检查 `data.semanticValid` 再继续。
 - 发生冲突时重新检查蓝图和提案。示例脚本拒绝覆盖旧的 `plan.json`，重新预览前请先另存该文件。若返回 `committed-unverified`，先检查实际文件、信任声明及 `retainedTempPath`（如有），核实写入结果后再决定如何恢复，避免重复提交。
+
+### 在 P2E 桌面运行器中使用旧版节点
+
+P2E 桌面运行器只支持原有 Qt 0.1 节点。需要这一兼容性时，请单独初始化工程，并在后续命令中显式传入同一份已核验的声明文件。新建的 `legacy` 工程与上面的 `stations` 相互独立。
+
+```sh
+qbg init legacy --trust "../qt-blueprint-generator/examples/blueprint-v2-editor/trust.json" --json
+qbg plugins describe org.blueprint.qt --trust "../qt-blueprint-generator/examples/blueprint-v2-editor/trust.json" --json
+qbg validate legacy/blueprint/blueprint.json --trust "../qt-blueprint-generator/examples/blueprint-v2-editor/trust.json" --json
+```
