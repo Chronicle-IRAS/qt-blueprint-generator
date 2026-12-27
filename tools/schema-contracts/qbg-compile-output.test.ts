@@ -1,3 +1,4 @@
+import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -5,6 +6,8 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { writeOutput } from "./qbg-compile-output.js";
 import type { Source } from "./qbg-core.js";
+
+vi.setConfig({ testTimeout: 60_000 });
 
 const roots: string[] = [];
 const main = { path: "src/main.cpp", content: "// generated\n", protected: false };
@@ -109,6 +112,28 @@ it("rejects aliases, traversal, nested blueprints, hard links and directory junc
   await expect(writeOutput(source, output, files, false)).rejects.toMatchObject({ exitCode: 6 });
   expect(fs.readFileSync(other, "utf8")).toBe("unrelated");
   expect(fs.readFileSync(source.file, "utf8")).toBe(source.sourceText);
+});
+
+it.runIf(process.platform === "win32")("fails closed when native Windows reparse attributes mark output paths", async () => {
+  const { source, output } = setup();
+  vi.spyOn(childProcess, "execFile").mockImplementation(((...args: any[]) => ({
+    stdin: { on() { return this; }, end(data: string) {
+      args.at(-1)(null, JSON.stringify(JSON.parse(data).map(() => 0x400)), "");
+    } },
+  })) as any);
+  for (const dryRun of [true, false])
+    await expect(writeOutput(source, output, files, dryRun)).rejects.toMatchObject({ exitCode: 6, code: "PATH_UNSAFE" });
+  expect(fs.existsSync(output)).toBe(false);
+});
+
+it.runIf(process.platform === "win32")("fails closed when Windows attribute inspection is unavailable", async () => {
+  const { source, output } = setup();
+  vi.spyOn(childProcess, "execFile").mockImplementationOnce(((...args: any[]) => {
+    queueMicrotask(() => args.at(-1)(new Error("PowerShell unavailable"), "", ""));
+    return { stdin: { on() { return this; }, end() {} } } as any;
+  }) as any);
+  await expect(writeOutput(source, output, files, false)).rejects.toMatchObject({ exitCode: 6, code: "PATH_UNSAFE" });
+  expect(fs.existsSync(output)).toBe(false);
 });
 
 it("rolls back earlier updates and creations if the final publication fails", async () => {

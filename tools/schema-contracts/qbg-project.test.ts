@@ -1,3 +1,4 @@
+import childProcess from "node:child_process";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -88,6 +89,24 @@ it("does not create files for an unavailable target or follow an output link", a
   await expect(init(ctx, link, {})).rejects.toMatchObject({ exitCode: 6 });
   await expect(init(ctx, path.join(link, "nested"), {})).rejects.toMatchObject({ exitCode: 6 });
   expect(await fs.readdir(other)).toEqual([]);
+});
+
+it.runIf(process.platform === "win32")("fails closed when native Windows attribute checks mark or cannot inspect project paths", async () => {
+  const dir = path.join(await temporary(), "reparse");
+  const ctx = await context(undefined);
+  const spy = vi.spyOn(childProcess, "execFile").mockImplementation(((...args: any[]) => ({
+    stdin: { on() { return this; }, end(data: string) {
+      args.at(-1)(null, JSON.stringify(JSON.parse(data).map(() => 0x400)), "");
+    } },
+  })) as any);
+  await expect(init(ctx, dir, {})).rejects.toMatchObject({ exitCode: 6, code: "PATH_UNSAFE" });
+  expect(await fs.readdir(path.dirname(dir))).toEqual([]);
+  spy.mockImplementationOnce(((...args: any[]) => {
+    queueMicrotask(() => args.at(-1)(new Error("PowerShell unavailable"), "", ""));
+    return { stdin: { on() { return this; }, end() {} } } as any;
+  }) as any);
+  await expect(init(ctx, dir, {})).rejects.toMatchObject({ exitCode: 6, code: "PATH_UNSAFE" });
+  expect(await fs.readdir(path.dirname(dir))).toEqual([]);
 });
 
 it("refuses protected output folders before creating the requested directory", async () => {

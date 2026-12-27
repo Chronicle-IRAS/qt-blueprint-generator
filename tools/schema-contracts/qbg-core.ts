@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { blueprintDirectory } from "./blueprint-store-paths.js";
+import { BlueprintPathError, blueprintDirectory, localPathChain, rejectNativeReparsePoints } from "./blueprint-store-paths.js";
 import { indexJsonValueSpans, JsonSpanError, JSON_SPAN_LIMITS } from "./json-value-spans.js";
 import { PluginRegistry } from "./plugin-registry.js";
 import type { Diagnostic } from "./semantic-validator.js";
@@ -59,11 +59,17 @@ export function localPath(input: string): string {
 // Reads support loose fixture files too. Writes are further restricted by the
 // preserving store to isolated blueprint.json files with a verified baseline.
 async function fileInfo(file: string) {
-  const parts = [file];
-  while (dirname(parts[0]) !== parts[0]) parts.unshift(dirname(parts[0]));
+  const parts = localPathChain(file);
   for (const part of parts) {
     const stat = await lstat(part, { bigint: true });
-    if (part === file && stat.isFile() && stat.nlink === 1n) return stat;
+    if (part === file && stat.isFile() && stat.nlink === 1n) {
+      try { await rejectNativeReparsePoints(parts); }
+      catch (error) {
+        if (error instanceof BlueprintPathError) throw new QbgError(3, "PATH_UNSAFE", error.message);
+        throw error;
+      }
+      return stat;
+    }
     if (!stat.isDirectory() || part === file)
       throw new QbgError(3, "PATH_UNSAFE", "Expected a regular file without links: " + file);
   }

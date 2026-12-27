@@ -36,8 +36,17 @@ export function blueprintDirectory(directory: string): string {
 const attributeCommand = "$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); " +
   "try { $paths=ConvertFrom-Json ([Console]::In.ReadToEnd()); $values=@(foreach($p in $paths) { " +
   "[int][IO.File]::GetAttributes([string]$p) }); ConvertTo-Json -Compress -InputObject $values } catch { exit 1 }";
-async function rejectNativeReparsePoints(paths: readonly string[]): Promise<void> {
-  if (process.platform !== "win32") return;
+export function localPathChain(target: string): string[] {
+  const paths: string[] = [];
+  for (let current = target; ; current = path.dirname(current)) {
+    paths.unshift(current);
+    if (path.dirname(current) === current) break;
+  }
+  return paths;
+}
+
+export async function rejectNativeReparsePoints(paths: readonly string[]): Promise<void> {
+  if (process.platform !== "win32" || !paths.length) return;
   let output: string;
   try {
     output = await new Promise<string>((resolve, reject) => {
@@ -62,11 +71,7 @@ async function maybeStat(filename: string): Promise<BigIntStats | undefined> {
 /** All checks are repeated per phase. Node path APIs cannot bind paths race-free against hostile writers. */
 export async function inspectBlueprintDirectory(directory: string, mode: "empty" | "existing", ownedTemp?: string): Promise<BlueprintPathSnapshot> {
   directory = blueprintDirectory(directory);
-  const ancestorPaths: string[] = [];
-  for (let current = directory; ; current = path.dirname(current)) {
-    ancestorPaths.unshift(current);
-    if (path.dirname(current) === current) break;
-  }
+  const ancestorPaths = localPathChain(directory);
   const ancestors: string[] = [];
   for (const current of ancestorPaths) {
     const stat = await fs.lstat(current, { bigint: true });
@@ -106,11 +111,7 @@ export function sameBlueprintLocation(a: BlueprintPathSnapshot, b: BlueprintPath
 
 /** Cleanup deliberately ignores directory contents, but never ignores ownership or ancestor safety. */
 export async function inspectOwnedTemp(snapshot: BlueprintPathSnapshot, temp: string, identity: string, links: bigint): Promise<void> {
-  const paths: string[] = [];
-  for (let current = snapshot.directory; ; current = path.dirname(current)) {
-    paths.unshift(current);
-    if (path.dirname(current) === current) break;
-  }
+  const paths = localPathChain(snapshot.directory);
   for (const [index, current] of paths.entries()) {
     const stat = await fs.lstat(current, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink() || fileIdentity(stat) !== snapshot.ancestors[index]) {

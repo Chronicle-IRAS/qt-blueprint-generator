@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { blueprintDirectory, fileIdentity } from "./blueprint-store-paths.js";
+import { BlueprintPathError, blueprintDirectory, fileIdentity, rejectNativeReparsePoints } from "./blueprint-store-paths.js";
 import { indexJsonValueSpans } from "./json-value-spans.js";
 import { QbgError, readText, type Source } from "./qbg-core.js";
 import { checkProjectParent } from "./qbg-project.js";
@@ -59,6 +59,20 @@ class Directories {
     this.pinned.set(dir, fileIdentity(created));
     this.created.push(dir);
     return dir;
+  }
+
+  existing(): string[] {
+    return [...this.pinned].filter(([, id]) => id).map(([dir]) => dir);
+  }
+}
+
+async function rejectNative(dirs: Directories, files: readonly string[]) {
+  const paths = new Set(dirs.existing());
+  for (const file of files) if (stat(file)) paths.add(file);
+  try { await rejectNativeReparsePoints([...paths]); }
+  catch (error) {
+    if (error instanceof BlueprintPathError) throw new QbgError(6, "PATH_UNSAFE", error.message);
+    throw error;
   }
 }
 
@@ -224,13 +238,16 @@ export async function writeOutput(
   if (!relative || (!relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)))
     throw conflict("Choose an output directory separate from the input project");
   validate(output, files);
+  const targets = [...files.map(artifact => path.join(output, artifact.path)), path.join(output, manifest)];
   const checkSource = async () => {
     if (digest(await readText(source.file, 6)) !== source.sha256)
       throw conflict("Blueprint changed during compilation. Reload and retry.");
   };
   const stage = path.join(output, stageName);
   const nearest = dirs.check(output);
-  await checkProjectParent(nearest);
+  await checkProjectParent(nearest, false, false);
+  for (const target of targets) dirs.check(path.dirname(target));
+  await rejectNative(dirs, targets);
   if (dirs.check(stage) === stage) throw conflict("Output is busy or has an interrupted transaction: " + stage);
   await checkSource();
   dirs.check(output);
@@ -280,9 +297,10 @@ export async function writeOutput(
     "Generated file was changed or is not owned by qbg: " + conflicts[0].path, [], data);
   if (!dryRun && jobs.length) {
     const recheck = async () => {
-      await checkProjectParent(output);
+      await checkProjectParent(output, false, false);
       await checkSource();
       dirs.screen(output);
+      await rejectNative(dirs, targets);
       for (const check of unchanged) check();
     };
     try { await publish(dirs, output, jobs, recheck); }

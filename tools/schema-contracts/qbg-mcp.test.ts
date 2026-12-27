@@ -1,16 +1,19 @@
+import childProcess from "node:child_process";
 import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { context } from "./qbg-core.js";
 import { run } from "./qbg.js";
 import { serveMcp } from "./qbg-mcp.js";
 import type { Run } from "./qbg-mcp-tools.js";
 
+vi.setConfig({ testTimeout: 60_000 });
+
 let root: string;
 beforeEach(() => { root = realpathSync.native(mkdtempSync(join(tmpdir(), "qbg-mcp-"))); });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => { vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }); });
 
 const meta = {
   "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -147,6 +150,26 @@ it("rejects out-of-root, linked, malformed and undeclared inputs without invokin
   expect(count).toBe(0);
   expect(replies.map(r => r.result.structuredContent.exitCode)).toEqual([3, 3, 3, 2, 2, 2, 3, 2, 2, 2, 3]);
   expect(replies.every(r => r.result.isError)).toBe(true);
+});
+
+it.runIf(process.platform === "win32")("fails closed when native Windows attribute checks mark or cannot inspect the server root", async () => {
+  let invoked = 0;
+  const spy = vi.spyOn(childProcess, "execFile").mockImplementationOnce(((...args: any[]) => {
+    queueMicrotask(() => args.at(-1)(new Error("PowerShell unavailable"), "", ""));
+    return { stdin: { on() { return this; }, end() {} } } as any;
+  }) as any).mockImplementation(((...args: any[]) => ({
+    stdin: { on() { return this; }, end(data: string) {
+      args.at(-1)(null, JSON.stringify(JSON.parse(data).map(() => 0x400)), "");
+    } },
+  })) as any);
+  const replies = await exchange(call(1, "inspect", { dir: "." }) + call(2, "validate", { file: "x.json" }),
+    async () => { invoked++; return ok; });
+  expect(invoked).toBe(0);
+  expect(replies.map(r => r.result.structuredContent)).toMatchObject([
+    { ok: false, exitCode: 3, error: { code: "MCP_UNSAFE_PATH" } },
+    { ok: false, exitCode: 3, error: { code: "MCP_UNSAFE_PATH" } },
+  ]);
+  expect(spy).toHaveBeenCalledTimes(2);
 });
 
 it("recovers from malformed UTF-8, duplicate fields and oversized input across chunk boundaries", async () => {

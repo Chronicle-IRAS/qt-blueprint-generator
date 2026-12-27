@@ -4,8 +4,8 @@ import path from "node:path";
 import { readBlueprintDocument } from "./blueprint-document-reader.js";
 import { catalog, createProject } from "./blueprint-project.js";
 import {
-  BlueprintPathError, fileIdentity, inspectBlueprintDirectory, inspectOwnedTemp,
-  type BlueprintPathSnapshot,
+  BlueprintPathError, fileIdentity, inspectBlueprintDirectory, inspectOwnedTemp, localPathChain,
+  rejectNativeReparsePoints, type BlueprintPathSnapshot,
 } from "./blueprint-store-paths.js";
 import { handleSuggestionRequest } from "./blueprint-suggestions.js";
 import { localPath, QbgError, readText, type Context, type Result, type Source } from "./qbg-core.js";
@@ -13,12 +13,8 @@ import { QT_WIDGETS_TARGET_ID } from "./qt-target-contract.js";
 
 // Check before making even an empty directory. The preserving store repeats
 // its own checks at each stage of the actual blueprint transaction.
-export async function checkProjectParent(parent: string, creatingProject = false): Promise<void> {
-  const ancestors: string[] = [];
-  for (let dir = parent; ; dir = path.dirname(dir)) {
-    ancestors.unshift(dir);
-    if (path.dirname(dir) === dir) break;
-  }
+export async function checkProjectParent(parent: string, creatingProject = false, native = true): Promise<void> {
+  const ancestors = localPathChain(parent);
   for (const dir of ancestors) {
     const info = await fs.lstat(dir);
     if (!info.isDirectory() || info.isSymbolicLink() || path.basename(dir).toLowerCase() === ".git")
@@ -39,6 +35,14 @@ export async function checkProjectParent(parent: string, creatingProject = false
           (names.has("blueprint") && await contains("blueprint/blueprint.json")) ||
           (names.has("project") && await contains("project/blueprint.json")))))
       throw new QbgError(6, "DIRECTORY_UNSUITABLE", "Choose a directory outside projects, workspaces and build outputs.");
+  }
+  if (native) {
+    try { await rejectNativeReparsePoints(ancestors); }
+    catch (error) {
+      if (error instanceof BlueprintPathError)
+        throw new QbgError(6, "PATH_UNSAFE", "Choose a local directory outside links and Git metadata.");
+      throw error;
+    }
   }
 }
 

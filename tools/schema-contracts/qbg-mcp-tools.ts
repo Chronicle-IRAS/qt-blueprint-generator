@@ -2,7 +2,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { fileIdentity } from "./blueprint-store-paths.js";
+import { fileIdentity, localPathChain, rejectNativeReparsePoints } from "./blueprint-store-paths.js";
 import { type Envelope, failure, localPath, QbgError } from "./qbg-core.js";
 import { resolveCompileOutput } from "./qbg-compile.js";
 
@@ -59,7 +59,8 @@ function bindRoot(root: string) {
   const stat = lstatSync(base, { bigint: true });
   if (!stat.isDirectory()) throw new QbgError(3, "MCP_UNSAFE_PATH", "Choose an ordinary local directory for --root.");
   const canonical = realpathSync.native(base);
-  return (input: string): string => {
+  const ancestors = localPathChain(base);
+  return async (input: string): Promise<string> => {
     if (/^[\\/]{2}|^[a-z]:(?![\\/])/i.test(input)) throw new OutsideRoot();
     const relative = path.relative(base, path.resolve(base, input));
     if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative))
@@ -71,12 +72,16 @@ function bindRoot(root: string) {
       if (!now.isDirectory() || fileIdentity(now) !== fileIdentity(stat) || realpathSync.native(base) !== canonical)
         throw new OutsideRoot();
       let current = base;
+      const paths = [...ancestors];
       for (const component of relative.split(path.sep)) {
+        if (!component) continue;
         current = path.join(current, component);
         const info = lstatSync(current, { throwIfNoEntry: false });
         if (!info) break;
         if (!info.isDirectory() && !(info.isFile() && info.nlink === 1)) throw new OutsideRoot();
+        paths.push(current);
       }
+      await rejectNativeReparsePoints(paths);
     } catch { throw new OutsideRoot(); }
     return target;
   };
@@ -96,21 +101,22 @@ export function bindTools(run: Run, root: string) {
       const page = args.offset === undefined ? [] : ["--offset", String(args.offset)];
       const preview = args.dryRun === false ? [] : ["--dry-run"];
       switch (name) {
-        case "inspect": return run(["project", "inspect", within(args.dir), ...page]);
+        case "inspect": return run(["project", "inspect", await within(args.dir), ...page]);
         case "plugins": return run(args.pluginId ? ["plugins", "describe", "--", args.pluginId] : ["plugins", "list"]);
         case "topology":
-        case "validate": return run([name, within(args.file), ...page]);
+        case "validate": return run([name, await within(args.file), ...page]);
         case "apply":
           // Forward the original JSON slice, preserving number tokens and all
           // other spellings for exactly the same checks as CLI stdin.
           if (!ops) return rejected(name, "Missing ops array.");
-          return run(["apply", within(args.file), "--ops", "-", ...preview,
+          return run(["apply", await within(args.file), "--ops", "-", ...preview,
             ...(args.expectedSha256 ? ["--expect-sha256", args.expectedSha256] : [])], ops);
         case "compile": {
-          const source = within(args.file);
+          const source = await within(args.file);
           let output: string;
-          try { output = resolveCompileOutput(source, args.output && within(args.output)); }
-          catch (e) {
+          try {
+            output = resolveCompileOutput(source, args.output === undefined ? undefined : await within(args.output));
+          } catch (e) {
             if (e instanceof OutsideRoot) throw e;
             if (args.output === undefined && e instanceof QbgError && e.code === "USAGE") {
               // A standalone file may fail validation before an output path is
@@ -120,11 +126,11 @@ export function bindTools(run: Run, root: string) {
             }
             return rejected(name, "Provide an explicit output directory for this blueprint.");
           }
-          return run(["compile", source, "--output", within(output), ...preview]);
+          return run(["compile", source, "--output", await within(output), ...preview]);
         }
-        case "suggest": return run(["suggest", within(args.file), "--prompt=" + args.prompt,
+        case "suggest": return run(["suggest", await within(args.file), "--prompt=" + args.prompt,
           ...(args.mode ? ["--mode", args.mode] : [])]);
-        case "init": return run(["init", within(args.dir), ...(args.name ? ["--name=" + args.name] : []),
+        case "init": return run(["init", await within(args.dir), ...(args.name ? ["--name=" + args.name] : []),
           ...(args.target ? ["--target=" + args.target] : [])]);
         default: throw new RpcError(-32602, "Unknown tool.");
       }
