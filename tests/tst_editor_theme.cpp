@@ -138,11 +138,38 @@ private slots:
         // stay in the scroll area instead of displacing the canvas.
         auto *row = target->parentWidget();
         QTRY_VERIFY(scroll->viewport()->rect().contains(QRect(row->mapTo(scroll->viewport(), QPoint()), row->size())));
-        QVERIFY(scroll->maximumHeight() <= 112);
+        QVERIFY(scroll->height() <= 112);
         // Resizing the scroll area queues a second layout pass in QMainWindow.
         QTRY_VERIFY(dock->height() <= 280);
         // Native Windows may constrain the requested size to the available screen.
         QVERIFY(window.centralWidget()->height() >= window.height() - 380);
+        auto *splitter = window.findChild<QSplitter *>("buildOutputSplitter");
+        auto *log = window.findChild<QPlainTextEdit *>("buildLog");
+        auto *summary = window.findChild<QLabel *>("buildProjectSummary");
+        auto *copy = window.findChild<QPushButton *>("copyBuildLogButton");
+        auto *clear = window.findChild<QPushButton *>("clearBuildLogButton");
+        QVERIFY(splitter && log && summary && copy && clear);
+        QCOMPARE(splitter->orientation(), Qt::Horizontal);
+        QVERIFY(!splitter->childrenCollapsible());
+        const int summaryHeight = summary->height();
+        const int buttonHeight = advanced->height();
+        const int formHeight = scroll->height();
+        const int dockHeight = dock->height();
+        window.resizeDocks({dock}, {dockHeight + 100}, Qt::Vertical);
+        QTRY_VERIFY(scroll->height() > formHeight);
+        QCOMPARE(scroll->height() - formHeight, dock->height() - dockHeight);
+        QCOMPARE(log->height(), scroll->height());
+        QCOMPARE(summary->height(), summaryHeight);
+        QCOMPARE(advanced->height(), buttonHeight);
+        splitter->setSizes({500, 500});
+        const int logWidth = log->width();
+        advanced->click();
+        QTRY_COMPARE(log->width(), splitter->width());
+        advanced->click();
+        QTRY_COMPARE(log->width(), logWidth);
+        log->setPlainText("configure\nbuild");
+        clear->click();
+        QVERIFY(log->document()->isEmpty());
         auto *action = window.findChild<QAction *>("generateSelectedNodeAction");
         QVERIFY(action);
         QCOMPARE(window.findChild<QToolBar *>("blueprintToolbar")->widgetForAction(action)->property("role").toString(), QString("primary"));

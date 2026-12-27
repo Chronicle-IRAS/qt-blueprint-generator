@@ -360,6 +360,8 @@ private:
     void clearExampleReviewProgress();
     void showExampleReviewProgress();
     QMenu *m_fileMenu = nullptr;
+    QPushButton *m_copyBuildLog = nullptr;
+    QPushButton *m_clearBuildLog = nullptr;
     QMenu *m_recentMenu = nullptr;
     QLabel *m_nextStep = nullptr;
     QPushButton *m_dismissNextStepButton = nullptr;

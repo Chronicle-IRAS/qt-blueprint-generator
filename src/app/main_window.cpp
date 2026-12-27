@@ -97,6 +97,20 @@
 namespace {
 
 bool strictV2LockMatch(const QJsonArray &projectLocks, const QJsonArray &trustedLocks);
+// A dock asks for the entire form's size hint when first opened. Prefer
+// three directory rows initially, without capping subsequent user resizes.
+class BuildOutputSplitter final : public QSplitter
+{
+public:
+    using QSplitter::QSplitter;
+    QSize sizeHint() const override
+    {
+        auto hint = QSplitter::sizeHint();
+        hint.setHeight(104);
+        return hint;
+    }
+};
+
 QJsonObject builtInTrustedRegistry();
 bool readProjectPluginLocks(const QString &directory, QJsonArray &locks);
 bool projectMatchesBuiltInLibrary(const QString &directory);
@@ -971,7 +985,7 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     // Keep the canvas height stable when the next step changes after an export.
     m_buildSummary->setWordWrap(false);
     m_buildSummary->setMinimumWidth(90);
-    m_buildSummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_buildSummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_openProjectFolder = new QPushButton(buildWidget);
     m_openProjectFolder->setObjectName("openProjectFolderButton");
     m_copyProjectPath = new QPushButton(buildWidget);
@@ -1011,6 +1025,12 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_openBuildFolder->setObjectName(QStringLiteral("openBuildFolderButton"));
     m_openBuildFolder->hide();
     buttons->addWidget(m_openBuildFolder);
+    m_copyBuildLog = new QPushButton(buildWidget);
+    m_copyBuildLog->setObjectName("copyBuildLogButton");
+    m_clearBuildLog = new QPushButton(buildWidget);
+    m_clearBuildLog->setObjectName("clearBuildLogButton");
+    summaryRow->addWidget(m_copyBuildLog);
+    summaryRow->addWidget(m_clearBuildLog);
     connect(m_openBuildFolder, &QPushButton::clicked, this, [this] {
         if (QFileInfo(m_lastBuildDirectory).isDir())
             QDesktopServices::openUrl(QUrl::fromLocalFile(m_lastBuildDirectory));
@@ -1047,15 +1067,6 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_advancedBuild->setObjectName(QStringLiteral("advancedBuildButton"));
     m_advancedBuild->setCheckable(true);
     buttons->addWidget(m_advancedBuild);
-    const auto showOptions = [this, buildLayout](bool expanded) {
-        m_buildFormScroll->setVisible(expanded);
-        // Apply the measured directory rows before the dock requests space for all settings.
-        if (expanded) buildLayout->activate();
-        else m_buildFormScroll->verticalScrollBar()->setValue(0);
-    };
-    connect(m_advancedBuild, &QPushButton::toggled, this, showOptions);
-    showOptions(false);
-    m_exportTargetEdit->parentWidget()->installEventFilter(this);
     buildLayout->addLayout(buttons);
     m_directoryPurposeLabel = new QLabel(WorkflowGuidance::directoryPurposeText(), buildFormContents);
     m_directoryPurposeLabel->setObjectName(QStringLiteral("directoryPurposeGuide"));
@@ -1068,15 +1079,36 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_buildLog->setReadOnly(true);
     m_buildLog->setFont(EditorTheme::codeFont());
     m_buildLog->setMinimumHeight(m_buildLog->fontMetrics().lineSpacing() * 3 + EditorTheme::SpaceMedium);
-    m_buildLog->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+    m_buildLog->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_buildLog->setPlaceholderText(tr("Configure, build, and export output appears here."));
     m_buildLog->setMaximumBlockCount(10000);
     m_logHighlight = new EditorChrome::LogHighlight(m_buildLog->document());
-    // Keep the directory rows and the log visible together on short screens.
-    auto *outputRow = new QHBoxLayout;
-    outputRow->addWidget(m_buildFormScroll, 2);
-    outputRow->addWidget(m_buildLog, 1);
-    buildLayout->addLayout(outputRow);
+    connect(m_copyBuildLog, &QPushButton::clicked, this, [this] {
+        if (!m_buildLog->document()->isEmpty())
+            QApplication::clipboard()->setText(m_buildLog->toPlainText());
+    });
+    connect(m_clearBuildLog, &QPushButton::clicked, m_buildLog, &QPlainTextEdit::clear);
+
+    auto *output = new BuildOutputSplitter(Qt::Horizontal, buildWidget);
+    output->setObjectName("buildOutputSplitter");
+    output->setChildrenCollapsible(false);
+    output->addWidget(m_buildFormScroll);
+    output->addWidget(m_buildLog);
+    buildLayout->addWidget(output, 1);
+    const auto widthKey = QStringLiteral("ui/buildFormWidthPercent");
+    const int percent = QSettings().value(widthKey, 65).toInt();
+    const int initial = percent >= 20 && percent <= 80 ? percent : 65;
+    output->setSizes({initial * 10, (100 - initial) * 10});
+    connect(output, &QSplitter::splitterMoved, this, [output, widthKey] {
+        const auto sizes = output->sizes();
+        if (sizes[0] && sizes[1])
+            QSettings().setValue(widthKey, qBound(20, qRound(100.0 * sizes[0] / (sizes[0] + sizes[1])), 80));
+    });
+    m_buildFormScroll->hide();
+    connect(m_advancedBuild, &QPushButton::toggled, this, [this](bool expanded) {
+        m_buildFormScroll->setVisible(expanded);
+        if (!expanded) m_buildFormScroll->verticalScrollBar()->setValue(0);
+    });
     m_buildDock->setWidget(buildWidget);
     addDockWidget(Qt::BottomDockWidgetArea, m_buildDock);
     m_buildDock->hide();
@@ -3778,6 +3810,8 @@ void MainWindow::retranslateUi()
     setFormLabel(m_buildForm, m_cmakeExecutableEdit->parentWidget(), tr("CMake executable"));
     setFormLabel(m_buildForm, m_configureArgumentsEdit, tr("Configure arguments"));
     m_buildProjectButton->setText(tr("Build"));
+    m_copyBuildLog->setText(tr("Copy log"));
+    m_clearBuildLog->setText(tr("Clear log"));
     m_exportProjectButton->setText(tr("Export project"));
     m_toolbarBuildAction->setText(tr("Build"));
     m_toolbarExportAction->setText(tr("Export"));
@@ -6372,13 +6406,6 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             event->accept();
             return true;
         }
-    }
-    // The export row is the last of the three directory rows. Measure its actual
-    // position after expansion so wrapped labels and theme changes are included.
-    if ((event->type() == QEvent::Show || event->type() == QEvent::Move || event->type() == QEvent::Resize)
-        && m_advancedBuild && m_advancedBuild->isChecked() && watched == m_exportTargetEdit->parentWidget()) {
-        const auto bottom = m_exportTargetEdit->parentWidget()->geometry().bottom() + 1;
-        m_buildFormScroll->setFixedHeight(bottom + m_buildForm->contentsMargins().bottom());
     }
     if (watched == this && event->type() == QEvent::WindowDeactivate) {
         QMetaObject::invokeMethod(this, [this] { finishAbortedWorkspaceOperationClick(); },
