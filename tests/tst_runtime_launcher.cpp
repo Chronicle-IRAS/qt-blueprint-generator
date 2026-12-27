@@ -1,5 +1,6 @@
 #include "workspace/runtime_launcher.h"
 #include "workspace/build_service.h"
+#include "workspace/build_environment.h"
 #include "ai/ai_credential_store.h"
 
 #include <QProcessEnvironment>
@@ -91,6 +92,26 @@ class RuntimeLauncherTest final : public QObject
 {
     Q_OBJECT
 private slots:
+    void preservesSingleConfigDebugAndChecksDeploymentIdentity()
+    {
+        Fixture f;
+        QVERIFY(f.prepare());
+        QVERIFY(writeFile(f.cache, f.contents + "CMAKE_BUILD_TYPE:STRING=Debug\n"));
+        RuntimeLauncher launcher;
+        QVERIFY(launcher.recordBuild(f.request, f.result));
+        QCOMPARE(launcher.buildConfiguration(), QStringLiteral("Debug"));
+        QCOMPARE(launcher.executableDigest().size(), 32);
+        QVERIFY(launcher.matchesRecordedBuild());
+        QFile file(f.binary);
+        QVERIFY(file.open(QIODevice::Append));
+        QCOMPARE(file.write("changed"), 7);
+        file.close();
+        QVERIFY(!launcher.matchesRecordedBuild());
+        launcher.invalidate();
+        QVERIFY(launcher.executableDigest().isEmpty());
+        QVERIFY(!launcher.matchesRecordedBuild());
+    }
+
     void requiresSuccessfulApplicationBuild()
     {
         Fixture f;
@@ -299,6 +320,109 @@ private slots:
         QVERIFY(done.first().at(3).toString().contains("PATH"));
 #else
         QSKIP("Windows-only exit codes");
+#endif
+    }
+
+    void multiConfigRequiresCachedConfiguration()
+    {
+        Fixture f;
+        QVERIFY(f.prepare());
+        f.request.buildArguments = {"--config", "Debug", "--target", "generated_app"};
+        const QByteArray multi = f.contents + "CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n";
+        QVERIFY(writeFile(f.cache, multi));
+        QVERIFY(QDir().mkpath(f.request.buildDirectory + "/Debug"));
+        QVERIFY(QFile::rename(f.binary, f.request.buildDirectory + "/Debug/" + appName));
+        RuntimeLauncher launcher;
+        QString error;
+        QVERIFY2(launcher.recordBuild(f.request, f.result, &error), qPrintable(error));
+        QCOMPARE(launcher.executablePath(), f.request.buildDirectory + "/Debug/" + appName);
+        QCOMPARE(launcher.buildConfiguration(), QStringLiteral("Debug"));
+        QVERIFY(!launcher.requiresSingleConfigBuild());
+
+        auto noConfig = f.request;
+        noConfig.buildArguments.clear();
+        QVERIFY(!launcher.recordBuild(noConfig, f.result, &error));
+        QVERIFY(error.contains("Ninja"));
+        QVERIFY(launcher.requiresSingleConfigBuild());
+
+        auto notMember = f.request;
+        notMember.buildArguments = {"--config", "RelWithDebInfo", "--target", "generated_app"};
+        QVERIFY(!launcher.recordBuild(notMember, f.result, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!launcher.requiresSingleConfigBuild());
+        QCOMPARE(launcher.unavailableReason(), error);
+
+        auto release = f.request;
+        release.buildArguments = {"--config", "Release", "--target", "generated_app"};
+        QVERIFY(!launcher.recordBuild(release, f.result, &error));
+        QVERIFY(error.contains("Could not verify generated_app"));
+
+        auto badConfig = f.request;
+        badConfig.buildArguments = {"--config", "..", "--target", "generated_app"};
+        QVERIFY(!launcher.recordBuild(badConfig, f.result));
+
+        QVERIFY(writeFile(f.cache, f.contents));
+        QVERIFY(QFile::rename(f.request.buildDirectory + "/Debug/" + appName, f.binary));
+        QVERIFY(!launcher.recordBuild(f.request, f.result, &error));
+        QVERIFY(!error.isEmpty() && !launcher.requiresSingleConfigBuild());
+
+        QVERIFY(writeFile(f.cache, multi));
+        QVERIFY(QDir().mkpath(f.request.buildDirectory + "/Debug"));
+        QVERIFY(QFile::rename(f.binary, f.request.buildDirectory + "/Debug/" + appName));
+        QVERIFY2(launcher.recordBuild(f.request, f.result, &error), qPrintable(error));
+        QSignalSpy done(&launcher, &RuntimeLauncher::finished);
+        QVERIFY(launcher.start(&error));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 10000);
+        QCOMPARE(done.first().at(0).toInt(), 0);
+    }
+
+    void trustedQtKitSuppliesRuntimeEnvironment()
+    {
+#ifdef RUNTIME_LAUNCHER_QT6_DIR
+        Fixture f;
+        QVERIFY(f.prepare());
+        QVERIFY(writeFile(f.cache, f.contents
+            + "Qt6_DIR:PATH=" RUNTIME_LAUNCHER_QT6_DIR "\n"
+              "CMAKE_CXX_COMPILER:FILEPATH=" RUNTIME_LAUNCHER_CXX_COMPILER "\n"));
+        RuntimeLauncher launcher;
+        QString error;
+        QVERIFY(!launcher.recordBuild(f.request, f.result, &error));
+        QVERIFY(error.contains("Qt6"));
+        QVERIFY(!launcher.requiresSingleConfigBuild());
+        QCOMPARE(launcher.unavailableReason(), error);
+        QVERIFY(launcher.executablePath().isEmpty());
+
+        launcher.setTrustedEnvironment({}, QStringLiteral("C:/Qt/not-a-kit"));
+        QVERIFY(!launcher.recordBuild(f.request, f.result, &error));
+        QVERIFY(!error.isEmpty());
+
+        // A cached CMAKE_CXX_COMPILER directory is not trusted on its own.
+        launcher.setTrustedEnvironment({}, QStringLiteral(RUNTIME_LAUNCHER_QT_KIT_ROOT));
+        QVERIFY(!launcher.recordBuild(f.request, f.result, &error));
+        QVERIFY2(error.contains("MinGW"), qPrintable(error));
+        QVERIFY(launcher.executablePath().isEmpty());
+
+        BuildEnvironmentSnapshot trusted;
+        MinGWToolchainInfo compiler;
+        compiler.valid = true;
+        compiler.binDir = QFileInfo(QStringLiteral(RUNTIME_LAUNCHER_CXX_COMPILER)).absolutePath();
+        compiler.gxxPath = QStringLiteral(RUNTIME_LAUNCHER_CXX_COMPILER);
+        trusted.mingwToolchains = {compiler};
+        launcher.setTrustedEnvironment(trusted, QStringLiteral(RUNTIME_LAUNCHER_QT_KIT_ROOT));
+        QVERIFY2(launcher.recordBuild(f.request, f.result, &error), qPrintable(error));
+        QVERIFY(launcher.hasRuntimeEnvironment());
+        QVERIFY(launcher.trustedQtKit().has_value());
+        QVERIFY(!launcher.trustedQtKit()->pluginsDir.isEmpty());
+        QSignalSpy done(&launcher, &RuntimeLauncher::finished);
+        QVERIFY(launcher.start(&error));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 10000);
+        QCOMPARE(done.first().at(0).toInt(), 0);
+
+        launcher.setTrustedEnvironment({}, {});
+        QVERIFY(!launcher.recordBuild(f.request, f.result, &error));
+        QVERIFY(!error.isEmpty());
+#else
+        QSKIP("Qt kit paths are not configured for this test target");
 #endif
     }
 

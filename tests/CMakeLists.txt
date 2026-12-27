@@ -72,6 +72,18 @@ add_test(NAME generation_workflow COMMAND tst_generation_workflow)
 set_tests_properties(generation_workflow PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
+set(generation_progress_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_generation_progress.moc")
+add_custom_command(OUTPUT "${generation_progress_moc}"
+    COMMAND Qt6::moc -o tst_generation_progress.moc "${CMAKE_CURRENT_SOURCE_DIR}/tst_generation_progress.cpp"
+    DEPENDS tst_generation_progress.cpp WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" VERBATIM)
+qt_add_executable(tst_generation_progress tst_generation_progress.cpp "${generation_progress_moc}")
+set_target_properties(tst_generation_progress PROPERTIES AUTOMOC OFF)
+target_include_directories(tst_generation_progress PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(tst_generation_progress PRIVATE BlueprintEditorCore Qt6::Test)
+add_test(NAME generation_progress COMMAND tst_generation_progress)
+set_tests_properties(generation_progress PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 set(candidate_review_dialog_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_candidate_review_dialog.moc")
 add_custom_command(OUTPUT "${candidate_review_dialog_moc}"
     COMMAND Qt6::moc -o tst_candidate_review_dialog.moc "${CMAKE_CURRENT_SOURCE_DIR}/tst_candidate_review_dialog.cpp"
@@ -705,11 +717,39 @@ set_tests_properties(validation_diagnostics_dialog PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
 )
 
+get_filename_component(BLUEPRINT_TEST_QT_KIT_ROOT "${Qt6_DIR}/../../.." ABSOLUTE)
+set(BLUEPRINT_TEST_KIT_DEFINITIONS
+    BLUEPRINT_TEST_QT6_DIR="${Qt6_DIR}"
+    BLUEPRINT_TEST_QT_KIT_ROOT="${BLUEPRINT_TEST_QT_KIT_ROOT}"
+    BLUEPRINT_TEST_CMAKE="${CMAKE_COMMAND}"
+    BLUEPRINT_TEST_NINJA="${CMAKE_MAKE_PROGRAM}"
+    BLUEPRINT_TEST_CXX="${CMAKE_CXX_COMPILER}")
+
 qt_add_executable(tst_runtime_launcher tst_runtime_launcher.cpp)
 target_link_libraries(tst_runtime_launcher PRIVATE BlueprintEditorCore Qt6::Test)
+target_compile_definitions(tst_runtime_launcher PRIVATE
+    RUNTIME_LAUNCHER_QT6_DIR="${Qt6_DIR}"
+    RUNTIME_LAUNCHER_QT_KIT_ROOT="${BLUEPRINT_TEST_QT_KIT_ROOT}"
+    RUNTIME_LAUNCHER_CXX_COMPILER="${CMAKE_CXX_COMPILER}")
 add_test(NAME runtime_launcher COMMAND tst_runtime_launcher
     -o "${CMAKE_CURRENT_BINARY_DIR}/runtime_launcher-qt.txt,txt")
 set_tests_properties(runtime_launcher PROPERTIES TIMEOUT 60
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+qt_add_executable(tst_build_environment tst_build_environment.cpp)
+target_link_libraries(tst_build_environment PRIVATE BlueprintEditorCore Qt6::Test)
+target_compile_definitions(tst_build_environment PRIVATE ${BLUEPRINT_TEST_KIT_DEFINITIONS})
+add_test(NAME build_environment COMMAND tst_build_environment)
+set_tests_properties(build_environment PROPERTIES TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+qt_add_executable(tst_build_deploy tst_build_deploy.cpp)
+target_link_libraries(tst_build_deploy PRIVATE BlueprintEditorCore Qt6::Test)
+target_compile_definitions(tst_build_deploy PRIVATE ${BLUEPRINT_TEST_KIT_DEFINITIONS})
+add_test(NAME build_deploy COMMAND tst_build_deploy)
+set_tests_properties(build_deploy PROPERTIES TIMEOUT 180
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
