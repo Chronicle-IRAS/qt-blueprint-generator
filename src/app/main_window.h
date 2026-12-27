@@ -283,7 +283,7 @@ private:
     void invalidateBuild();
     void runApplication();
     void prepareOutputFolders();
-    void showGenerationPlan();
+    void showGenerationPlan(const QString &onlyNode = {});
     void advanceGenerationPlan();
     void finishPlannedReview(const QString &nodeId, const QString &sessionId);
     struct GenerationPlan {
