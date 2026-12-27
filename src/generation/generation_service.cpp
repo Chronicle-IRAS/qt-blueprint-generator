@@ -306,6 +306,10 @@ GenerationService::GenerationService(IAiClient *client, QObject *parent)
             &IAiClient::requestFailed,
             this,
             &GenerationService::handleFailure);
+    connect(client, &IAiClient::transferProgress, this,
+            [this](const QUuid &id, IAiClient::Transfer stage, qint64 bytes) {
+        if (m_pending.contains(id)) emit transferProgress(id, stage, bytes);
+    });
     connect(client, &QObject::destroyed, this, [this]() {
         const QList<QUuid> requestIds = m_pending.keys();
         m_pending.clear();
@@ -513,6 +517,9 @@ void GenerationService::handleResponse(const QUuid &requestId,
     }
     const RequestContext context = pendingIt.value();
     m_pending.erase(pendingIt);
+    const QPointer<GenerationService> guard(this);
+    emit parsingResponse(requestId);
+    if (!guard) return;
 
     QString errorMessage;
     const std::optional<GenerationResult> result =

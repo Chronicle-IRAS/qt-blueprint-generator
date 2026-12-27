@@ -339,6 +339,25 @@ void OpenAiCompatibleClient::generate(const AiRequest &request)
         reply->setReadBufferSize(request.maxWireResponseBytes + 1);
     }
 
+    // Qt may deliver upload completion after readyRead. Never regress from a
+    // response to waiting, and do not infer a TLS handshake on pooled sockets.
+    const auto advance = [this, reply](Transfer stage) {
+        auto it = m_pending.find(reply);
+        if (it == m_pending.end() || stage <= it->stage) return;
+        it->stage = stage;
+        const auto id = it->requestId;
+        emit transferProgress(id, stage, 0);
+    };
+#if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+    connect(reply, &QNetworkReply::socketStartedConnecting, this, [advance] { advance(Transfer::Connecting); });
+    connect(reply, &QNetworkReply::requestSent, this, [advance] { advance(Transfer::Sent); });
+#endif
+#ifndef QT_NO_SSL
+    connect(reply, &QNetworkReply::encrypted, this, [advance] { advance(Transfer::Encrypted); });
+#endif
+    connect(reply, &QNetworkReply::uploadProgress, this, [advance](qint64 sent, qint64 total) {
+        if (sent > 0) advance(sent == total ? Transfer::Sent : Transfer::Uploading);
+    });
     connect(reply, &QNetworkReply::readyRead, this, [this, reply]() { readAvailable(reply); });
     connect(reply, &QNetworkReply::finished, this, [this, reply]() { finish(reply); });
     connect(reply, &QObject::destroyed, this, [this, reply]() {
@@ -349,6 +368,7 @@ void OpenAiCompatibleClient::generate(const AiRequest &request)
         failPending(reply, clientError(AiErrorKind::Timeout), true);
     });
     deadlineTimer->start(m_requestTimeout);
+    emit transferProgress(request.requestId, Transfer::Started, 0);
 }
 
 void OpenAiCompatibleClient::failLater(const QUuid &requestId, const AiClientError &error)
@@ -412,7 +432,12 @@ void OpenAiCompatibleClient::readAvailable(QNetworkReply *reply)
         return;
     }
 
-    if (appendWithinLimit(pendingIt.value(), reply->readAll())) {
+    const auto chunk = reply->readAll();
+    if (chunk.isEmpty()) return;
+    if (appendWithinLimit(pendingIt.value(), chunk)) {
+        pendingIt->stage = Transfer::Receiving;
+        const auto id = pendingIt->requestId;
+        emit transferProgress(id, Transfer::Receiving, pendingIt->body.size());
         return;
     }
 
@@ -469,6 +494,9 @@ void OpenAiCompatibleClient::finish(QNetworkReply *reply)
         return;
     }
 
+    const QPointer<OpenAiCompatibleClient> guard(this);
+    emit transferProgress(pending.requestId, Transfer::Received, pending.body.size());
+    if (!guard) return;
     QByteArray modelResponse;
     if (!parseProviderResponse(pending.body, modelResponse)) {
         emit requestFailed(pending.requestId,

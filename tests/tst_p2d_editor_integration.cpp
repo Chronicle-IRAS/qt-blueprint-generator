@@ -10,6 +10,8 @@
 #include "app/editor_chrome.h"
 #include "app/main_window.h"
 #include "app/project_paths.h"
+#include "app/workflow_guidance.h"
+#include "blueprint/blueprint_serializer.h"
 #include "generation/workspace_io.h"
 #include "workspace/build_service.h"
 #include "workspace/runtime_launcher.h"
@@ -1540,7 +1542,7 @@ private slots:
             QVERIFY(!QFileInfo::exists(blockedBuild));
 
             w.findChild<QAction *>(QStringLiteral("toolbarExportAction"))->trigger();
-            QVERIFY(buildLog->toPlainText().contains(QStringLiteral("Export failed: Generated workspace")));
+            QTRY_VERIFY(buildLog->toPlainText().contains(QStringLiteral("Export failed: Generated workspace")));
             QVERIFY(QDir(blockedExport).isEmpty());
 
             selectSourceIndex(w, 1);
@@ -1910,6 +1912,364 @@ private slots:
         QVERIFY(!loaded.last().first().toBool());
         QCOMPARE(w.projectDirectory(), original);
         QCOMPARE(readBytes(legacy), bytes);
+    }
+
+    void workflowGuidanceProductizedErrorsAndInspection()
+    {
+        using namespace WorkflowGuidance;
+        QVERIFY(errorHint("QT_START_NODE_COUNT").contains("Start and one End"));
+        QVERIFY(errorHint("CONTROL_FLOW_DISCONNECTED").contains("Connect all steps"));
+        QVERIFY(errorHint("QT_UI_PAGE_NOT_TERMINAL").contains("one page"));
+        QVERIFY(errorHint("EDGE_KIND").contains("execution ports"));
+        QVERIFY(errorHint("EDGE_TYPE").contains("same type"));
+        QVERIFY(errorHint("EDGE_CROSS_UNIT").contains("same unit"));
+        QVERIFY(errorHint("QT_DATA_EDGE_TYPE_MISMATCH").contains("matching output"));
+        QVERIFY(errorHint("PORT_CARDINALITY").contains("as many connections"));
+        QVERIFY(errorHint("READ_ONLY").contains("writable folder"));
+        QVERIFY(errorHint("NOT_WRITABLE").contains("Copy it to a writable folder"));
+        QVERIFY(errorHint("CREDENTIAL_UNAVAILABLE").contains("AI Settings"));
+        QVERIFY(errorHint("AI_NOT_CONFIGURED").contains("AI Settings"));
+        QVERIFY(errorHint("WORKSPACE_MISMATCH").contains("original workspace"));
+        QVERIFY(errorHint("SOURCE_NOT_GENERATED").contains("No generated source"));
+        QVERIFY(errorHint("WORKSPACE_EMPTY").contains("No generated source"));
+        QVERIFY(errorHint("REVIEW_PENDING").contains("without sending a new AI request"));
+        QVERIFY(errorHint("REVIEW_REJECTED").contains("unfinished modules"));
+        QVERIFY(errorHint("SOMETHING_ELSE").contains("Check the project file"));
+
+        BlueprintDocument document;
+        document.projectId = QStringLiteral("guide");
+        document.projectName = QStringLiteral("Guide");
+        document.target = QStringLiteral("org.blueprint.qt/widgets");
+        BlueprintNode module;
+        module.id = QStringLiteral("m1");
+        module.type = NodeType::LogicModule;
+        module.name = QStringLiteral("Compute");
+        document.nodes.append(module);
+
+        const auto empty = inspectWorkspace({}, document, QStringLiteral("v2:id"), false);
+        QCOMPARE(empty.kind, WorkspaceKind::EmptyPath);
+        QVERIFY(empty.technicalDetail.contains("WORKSPACE_EMPTY"));
+        const auto invalid = inspectWorkspace(QDir::tempPath(), document, QStringLiteral("v2:id"),
+                                             false, QStringLiteral("Choose a valid workspace"),
+                                             QStringLiteral("PATH_OVERLAP: x"));
+        QCOMPARE(invalid.kind, WorkspaceKind::InvalidPath);
+        QVERIFY(invalid.technicalDetail.contains("WORKSPACE_INVALID"));
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        const auto missing = inspectWorkspace(workspace.filePath(QStringLiteral("not-created")),
+                                             document, QStringLiteral("v2:id"), true);
+        QCOMPARE(missing.kind, WorkspaceKind::NotGenerated);
+        QVERIFY(missing.technicalDetail.contains("SOURCE_NOT_GENERATED"));
+
+        QDir(workspace.path()).mkpath(QStringLiteral("generated-project/src/contracts"));
+        const QByteArray source = BlueprintSerializer::toJson(document);
+        const QString digest = WorkspaceIo::sha256(source);
+        writeBytes(workspace.filePath(QStringLiteral("generated-project/src/contracts/source-blueprint.json")), source);
+        const auto writeManifest = [&](const QJsonObject &batches, const QJsonArray &modules = QJsonArray{QStringLiteral("m1")}) {
+            const QJsonObject manifest{
+                {QStringLiteral("version"), 2},
+                {QStringLiteral("blueprintSha256"), digest},
+                {QStringLiteral("modules"), modules},
+                {QStringLiteral("protectedFiles"), QJsonObject{{QStringLiteral("src/contracts/source-blueprint.json"), digest}}},
+                {QStringLiteral("batches"), batches},
+                {QStringLiteral("files"), QJsonObject{}}};
+            writeBytes(workspace.filePath(QStringLiteral("generation-manifest.json")),
+                       QJsonDocument(manifest).toJson(QJsonDocument::Compact));
+        };
+        writeManifest({});
+        const auto fresh = inspectWorkspace(workspace.path(), document, QStringLiteral("v2:id"), true);
+        QCOMPARE(fresh.kind, WorkspaceKind::IncompleteModules);
+        QCOMPARE(fresh.remainingModules, 1);
+        QCOMPARE(fresh.blockedModules, 0);
+
+        const QString hash(64, QLatin1Char('a'));
+        const QString candidatePath = QStringLiteral("src/modules/m1/implementation/a.cpp");
+        writeManifest(QJsonObject{{QStringLiteral("gen1"), QJsonObject{
+            {QStringLiteral("nodeId"), QStringLiteral("m1")},
+            {QStringLiteral("model"), QStringLiteral("test")},
+            {QStringLiteral("summary"), QString()},
+            {QStringLiteral("promptSha256"), hash},
+            {QStringLiteral("state"), QStringLiteral("active")},
+            {QStringLiteral("files"), QJsonObject{{candidatePath, QJsonObject{
+                {QStringLiteral("sha256"), hash},
+                {QStringLiteral("baselineSha256"), QString()},
+                {QStringLiteral("state"), QStringLiteral("pending")}}}}}}}});
+        const auto blockedBatch = inspectWorkspace(workspace.path(), document, QStringLiteral("v2:id"), true);
+        QCOMPARE(blockedBatch.kind, WorkspaceKind::ReviewBlocked);
+        QCOMPARE(blockedBatch.blockedModules, 1);
+        QCOMPARE(blockedBatch.remainingModules, 0);
+        QVERIFY(blockedBatch.userDetail.contains("missing its review"));
+        QVERIFY(blockedBatch.technicalDetail.contains("REVIEW_BLOCKED"));
+
+        writeManifest({}, QJsonArray{});
+        const auto blockedInvalid = inspectWorkspace(workspace.path(), document, QStringLiteral("v2:id"), true);
+        QCOMPARE(blockedInvalid.kind, WorkspaceKind::ReviewBlocked);
+        QCOMPARE(blockedInvalid.blockedModules, 1);
+        QVERIFY(blockedInvalid.userDetail.contains("unavailable or outdated"));
+
+        Input base;
+        base.v2Mode = true;
+        base.writable = true;
+        base.compiledReady = true;
+        base.hasAiModules = true;
+        base.workspace.totalModules = 2;
+
+        Input blocked = base;
+        blocked.workspace = blockedBatch;
+        const auto blockedHint = evaluate(blocked);
+        QCOMPARE(blockedHint.phase, Phase::ReviewBlocked);
+        QVERIFY(blockedHint.statusText.contains("blocked"));
+        QVERIFY(blockedHint.nextStepLabel.contains("new empty workspace"));
+        QVERIFY(!blockedHint.nextStepLabel.contains("Open Generation plan to generate remaining"));
+        QVERIFY(blockedHint.statusTooltip.contains("REVIEW_BLOCKED"));
+
+        Input setup = base;
+        setup.workspace = missing;
+        setup.aiConfig.state = AiConfigState::MissingCredential;
+        setup.aiConfig.userDetail = QStringLiteral("Enter a session API key in AI Settings before generating (local F5 checks are free), or try the offline example.");
+        setup.aiConfig.technicalDetail = QStringLiteral("CREDENTIAL_UNAVAILABLE: session key missing");
+        const auto aiHint = evaluate(setup);
+        QCOMPARE(aiHint.phase, Phase::AiSetupRequired);
+        QCOMPARE(aiHint.statusText, QStringLiteral("AI not configured"));
+        QVERIFY(aiHint.nextStepLabel.contains("Configure AI Settings"));
+        QVERIFY(aiHint.statusTooltip.contains("CREDENTIAL_UNAVAILABLE"));
+
+        Input localOnly = setup;
+        localOnly.hasAiModules = false;
+        localOnly.aiConfig = {};
+        const auto localHint = evaluate(localOnly);
+        QCOMPARE(localHint.phase, Phase::LocalScaffoldNeeded);
+        QVERIFY(localHint.nextStepLabel.contains("Create local project in Generation plan"));
+        QVERIFY(localHint.nextStepTooltip.contains("without configuring AI"));
+
+        Input wrong = setup;
+        wrong.aiConfig.state = AiConfigState::Ready;
+        wrong.aiConfig.userDetail.clear();
+        wrong.aiConfig.technicalDetail.clear();
+        wrong.workspace.kind = WorkspaceKind::WrongWorkspace;
+        wrong.workspace.userDetail = QStringLiteral("Generated workspace does not match this Blueprint.");
+        wrong.workspace.technicalDetail = QStringLiteral("WORKSPACE_MISMATCH: expected sha256=a, manifest sha256=b, version=2");
+        wrong.canRestoreOriginalWorkspace = true;
+        wrong.restoreTargetVerified = false;
+        const auto unverified = evaluate(wrong);
+        QCOMPARE(unverified.phase, Phase::WorkspaceMismatch);
+        QVERIFY(unverified.nextStepLabel.contains("Restore the original workspace folder"));
+        QVERIFY(!unverified.statusTooltip.contains("paying again"));
+        QVERIFY(unverified.statusTooltip.contains("WORKSPACE_MISMATCH:"));
+        wrong.restoreTargetVerified = true;
+        const auto verified = evaluate(wrong);
+        QVERIFY(verified.nextStepLabel.contains("reuse generated code"));
+        QVERIFY(verified.statusTooltip.contains("without paying again"));
+
+        Input pending = base;
+        pending.workspace.kind = WorkspaceKind::PendingReview;
+        pending.workspace.pendingModules = 1;
+        pending.workspace.acceptedModules = 1;
+        pending.workspace.userDetail = QStringLiteral("1 module(s) awaiting local review.");
+        pending.workspace.technicalDetail = QStringLiteral("REVIEW_PENDING: 1 pending, 1 accepted, 2 total");
+        pending.aiConfig = setup.aiConfig;
+        const auto pendingHint = evaluate(pending);
+        QCOMPARE(pendingHint.phase, Phase::PendingReview);
+        QCOMPARE(pendingHint.statusText, QStringLiteral("Pending review (1)"));
+        QVERIFY(pendingHint.nextStepLabel.contains("no new AI request"));
+        QVERIFY(pendingHint.statusTooltip.contains("without sending a new AI request"));
+        QVERIFY(pendingHint.statusTooltip.contains("REVIEW_PENDING:"));
+
+        Input incomplete = base;
+        incomplete.workspace.kind = WorkspaceKind::IncompleteModules;
+        incomplete.workspace.acceptedModules = 1;
+        incomplete.workspace.remainingModules = 1;
+        incomplete.aiConfig = setup.aiConfig;
+        const auto partialMissingAi = evaluate(incomplete);
+        QCOMPARE(partialMissingAi.phase, Phase::AiSetupRequired);
+        QVERIFY(partialMissingAi.nextStepLabel.contains("Configure AI Settings to generate remaining modules"));
+        QVERIFY(partialMissingAi.statusTooltip.contains("Only unfinished modules need AI; accepted code is reused."));
+        incomplete.aiConfig = {};
+        const auto partial = evaluate(incomplete);
+        QCOMPARE(partial.phase, Phase::IncompleteModules);
+        QCOMPARE(partial.statusText, QStringLiteral("1/2 modules accepted"));
+        QCOMPARE(partial.nextStepLabel, QStringLiteral("Open Generation plan to generate remaining modules"));
+        QVERIFY(partial.nextStepTooltip.contains("reusing accepted code"));
+
+        Input ready = base;
+        ready.workspace.kind = WorkspaceKind::ReadyToBuild;
+        ready.workspace.acceptedModules = 2;
+        ready.writable = false;
+        const auto readOnly = evaluate(ready);
+        QCOMPARE(readOnly.phase, Phase::ReadyToBuild);
+        QVERIFY(readOnly.statusText.startsWith(QStringLiteral("Read-only · ")));
+        QVERIFY(readOnly.nextStepLabel.contains("Build the project"));
+        QVERIFY(readOnly.nextStepTooltip.contains("Read-only project"));
+
+        Input draft;
+        draft.v2Mode = true;
+        draft.writable = true;
+        draft.checkFailed = true;
+        draft.compileHint = errorHint(QStringLiteral("QT_END_NODE_COUNT"));
+        const auto draftHint = evaluate(draft);
+        QCOMPARE(draftHint.phase, Phase::CheckFailed);
+        QCOMPARE(draftHint.statusText, QStringLiteral("Generation unavailable"));
+        QCOMPARE(draftHint.nextStepLabel, QStringLiteral("Save and check (F5)"));
+        QCOMPARE(draftHint.statusTooltip, draft.compileHint);
+        draft.checkFailed = false;
+        draft.compileHint.clear();
+        draft.semanticModified = true;
+        const auto dirtyHint = evaluate(draft);
+        QCOMPARE(dirtyHint.statusText, QStringLiteral("Save changes before generating"));
+        QVERIFY(dirtyHint.nextStepTooltip.contains("no AI request, build, or run"));
+
+        Input exported = ready;
+        exported.writable = true;
+        exported.exported = true;
+        const auto exportedHint = evaluate(exported);
+        QCOMPARE(exportedHint.phase, Phase::Exported);
+        QVERIFY(exportedHint.nextStepLabel.contains("Export complete"));
+        Input runnable = ready;
+        runnable.writable = true;
+        runnable.canRun = true;
+        const auto runHint = evaluate(runnable);
+        QCOMPARE(runHint.phase, Phase::ReadyToRun);
+        QCOMPARE(runHint.nextStepLabel, QStringLiteral("Run or export the project"));
+        Input running = runnable;
+        running.runtimeRunning = true;
+        QCOMPARE(evaluate(running).phase, Phase::RunningApp);
+    }
+
+    void workflowGuidanceRestoreDismissAndDirectoryRoles()
+    {
+        QTemporaryDir projectDir, wrongDir, emptyWorkspace;
+        QVERIFY(projectDir.isValid() && wrongDir.isValid() && emptyWorkspace.isValid());
+        MainWindow w;
+        QVERIFY(createProject(w, projectDir.path()));
+        auto *next = w.findChild<QLabel *>("workflowNextStep");
+        auto *status = w.findChild<QLabel *>("generationStatus");
+        auto *dismiss = w.findChild<QPushButton *>("dismissNextStepButton");
+        auto *toggle = w.findChild<QAction *>("toggleNextStepGuidanceAction");
+        auto *purpose = w.findChild<QLabel *>("directoryPurposeGuide");
+        auto *workspaceEdit = w.findChild<QLineEdit *>("workspacePathEdit");
+        auto *restore = w.findChild<QPushButton *>("restoreOriginalWorkspaceButton");
+        QVERIFY(next && status && dismiss && toggle && purpose && workspaceEdit && restore);
+        QVERIFY(purpose->text().contains("Workspace root"));
+        QVERIFY(purpose->text().contains("Build directory"));
+        QVERIFY(purpose->text().contains("Empty export directory"));
+        QVERIFY(purpose->text().contains("never nested inside each other"));
+
+        QCOMPARE(next->text(), QStringLiteral("Next: Save and check (F5)"));
+        QCOMPARE(status->text(), QStringLiteral("Generation unavailable"));
+        dismiss->click();
+        QVERIFY(!next->isVisible());
+        QVERIFY(!dismiss->isVisible());
+        QVERIFY(!toggle->isChecked());
+        QVERIFY(QSettings().value(QStringLiteral("ui/nextStepDismissed")).toBool());
+        toggle->trigger();
+        QVERIFY(toggle->isChecked());
+        QVERIFY(next->isVisible());
+        QVERIFY(dismiss->isVisible());
+        QVERIFY(!QSettings().value(QStringLiteral("ui/nextStepDismissed")).toBool());
+
+        QVERIFY(applyTopology(w, QJsonArray{
+            addNode("start", "start"), addNode("end", "end"),
+            addEdge("flow", {"start", "flow-out"}, {"end", "flow-in"})}));
+        QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+        w.findChild<QAction *>("saveAndCheckAction")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 25000);
+        QVERIFY(checked.first().first().toBool());
+        // No workspace yet: source has not been generated and no AI is needed.
+        QTRY_COMPARE(status->text(), QStringLiteral("Workspace not configured"));
+        QVERIFY(next->text().contains("Prepare output folders"));
+        workspaceEdit->setText(emptyWorkspace.path());
+        QTRY_COMPARE(status->text(), QStringLiteral("Ready for local project (no AI needed)"));
+        QVERIFY(next->text().contains("Create local project in Generation plan"));
+        QVERIFY(next->toolTip().contains("without configuring AI"));
+        QVERIFY(restore->isHidden());
+
+        writeBytes(wrongDir.filePath(QStringLiteral("other.txt")), "not generated");
+        workspaceEdit->setText(wrongDir.path());
+        QTRY_COMPARE(status->text(), QStringLiteral("Workspace does not match Blueprint"));
+        QVERIFY(next->text().contains("Switch to the matching workspace"));
+        QVERIFY(!next->toolTip().contains("paying again"));
+        QVERIFY(status->toolTip().contains("WORKSPACE_MISMATCH:"));
+
+        workspaceEdit->setText(w.projectDirectory());
+        QTRY_COMPARE(status->text(), QStringLiteral("Workspace path invalid"));
+        QVERIFY(next->text().contains("Choose a valid workspace outside the blueprint project"));
+        QVERIFY(status->toolTip().contains("separate from the blueprint project directory"));
+
+        workspaceEdit->clear();
+        QTRY_COMPARE(status->text(), QStringLiteral("Workspace not configured"));
+        QVERIFY(next->text().contains("Prepare output folders"));
+    }
+
+    void workflowGuidanceAiSetupPendingReviewAndVerifiedRestore()
+    {
+        QTemporaryDir projectDir, workspaceDir, wrongDir;
+        QVERIFY(projectDir.isValid() && workspaceDir.isValid() && wrongDir.isValid());
+        copyQtProject(projectDir);
+        QSettings().setValue(QStringLiteral("ai/credentialSource"), QStringLiteral("session"));
+        int requests = 0;
+        MainWindow w([&](const AiProviderSettings &, QObject *parent) -> IAiClient * {
+            ++requests;
+            return new FakeQtCandidateClient(parent);
+        });
+        configure(w);
+        QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+        QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
+        w.show();
+        w.openV2Project(projectDir.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+        QVERIFY(loaded.first().first().toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 25000);
+        QVERIFY(compiled.first().first().toBool());
+
+        auto *status = w.findChild<QLabel *>("generationStatus");
+        auto *next = w.findChild<QLabel *>("workflowNextStep");
+        auto *workspaceEdit = w.findChild<QLineEdit *>("workspacePathEdit");
+        auto *restore = w.findChild<QPushButton *>("restoreOriginalWorkspaceButton");
+        QVERIFY(status && next && workspaceEdit && restore);
+        workspaceEdit->setText(workspaceDir.path());
+        QTRY_COMPARE(status->text(), QStringLiteral("AI not configured"));
+        QVERIFY(next->text().contains("Configure AI Settings"));
+        QVERIFY(status->toolTip().contains("CREDENTIAL_UNAVAILABLE"));
+        QVERIFY(restore->isHidden());
+
+        selectSourceIndex(w, 1);
+        auto *generate = w.findChild<QAction *>("generateSelectedNodeAction");
+        QVERIFY(generate && generate->isEnabled());
+        generate->trigger();
+        QVERIFY(waitFor([&] { return w.findChild<CandidateReviewDialog *>() != nullptr; }, 25000));
+        QCOMPARE(requests, 1);
+        w.findChild<CandidateReviewDialog *>()->close();
+        QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+        QTRY_COMPARE(status->text(), QStringLiteral("Pending review (1)"));
+        QVERIFY(next->text().contains("Resume review"));
+        QVERIFY(next->text().contains("no new AI request"));
+        QVERIFY(next->toolTip().contains("without sending a new AI request"));
+        QVERIFY(status->toolTip().contains("REVIEW_PENDING:"));
+
+        selectSourceIndex(w, 1);
+        auto *resume = w.findChild<QAction *>("resumeReviewAction");
+        QVERIFY(resume && resume->isEnabled());
+        resume->trigger();
+        QVERIFY(waitFor([&] { return w.findChild<CandidateReviewDialog *>() != nullptr; }, 25000));
+        QCOMPARE(requests, 1);
+        QVERIFY(acceptAllReviewFiles(w));
+        QTRY_VERIFY(!w.findChild<CandidateReviewDialog *>());
+        QTRY_COMPARE(status->text(), QStringLiteral("AI not configured"));
+        QVERIFY(next->text().contains("Configure AI Settings to generate remaining modules"));
+        QVERIFY(next->toolTip().contains("Only unfinished modules need AI; accepted code is reused."));
+
+        // The accepted custom workspace was verified; switching away offers a
+        // restore target that really matches this Blueprint.
+        writeBytes(wrongDir.filePath(QStringLiteral("other.txt")), "not generated");
+        workspaceEdit->setText(wrongDir.path());
+        QTRY_VERIFY(!restore->isHidden() && restore->isEnabled());
+        QTRY_VERIFY(next->text().contains("Restore the original workspace to reuse generated code"));
+        QVERIFY(next->toolTip().contains("without paying again"));
+        restore->click();
+        QTRY_COMPARE(workspaceEdit->text(), workspaceDir.path());
+        QTRY_COMPARE(status->text(), QStringLiteral("AI not configured"));
+        QTRY_VERIFY(restore->isHidden());
+        QCOMPARE(requests, 1);
     }
 };
 

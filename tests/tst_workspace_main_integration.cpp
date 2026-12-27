@@ -166,7 +166,9 @@ private slots:
         QTemporaryDir project, workspace;
         MainWindow window;
         prepare(window, project.path(), workspace.path());
+        window.v2View()->setLayoutModified(true);
         window.v2View()->layoutChanged();
+        QVERIFY(window.isV2LayoutModified());
         const auto document = window.v2AcceptedSourceText();
         const auto layout = window.v2View()->exportLayout().positions;
         const QString source = sourceEditor(window)->toPlainText();
@@ -190,7 +192,9 @@ private slots:
         });
         prepare(window, project.path(), workspace.path());
         startGeneration(window);
+        window.v2View()->setLayoutModified(true);
         window.v2View()->layoutChanged();
+        QVERIFY(window.isV2LayoutModified());
         const auto document = window.v2AcceptedSourceText();
         const auto layout = window.v2View()->exportLayout().positions;
         const bool history = window.canUndoV2();
@@ -229,7 +233,9 @@ private slots:
         const auto candidate = readBytes(candidatePath);
         const auto manifest = readBytes(workspace.filePath("generation-manifest.json"));
         QVERIFY(!candidate.isEmpty());
+        window.v2View()->setLayoutModified(true);
         window.v2View()->layoutChanged();
+        QVERIFY(window.isV2LayoutModified());
         PromptAnswers answers({QMessageBox::DestructiveRole, QMessageBox::DestructiveRole});
         QVERIFY(window.close());
         QCOMPARE(answers.prompts, (QStringList{"unsavedBlueprintChangesDialog", "source"}));
@@ -252,7 +258,9 @@ private slots:
         });
         prepare(window, project.path(), workspace.path());
         startGeneration(window);
+        window.v2View()->setLayoutModified(true);
         window.v2View()->layoutChanged();
+        QVERIFY(window.isV2LayoutModified());
         const QString source = sourceEditor(window)->toPlainText();
         // Protection changed after opening: saving must fail without relying on OS permissions.
         QVERIFY(writeBytes(workspace.filePath("generation-manifest.json"), "{}"));

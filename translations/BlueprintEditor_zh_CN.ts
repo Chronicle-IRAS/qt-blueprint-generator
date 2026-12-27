@@ -295,6 +295,152 @@ Read-only snapshot
         <message><source>Unknown node</source><translation>未知节点</translation></message>
     </context>
     <context>
+        <name>BuildDeployService</name>
+        <message><source>Path must not be empty.</source><translation>路径不能为空。</translation></message>
+        <message><source>Path must be absolute: %1</source><translation>路径必须是绝对路径：%1</translation></message>
+        <message><source>Path must not contain parent-directory traversal: %1</source><translation>路径不能包含上级目录遍历：%1</translation></message>
+        <message><source>Unsupported Windows path: %1</source><translation>不支持的 Windows 路径：%1</translation></message>
+        <message><source>Path must not contain symbolic links or reparse points: %1</source><translation>路径不能包含符号链接或重解析点：%1</translation></message>
+        <message><source>Directory does not exist: %1</source><translation>目录不存在：%1</translation></message>
+        <message><source>File does not exist: %1</source><translation>文件不存在：%1</translation></message>
+        <message><source>Could not verify the built generated_app executable for deployment.</source><translation>无法验证已构建的 generated_app 可执行文件，无法进行部署。</translation></message>
+        <message><source>Could not read the built generated_app executable for deployment.</source><translation>无法读取已构建的 generated_app 可执行文件，无法进行部署。</translation></message>
+        <message><source>The generated application architecture does not match the matched Qt6 kit.</source><translation>生成的应用架构与匹配的 Qt6 套件不一致。</translation></message>
+        <message><source>Could not verify the build directory for deployment.</source><translation>无法验证用于部署的构建目录。</translation></message>
+        <message><source>The Qt6 kit matched to this build is not valid for deployment.</source><translation>与此次构建匹配的 Qt6 套件不能用于部署。</translation></message>
+        <message><source>The matched Qt6 kit bin directory is not trusted for deployment.</source><translation>匹配的 Qt6 套件 bin 目录不受信任，无法用于部署。</translation></message>
+        <message><source>windeployqt was not found for the matched Qt6 kit. Install the Qt deployment tool or select the matching Qt installation in Advanced settings.</source><translation>未找到匹配 Qt6 套件的 windeployqt。请安装 Qt 部署工具，或在高级设置中选择匹配的 Qt 安装目录。</translation></message>
+        <message><source>windeployqt failed safety validation: %1</source><translation>windeployqt 未通过安全校验：%1</translation></message>
+        <message><source>The selected windeployqt does not belong to the matched Qt6 kit.</source><translation>所选的 windeployqt 不属于匹配的 Qt6 套件。</translation></message>
+        <message><source>windeployqt must be a regular PE executable without hard links.</source><translation>windeployqt 必须是不含硬链接的普通 PE 可执行文件。</translation></message>
+        <message><source>windeployqt must be a regular PE executable.</source><translation>windeployqt 必须是普通的 PE 可执行文件。</translation></message>
+        <message><source>Could not read CMakeCache.txt in the build directory.</source><translation>无法读取构建目录中的 CMakeCache.txt。</translation></message>
+        <message><source>CMakeCache.txt does not belong to a GeneratedBlueprint project.</source><translation>CMakeCache.txt 不属于 GeneratedBlueprint 工程。</translation></message>
+        <message><source>CMakeCache.txt does not record the generated project source directory.</source><translation>CMakeCache.txt 未记录生成工程的源码目录。</translation></message>
+        <message><source>CMakeCache.txt belongs to a different generated project.</source><translation>CMakeCache.txt 属于另一个生成工程。</translation></message>
+        <message><source>CMakeCache.txt does not record Qt6_DIR, so the deployment tool cannot be matched to the build.</source><translation>CMakeCache.txt 未记录 Qt6_DIR，无法为此次构建匹配部署工具。</translation></message>
+        <message><source>CMakeCache.txt Qt6_DIR does not match the selected Qt6 kit.</source><translation>CMakeCache.txt 中的 Qt6_DIR 与所选 Qt6 套件不匹配。</translation></message>
+        <message><source>Choose a deployment folder outside the generated source directory.</source><translation>请选择生成源码目录以外的部署目录。</translation></message>
+        <message><source>Choose a deployment folder outside the build directory.</source><translation>请选择构建目录以外的部署目录。</translation></message>
+        <message><source>The deployment target must be a directory that is new or empty.</source><translation>部署目标必须是新的或空的目录。</translation></message>
+        <message><source>The deployment target directory must be empty or not exist yet. Choose a new folder.</source><translation>部署目标目录必须为空或尚不存在。请选择新文件夹。</translation></message>
+        <message><source>The parent of the deployment directory does not exist.</source><translation>部署目录的父目录不存在。</translation></message>
+        <message><source>This folder contains Qt libraries and plugins deployed by windeployqt.
+The Blueprint Editor's MIT license does not replace the licenses of Qt or other third-party components.
+Keep the applicable Qt license texts and third-party notices together with this folder when you share or distribute it.
+See the Qt installation's LICENSES folder and the Qt license terms that apply to your Qt edition.
+</source><translation>此文件夹包含由 windeployqt 部署的 Qt 库和插件。
+Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许可证。
+分享或分发此文件夹时，请一并保留适用的 Qt 许可证文本和第三方声明。
+请参阅 Qt 安装目录中的 LICENSES 文件夹，以及适用于你所使用 Qt 版本的 Qt 许可证条款。
+</translation></message>
+        <message><source>Choose a new or empty deployment directory.</source><translation>请选择新的或空的部署目录。</translation></message>
+        <message><source>A deployment is already running.</source><translation>已有部署任务正在进行中。</translation></message>
+        <message><source>Could not create the deployment directory: %1</source><translation>无法创建部署目录：%1</translation></message>
+        <message><source>The deployment target changed before writing. Choose a new folder.</source><translation>写入前部署目标已发生变化。请选择新文件夹。</translation></message>
+        <message><source>The built generated_app executable changed before deployment.</source><translation>部署前已构建的 generated_app 可执行文件发生了变化。</translation></message>
+        <message><source>Could not copy the generated application into the deployment directory.</source><translation>无法将生成的应用复制到部署目录。</translation></message>
+        <message><source>The deployed generated_app executable could not be verified.</source><translation>无法验证已部署的 generated_app 可执行文件。</translation></message>
+        <message><source>Could not write the license notice into the deployment directory.</source><translation>无法将许可证声明写入部署目录。</translation></message>
+        <message><source>windeployqt failed with exit code %1. The folder may contain partial files; choose a new folder and retry.</source><translation>windeployqt 失败，退出码为 %1。该文件夹可能包含部分文件；请选择新文件夹后重试。</translation></message>
+        <message><source>windeployqt finished, but qt.conf could not be written. Choose a new folder and retry.</source><translation>windeployqt 已结束，但无法写入 qt.conf。请选择新文件夹后重试。</translation></message>
+        <message><source>Could not start windeployqt: %1</source><translation>无法启动 windeployqt：%1</translation></message>
+    </context>
+    <context>
+        <name>BuildEnvironment</name>
+        <message><source>Path must not be empty.</source><translation>路径不能为空。</translation></message>
+        <message><source>Path must be absolute: %1</source><translation>路径必须是绝对路径：%1</translation></message>
+        <message><source>Path must not contain parent-directory traversal segments: %1</source><translation>路径不能包含上级目录遍历段：%1</translation></message>
+        <message><source>Unsupported Windows path format: %1</source><translation>不支持的 Windows 路径格式：%1</translation></message>
+        <message><source>Path must not contain symbolic links or reparse points: %1</source><translation>路径不能包含符号链接或重解析点：%1</translation></message>
+        <message><source>Directory does not exist: %1</source><translation>目录不存在：%1</translation></message>
+        <message><source>File does not exist: %1</source><translation>文件不存在：%1</translation></message>
+        <message><source>File exceeds maximum allowed size (%1 bytes): %2</source><translation>文件超过允许的最大大小（%1 字节）：%2</translation></message>
+        <message><source>Could not open file for reading: %1</source><translation>无法打开文件进行读取：%1</translation></message>
+        <message><source>Failed to read file: %1</source><translation>读取文件失败：%1</translation></message>
+        <message><source>Process timed out while probing: %1</source><translation>探测时进程超时：%1</translation></message>
+        <message><source>Failed to query CMake version from %1.</source><translation>无法从 %1 查询 CMake 版本。</translation></message>
+        <message><source>Could not parse CMake version output from %1.</source><translation>无法解析 %1 输出的 CMake 版本。</translation></message>
+        <message><source>CMake %1 is too old; version %2.%3 or higher is required.</source><translation>CMake %1 版本过低；需要 %2.%3 或更高版本。</translation></message>
+        <message><source>Configured CMake executable was not found: %1</source><translation>未找到配置的 CMake 可执行文件：%1</translation></message>
+        <message><source>CMake was not found on PATH or in standard installation directories.</source><translation>在 PATH 或标准安装目录中未找到 CMake。</translation></message>
+        <message><source>Explicit Visual Studio path is invalid: %1</source><translation>指定的 Visual Studio 路径无效：%1</translation></message>
+        <message><source>Configured Qt6 path is invalid: %1</source><translation>配置的 Qt6 路径无效：%1</translation></message>
+        <message><source>Configured Ninja executable was not found: %1</source><translation>未找到配置的 Ninja 可执行文件：%1</translation></message>
+        <message><source>Ninja was not found.</source><translation>未找到 Ninja。</translation></message>
+        <message><source>Unknown</source><translation>未知</translation></message>
+        <message><source>PE file path is empty.</source><translation>PE 文件路径为空。</translation></message>
+        <message><source>Invalid or unreadable PE file: %1</source><translation>PE 文件无效或无法读取：%1</translation></message>
+        <message><source>Could not open binary to inspect PE header: %1</source><translation>无法打开二进制文件以检查 PE 头：%1</translation></message>
+        <message><source>File is not a valid PE binary (missing MZ header): %1</source><translation>文件不是有效的 PE 二进制文件（缺少 MZ 头）：%1</translation></message>
+        <message><source>Invalid PE header offset in binary: %1</source><translation>二进制文件中的 PE 头偏移无效：%1</translation></message>
+        <message><source>Failed to seek to PE header in binary: %1</source><translation>无法定位到二进制文件中的 PE 头：%1</translation></message>
+        <message><source>Invalid PE signature in binary: %1</source><translation>二进制文件中的 PE 签名无效：%1</translation></message>
+        <message><source>Unsupported PE machine architecture (0x%1) in %2</source><translation>%2 中的 PE 机器架构不受支持（0x%1）</translation></message>
+        <message><source>Qt6Config.cmake was not found under %1.</source><translation>在 %1 下未找到 Qt6Config.cmake。</translation></message>
+        <message><source>Non-desktop Qt directory is not supported: %1</source><translation>不支持非桌面版 Qt 目录：%1</translation></message>
+        <message><source>Qt6WidgetsConfig.cmake was not found for Qt6 kit at %1.</source><translation>未找到 %1 处 Qt6 套件的 Qt6WidgetsConfig.cmake。</translation></message>
+        <message><source>Unsupported Qt major version (%1) at %2; Qt 6 is required.</source><translation>%2 处的 Qt 主版本不受支持（%1）；需要 Qt 6。</translation></message>
+        <message><source>Multi-config Visual Studio build (%1)</source><translation>多配置 Visual Studio 构建（%1）</translation></message>
+        <message><source>Single-config Ninja build using Visual Studio environment</source><translation>使用 Visual Studio 环境的单配置 Ninja 构建</translation></message>
+        <message><source>Single-config Ninja build with matching MinGW toolchain</source><translation>使用匹配 MinGW 工具链的单配置 Ninja 构建</translation></message>
+        <message><source>Single-config MinGW Makefiles build</source><translation>单配置 MinGW Makefiles 构建</translation></message>
+        <message><source>Build directory path is empty.</source><translation>构建目录路径为空。</translation></message>
+        <message><source>Build path is not a directory: %1</source><translation>构建路径不是目录：%1</translation></message>
+        <message><source>CMakeCache.txt must be a regular file without symbolic links or reparse points.</source><translation>CMakeCache.txt 必须是普通文件，不能是符号链接或重解析点。</translation></message>
+        <message><source>Existing build directory or CMakeCache.txt failed path safety checks.</source><translation>现有构建目录或 CMakeCache.txt 未通过路径安全检查。</translation></message>
+        <message><source>Existing CMakeCache.txt could not be read.</source><translation>无法读取现有 CMakeCache.txt。</translation></message>
+        <message><source>CMakeCache.txt belongs to a different source directory (%1 instead of %2).</source><translation>CMakeCache.txt 属于其他源码目录（%1，而不是 %2）。</translation></message>
+        <message><source>CMakeCache.txt uses generator "%1", which conflicts with "%2".</source><translation>CMakeCache.txt 使用的生成器为“%1”，与“%2”冲突。</translation></message>
+        <message><source>CMakeCache.txt uses platform "%1", which conflicts with "%2".</source><translation>CMakeCache.txt 使用的平台为“%1”，与“%2”冲突。</translation></message>
+        <message><source>CMakeCache.txt was configured for %1, which conflicts with %2.</source><translation>CMakeCache.txt 针对 %1 配置，与 %2 冲突。</translation></message>
+        <message><source>CMakeCache.txt targets %1, which conflicts with %2.</source><translation>CMakeCache.txt 的目标为 %1，与 %2 冲突。</translation></message>
+        <message><source>CMakeCache.txt points to a different Qt6_DIR (%1 instead of %2).</source><translation>CMakeCache.txt 指向其他 Qt6_DIR（%1，而不是 %2）。</translation></message>
+        <message><source>Single-config CMakeCache.txt uses build type "%1", which conflicts with "%2".</source><translation>单配置 CMakeCache.txt 使用的构建类型为“%1”，与“%2”冲突。</translation></message>
+        <message><source>Toolchain ABI mismatch: generator "%1" uses %2, but the selected Qt6 kit uses %3.</source><translation>工具链 ABI 不匹配：生成器“%1”使用 %2，但所选 Qt6 套件使用 %3。</translation></message>
+        <message><source>Toolchain ABI mismatch: generator "%1" uses %2, but the C++ compiler uses %3.</source><translation>工具链 ABI 不匹配：生成器“%1”使用 %2，但 C++ 编译器使用 %3。</translation></message>
+        <message><source>Toolchain ABI mismatch: the C++ compiler uses %1, but the selected Qt6 kit uses %2.</source><translation>工具链 ABI 不匹配：C++ 编译器使用 %1，但所选 Qt6 套件使用 %2。</translation></message>
+        <message><source>Target architecture mismatch: generator platform "%1" (%2) does not match Qt6 kit architecture %3.</source><translation>目标架构不匹配：生成器平台“%1”（%2）与 Qt6 套件架构 %3 不一致。</translation></message>
+        <message><source>Target architecture mismatch: compiler targets %1, but the selected Qt6 kit targets %2.</source><translation>目标架构不匹配：编译器的目标为 %1，但所选 Qt6 套件的目标为 %2。</translation></message>
+        <message><source>Target architecture mismatch: generator platform "%1" (%2) does not match compiler architecture %3.</source><translation>目标架构不匹配：生成器平台“%1”（%2）与编译器架构 %3 不一致。</translation></message>
+        <message><source>Configured CMake version is not supported.</source><translation>配置的 CMake 版本不受支持。</translation></message>
+        <message><source>CMake was not found. Install CMake 3.22+ or configure its path.</source><translation>未找到 CMake。请安装 CMake 3.22 或更高版本，或配置其路径。</translation></message>
+        <message><source>CMake %1 is too old; version 3.22 or higher is required.</source><translation>CMake %1 版本过低；需要 3.22 或更高版本。</translation></message>
+        <message><source>Configured Qt6 kit path is invalid: %1</source><translation>配置的 Qt6 套件路径无效：%1</translation></message>
+        <message><source>No valid Qt6 Widgets kit was found. Configure a Qt6 installation path.</source><translation>未找到有效的 Qt6 Widgets 套件。请配置 Qt6 安装路径。</translation></message>
+        <message><source>No compatible CMake generator could be determined for the selected Qt6 kit.</source><translation>无法为所选 Qt6 套件确定兼容的 CMake 生成器。</translation></message>
+        <message><source>CMake at %1 does not support generator "%2".</source><translation>%1 处的 CMake 不支持生成器“%2”。</translation></message>
+        <message><source>Invalid build configuration name: "%1".</source><translation>构建配置名称无效：“%1”。</translation></message>
+        <message><source>Ninja generator was selected, but no Ninja executable was found.</source><translation>已选择 Ninja 生成器，但未找到 Ninja 可执行文件。</translation></message>
+        <message><source>MSVC + Ninja build requires Visual Studio vcvarsall.bat, which was not found.</source><translation>MSVC + Ninja 构建需要 Visual Studio 的 vcvarsall.bat，但未找到该文件。</translation></message>
+        <message><source>No matching MinGW C++ compiler (g++) was found for %1.</source><translation>未为 %1 找到匹配的 MinGW C++ 编译器（g++）。</translation></message>
+        <message><source>MinGW Makefiles generator requires g++, which was not found for %1.</source><translation>MinGW Makefiles 生成器需要 g++，但未在 %1 中找到。</translation></message>
+        <message><source>MinGW Makefiles generator requires mingw32-make, which was not found.</source><translation>MinGW Makefiles 生成器需要 mingw32-make，但未找到。</translation></message>
+        <message><source>Use a new build directory such as %1 instead of reusing the conflicting cache.</source><translation>请使用新的构建目录（例如 %1），不要复用冲突的缓存。</translation></message>
+        <message><source>Capturing Visual Studio vcvarsall.bat environment is only supported on Windows.</source><translation>仅 Windows 支持捕获 Visual Studio vcvarsall.bat 环境。</translation></message>
+        <message><source>Unsupported target architecture for vcvarsall.bat.</source><translation>vcvarsall.bat 的目标架构不受支持。</translation></message>
+        <message><source>vcvarsall.bat path contains unsafe shell characters: %1</source><translation>vcvarsall.bat 路径包含不安全的 shell 字符：%1</translation></message>
+        <message><source>Could not start cmd.exe to capture Visual Studio environment: %1</source><translation>无法启动 cmd.exe 以捕获 Visual Studio 环境：%1</translation></message>
+        <message><source>Timed out while capturing Visual Studio environment from %1.</source><translation>从 %1 捕获 Visual Studio 环境时超时。</translation></message>
+        <message><source>vcvarsall.bat failed with exit code %1.</source><translation>vcvarsall.bat 失败，退出码为 %1。</translation></message>
+        <message><source>vcvarsall.bat failed: %1</source><translation>vcvarsall.bat 失败：%1</translation></message>
+        <message><source>No environment variables were captured from vcvarsall.bat.</source><translation>未从 vcvarsall.bat 捕获任何环境变量。</translation></message>
+        <message><source>Cached Qt6_DIR failed safety validation: %1</source><translation>缓存的 Qt6_DIR 未通过安全校验：%1</translation></message>
+        <message><source>Cached Qt6_DIR is not a valid Qt6 Widgets kit: %1</source><translation>缓存的 Qt6_DIR 不是有效的 Qt6 Widgets 套件：%1</translation></message>
+        <message><source>Could not verify ABI and architecture for cached Qt6 kit at %1.</source><translation>无法验证 %1 处缓存 Qt6 套件的 ABI 和架构。</translation></message>
+        <message><source>Cached Qt6 kit at %1 does not have a valid bin directory.</source><translation>%1 处缓存的 Qt6 套件没有有效的 bin 目录。</translation></message>
+        <message><source>Explicit Qt6 kit path is invalid: %1</source><translation>指定的 Qt6 套件路径无效：%1</translation></message>
+        <message><source>Cached Qt6_DIR (%1) does not match the configured Qt6 kit (%2).</source><translation>缓存的 Qt6_DIR（%1）与配置的 Qt6 套件（%2）不匹配。</translation></message>
+        <message><source>Cached Qt6 kit ABI/architecture does not match the detected Qt6 kit at %1.</source><translation>缓存 Qt6 套件的 ABI/架构与 %1 处检测到的 Qt6 套件不匹配。</translation></message>
+        <message><source>Cached Qt6_DIR (%1) does not match any configured or detected Qt6 kit.</source><translation>缓存的 Qt6_DIR（%1）不匹配任何已配置或检测到的 Qt6 套件。</translation></message>
+        <message><source>Qt6 kit is not valid.</source><translation>Qt6 套件无效。</translation></message>
+        <message><source>Qt6 bin directory failed safety validation: %1</source><translation>Qt6 的 bin 目录未通过安全校验：%1</translation></message>
+        <message><source>MinGW compiler path failed safety validation: %1</source><translation>MinGW 编译器路径未通过安全校验：%1</translation></message>
+        <message><source>MinGW runtime architecture (%1) does not match Qt6 kit architecture (%2).</source><translation>MinGW 运行时架构（%1）与 Qt6 套件架构（%2）不匹配。</translation></message>
+        <message><source>MinGW runtime directory failed safety validation: %1</source><translation>MinGW 运行时目录未通过安全校验：%1</translation></message>
+        <message><source>Cached CMAKE_CXX_COMPILER directory (%1) does not match a configured or detected MinGW toolchain.</source><translation>缓存的 CMAKE_CXX_COMPILER 目录（%1）不匹配任何已配置或检测到的 MinGW 工具链。</translation></message>
+    </context>
+    <context>
         <name>CandidateReviewDialog</name>
         <message><source> · Read-only history</source><translation> · 历史版本只读</translation></message>
         <message><source> · %1 files pending</source><translation> · %1 个文件待审阅</translation></message>
@@ -460,7 +606,10 @@ Read-only snapshot
         <message><source>A reviewed file changed on disk since the review was submitted.</source><translation>审阅提交后，磁盘上的文件发生了变化。</translation></message>
         <message><source>The reviewed candidate snapshot changed. Reload the latest review before regenerating.</source><translation>候选快照已变化。请重新加载最新审阅后再返工。</translation></message>
         <message><source>The regeneration response omitted an existing candidate file.</source><translation>返工响应缺少已有的候选文件。</translation></message>
-    </context>
+        <message><source>AI generation timed out. No source was applied. Check the connection before retrying. A retry may incur charges.</source><translation>AI 生成超时，未应用源码。请检查网络后重试，重试可能产生费用。</translation></message>
+    <message><source>The configured AI model was not found. Check the model name in AI Settings. Existing source is unchanged.</source><translation>找不到指定的 AI 模型。请在 AI 设置中核对模型名称。已有源码未改动。</translation></message>
+    <message><source>AI returned an invalid or unsafe generation response. No source was applied. Check model compatibility in AI Settings before retrying.</source><translation>AI 返回的格式无效或内容未通过安全检查，未应用源码。请在 AI 设置中检查模型兼容性后再试。</translation></message>
+</context>
     <context>
         <name>GenerationPlanDialog</name>
         <message><source>    Awaiting review: %1</source><translation>    待审阅：%1</translation></message>
@@ -485,6 +634,58 @@ Read-only snapshot
         <message><source>Start generation</source><translation>开始生成</translation></message>
         <message><source>Selected modules: %1    Planned AI requests: %1</source><translation>已选 %1 个模块    预计发送 %1 次 AI 请求</translation></message>
     </context>
+    <context>
+        <name>GenerationProgressWidget</name>
+        <message><source>Idle</source><translation>空闲</translation></message>
+        <message><source>Preparing</source><translation>准备中</translation></message>
+        <message><source>Composing prompt</source><translation>正在组织提示词</translation></message>
+        <message><source>Waiting for model</source><translation>等待模型响应</translation></message>
+        <message><source>Parsing response</source><translation>正在解析响应</translation></message>
+        <message><source>Validating candidate</source><translation>正在验证候选内容</translation></message>
+        <message><source>Awaiting review</source><translation>待审阅</translation></message>
+        <message><source>Accepted</source><translation>已接受</translation></message>
+        <message><source>Rejected</source><translation>已拒绝</translation></message>
+        <message><source>Cancelled</source><translation>已取消</translation></message>
+        <message><source>Failed</source><translation>失败</translation></message>
+        <message><source>Completed</source><translation>已完成</translation></message>
+        <message><source>%1s</source><translation>%1 秒</translation></message>
+        <message><source>%1m %2s</source><translation>%1 分 %2 秒</translation></message>
+        <message><source>Cancel</source><translation>取消</translation></message>
+        <message><source>Cancel generation. Stops local waiting and skips remaining nodes; requests already sent to the provider may still incur charges.</source><translation>取消生成。将停止本地等待并跳过剩余节点；已发送给服务提供方的请求仍可能产生费用。</translation></message>
+        <message><source>Stop following</source><translation>停止后续生成</translation></message>
+        <message><source>Stop remaining queued nodes while letting the current node finish.</source><translation>停止队列中剩余的后续节点，让当前节点继续完成。</translation></message>
+        <message><source>Retry</source><translation>重试</translation></message>
+        <message><source>Retry generation for the failed, rejected, or cancelled node.</source><translation>对失败、已拒绝或已取消的节点重试生成。</translation></message>
+        <message><source>Resume review</source><translation>恢复审阅</translation></message>
+        <message><source>Open the pending candidate review dialog without sending a new AI request.</source><translation>打开待审阅的候选窗口，不会发送新的 AI 请求。</translation></message>
+        <message><source>Dismiss</source><translation>隐藏</translation></message>
+        <message><source>Hide this progress bar until the next generation activity.</source><translation>隐藏此进度条，直到下次开始生成时再显示。</translation></message>
+        <message><source>%1 (%2)</source><translation>%1（%2）</translation></message>
+        <message><source>%1 @ %2</source><translation>%1 @ %2</translation></message>
+        <message><source>Cached</source><translation>已缓存</translation></message>
+        <message><source>Completed %1/%2</source><translation>已完成 %1/%2</translation></message>
+        <message><source>Pending review: %1</source><translation>待审阅：%1</translation></message>
+        <message><source>Cancelling stops local waiting and skips remaining nodes, but requests already sent to the provider may still incur charges.</source><translation>取消后将停止本地等待并跳过剩余节点，但已发送给服务提供方的请求仍可能产生费用。</translation></message>
+        <message><source>Elapsed: %1</source><translation>已用时：%1</translation></message>
+        <message><source>Waiting over 30s — the provider is responding slowly. You can keep waiting, cancel, or retry later.</source><translation>已等待超过 30 秒，服务提供方响应较慢。可以继续等待、取消生成，或稍后重试。</translation></message>
+        <message><source>Waiting over 10s — model generation can take longer. You can keep waiting or cancel.</source><translation>已等待超过 10 秒，模型生成可能需要较长时间。可以继续等待或取消生成。</translation></message>
+        <message><source>Waiting for model response...</source><translation>正在等待模型响应...</translation></message>
+        <message><source>Reused cached validated response (no provider request sent). Local validation and human review still apply.</source><translation>已复用通过验证的缓存响应（未向服务提供方发送请求）。本地验证与人工审阅仍然适用。</translation></message>
+        <message><source>Reused existing review record (no provider request sent). Local validation and human review still apply.</source><translation>已复用现有审阅记录（未向服务提供方发送请求）。本地验证与人工审阅仍然适用。</translation></message>
+        <message><source>Preparing workspace</source><translation>正在准备工作区</translation></message>
+    <message><source>Parsing and checking code</source><translation>正在解析并校验代码</translation></message>
+    <message><source>Preparing candidate files</source><translation>正在准备候选文件</translation></message>
+    <message><source>Request started</source><translation>请求已发起</translation></message>
+    <message><source>Connecting</source><translation>正在连接</translation></message>
+    <message><source>TLS established</source><translation>TLS 连接已建立</translation></message>
+    <message><source>Sending request</source><translation>正在发送请求</translation></message>
+    <message><source>Request sent</source><translation>请求已发送</translation></message>
+    <message><source>Receiving response</source><translation>正在接收响应</translation></message>
+    <message><source>Response received</source><translation>接收完毕</translation></message>
+    <message><source>%1 bytes</source><translation>%1 字节</translation></message>
+    <message><source>Stage: %1</source><translation>本阶段用时 %1</translation></message>
+    <message><source>Request sent. Waiting for model response...</source><translation>请求已发送，正在等待模型返回生成结果。</translation></message>
+</context>
     <context>
         <name>MainWindow</name>
         <message><source>Keep one Start and one End node, connect the steps and press F5.</source><translation>请添加或保留一个开始节点和一个结束节点，按顺序连通后按 F5 检查。</translation></message>
@@ -760,6 +961,7 @@ Read-only snapshot
         <message><source>Export failed: %1
 </source><translation>导出失败：%1
 </translation></message>
+        <message><source>Exporting project...</source><translation>正在导出工程…</translation></message>
         <message><source>Export finished successfully.
 </source><translation>导出成功。
 </translation></message>
@@ -805,7 +1007,244 @@ Read-only snapshot
         <message><source>Qt installation</source><translation>Qt 安装目录</translation></message>
         <message><source>Generator</source><translation>生成器</translation></message>
         <message><source>Enter a CMake generator name such as Ninja, without command-line options.</source><translation>请填写 CMake 生成器名称，例如 Ninja，无需添加命令行参数。</translation></message>
-    </context>
+        <message><source>Directory</source><translation>目录</translation></message>
+        <message><source>%1 is empty. Choose a directory or use Prepare output folders.</source><translation>%1 为空。请选择目录，或点击“准备输出目录”。</translation></message>
+        <message><source>%1 must be a regular local folder without links or junctions.</source><translation>%1 必须是普通本地目录，不能是链接或目录联接。</translation></message>
+        <message><source>%1 path spelling does not match the actual folder name on disk.</source><translation>%1 的路径拼写与磁盘上的实际文件夹名称不一致。</translation></message>
+        <message><source>%1 must be separate from the blueprint project directory (do not nest them).</source><translation>%1 必须与蓝图工程目录分开（不能相互嵌套）。</translation></message>
+        <message><source>%1 does not exist yet because no source code has been generated. Open Generation plan first, or restore the original workspace.</source><translation>%1 尚不存在，因为还没有生成源代码。请先打开生成计划，或恢复原工作区。</translation></message>
+        <message><source>Generated workspace has no source code yet. Open Generation plan to generate source files first.</source><translation>生成工作区中还没有源代码。请先打开生成计划生成源文件。</translation></message>
+        <message><source>Generated workspace is missing its generation manifest. Switch back to the original workspace if you already generated code, or choose an empty workspace to generate.</source><translation>生成工作区缺少生成清单。如果已经生成过代码，请切换回原工作区；否则请选择空工作区进行生成。</translation></message>
+        <message><source>Generated workspace could not be verified (%1). Check permissions or restore the original workspace.</source><translation>无法验证生成工作区（%1）。请检查权限或恢复原工作区。</translation></message>
+        <message><source>Generated workspace could not read the blueprint snapshot (%1). Check permissions or restore the original workspace.</source><translation>无法读取生成工作区中的蓝图快照（%1）。请检查权限或恢复原工作区。</translation></message>
+        <message><source>Generated workspace does not match this Blueprint. Switch back to the original workspace if you already generated code, or choose an empty workspace to generate.</source><translation>生成工作区与此蓝图不匹配。如果已经生成过代码，请切换回原工作区；否则请选择空工作区进行生成。</translation></message>
+        <message><source>Hide next step guidance</source><translation>隐藏下一步指引</translation></message>
+        <message><source>Restore original workspace</source><translation>恢复原工作区</translation></message>
+        <message><source>Switch back to this project's original workspace without sending AI requests</source><translation>切换回此工程的原工作区，不发送 AI 请求</translation></message>
+        <message><source>Show next step guidance</source><translation>显示下一步指引</translation></message>
+        <message><source>Generation cancelled.</source><translation>生成已取消。</translation></message>
+        <message><source>Further generation stopped. Current node continues.</source><translation>已停止后续生成，当前节点继续执行。</translation></message>
+        <message><source>Cannot retry: blueprint is not ready for generation.</source><translation>无法重试：蓝图尚未就绪，无法生成。</translation></message>
+        <message><source>Cannot retry: the project or workspace context changed.</source><translation>无法重试：工程或工作区上下文已发生变化。</translation></message>
+        <message><source>AI provider settings are invalid.</source><translation>AI 服务设置无效。</translation></message>
+        <message><source>Cannot retry: open the generation plan to inspect remaining modules.</source><translation>无法重试：请打开生成计划查看剩余模块。</translation></message>
+        <message><source>Review paused with pending files. Resume review to continue.</source><translation>审阅已暂停，仍有待处理文件。请恢复审阅以继续。</translation></message>
+        <message><source>Candidate rejected for %1. You can retry generation.</source><translation>%1 的候选已被拒绝。可以重试生成。</translation></message>
+        <message><source>Module %1 accepted. Continuing with next module.</source><translation>模块 %1 已接受，将继续下一个模块。</translation></message>
+        <message><source>Candidate accepted for %1.</source><translation>%1 的候选已被接受。</translation></message>
+        <message><source>Restored original workspace: %1</source><translation>已恢复原工作区：%1</translation></message>
+        <message><source>%1 does not exist yet because no source code has been generated. Choose an existing folder, create it, or restore the original workspace.</source><translation>%1 尚不存在，因为还没有生成源代码。请选择现有文件夹、创建该文件夹，或恢复原工作区。</translation></message>
+        <message><source>Relocate node library...</source><translation>重新定位节点库…</translation></message>
+        <message><source>Choose the trusted declaration JSON file whose complete plugin locks match this project</source><translation>选择完整插件锁定信息与本工程匹配的可信声明 JSON 文件</translation></message>
+        <message><source>Select folder</source><translation>选择文件夹</translation></message>
+        <message><source>Select executable</source><translation>选择可执行文件</translation></message>
+        <message><source>New folder</source><translation>新建文件夹</translation></message>
+        <message><source>Build configuration</source><translation>构建配置</translation></message>
+        <message><source>Generator platform</source><translation>生成器平台</translation></message>
+        <message><source>Detect</source><translation>检测</translation></message>
+        <message><source>Detected toolchain</source><translation>已检测到的工具链</translation></message>
+        <message><source>Environment status</source><translation>环境状态</translation></message>
+        <message><source>Ninja executable</source><translation>Ninja 可执行文件</translation></message>
+        <message><source>MinGW bin</source><translation>MinGW bin 目录</translation></message>
+        <message><source>Visual Studio</source><translation>Visual Studio</translation></message>
+        <message><source>windeployqt</source><translation>windeployqt</translation></message>
+        <message><source>New or empty folder for the deployed application</source><translation>用于存放已部署应用的新的或空文件夹</translation></message>
+        <message><source>Deploy runtime</source><translation>部署运行时</translation></message>
+        <message><source>New or empty deployment folder</source><translation>新的或空的部署目录</translation></message>
+        <message><source>Deploy folder</source><translation>部署目录</translation></message>
+        <message><source>Build and Run</source><translation>构建并运行</translation></message>
+        <message><source>Qt runtime deployed to %1. Keep the Qt license notices with the deployed files.
+</source><translation>Qt 运行时已部署到 %1。请将 Qt 许可证声明与部署的文件放在一起。
+</translation></message>
+        <message><source>Deployment failed: %1
+</source><translation>部署失败：%1
+</translation></message>
+        <message><source>Node library does not match this project. The project opened read-only; use Relocate node library to choose the matching trusted declaration file.</source><translation>节点库与此工程不匹配。工程已以只读方式打开；请使用“重新定位节点库”选择匹配的可信声明文件。</translation></message>
+        <message><source>Relocate node library</source><translation>重新定位节点库</translation></message>
+        <message><source>This project's plugin locks (%1) do not match the current node library. Choose the trusted declaration JSON file that contains the exact same complete locks.</source><translation>此工程的插件锁定信息（%1）与当前节点库不匹配。请选择包含完全相同完整插件锁定信息的可信声明 JSON 文件。</translation></message>
+        <message><source>Choose a trusted declaration JSON file</source><translation>选择可信声明 JSON 文件</translation></message>
+        <message><source>Relocate</source><translation>重新定位</translation></message>
+        <message><source>The selected trusted declaration file does not match this project's complete plugin locks (version or hash mismatch). Choose the matching file.</source><translation>所选可信声明文件与此工程的完整插件锁定信息不匹配（版本或哈希不一致）。请选择匹配的文件。</translation></message>
+        <message><source>Open read-only</source><translation>只读打开</translation></message>
+        <message><source>The built-in Qt Widgets node library matches all plugin locks in this project and will be restored automatically.</source><translation>内置 Qt Widgets 节点库与此工程的所有插件锁定信息匹配，将自动恢复。</translation></message>
+        <message><source>This project has no plugin locks. It opens without plugins.</source><translation>此工程没有插件锁定信息，将不加载插件直接打开。</translation></message>
+        <message><source>This project requires an external node library. Choose the matching trusted declaration JSON file to relocate it, or open read-only.</source><translation>此工程需要外部节点库。请选择匹配的可信声明 JSON 文件进行重新定位，或只读打开。</translation></message>
+        <message><source>The selected trusted declaration file does not match this project's plugin locks (version or hash mismatch). Choose the matching file, or use Open read-only.</source><translation>所选可信声明文件与此工程的插件锁定信息不匹配（版本或哈希不一致）。请选择匹配的文件，或使用“只读打开”。</translation></message>
+        <message><source>Node library does not match this project; relocate the matching trusted library to edit</source><translation>节点库与此工程不匹配；请重新定位匹配的可信节点库后再编辑</translation></message>
+        <message><source>Build the generated application, then confirm before running it</source><translation>构建生成的应用，然后在运行前确认</translation></message>
+        <message><source>Suggest a new empty build directory name without deleting existing files</source><translation>在不删除现有文件的情况下，给出新的空构建目录名称</translation></message>
+        <message><source>Detect installed CMake, Qt6 kits, Visual Studio, MinGW, Ninja and windeployqt without downloading or changing the system</source><translation>检测已安装的 CMake、Qt6 套件、Visual Studio、MinGW、Ninja 和 windeployqt，不下载也不更改系统</translation></message>
+        <message><source>Select a recommended or detected toolchain combination to fill the fields below</source><translation>选择推荐或检测到的工具链组合以填充下方字段</translation></message>
+        <message><source>Debug or Release for Visual Studio multi-config builds; also sets CMAKE_BUILD_TYPE for single-config generators.</source><translation>用于 Visual Studio 多配置构建的 Debug 或 Release；也会为单配置生成器设置 CMAKE_BUILD_TYPE。</translation></message>
+        <message><source>Visual Studio platform argument such as x64, Win32 or ARM64. Leave empty to derive it from the Qt6 kit.</source><translation>Visual Studio 平台参数，例如 x64、Win32 或 ARM64。留空则根据 Qt6 套件推导。</translation></message>
+        <message><source>Optional full path to ninja.exe. Detected from PATH, Qt Tools or Visual Studio when empty.</source><translation>可选的 ninja.exe 完整路径。留空时将从 PATH、Qt Tools 或 Visual Studio 中检测。</translation></message>
+        <message><source>Optional MinGW bin directory containing g++.exe and mingw32-make.exe.</source><translation>可选的 MinGW bin 目录，需包含 g++.exe 和 mingw32-make.exe。</translation></message>
+        <message><source>Optional Visual Studio installation directory containing VC/Auxiliary/Build/vcvarsall.bat.</source><translation>可选的 Visual Studio 安装目录，需包含 VC/Auxiliary/Build/vcvarsall.bat。</translation></message>
+        <message><source>Optional windeployqt.exe from the matched Qt6 kit used for runtime deployment.</source><translation>可选，匹配 Qt6 套件中用于部署运行时的 windeployqt.exe。</translation></message>
+        <message><source>Copy the verified application and matching Qt runtime files into a new empty folder. Keep the Qt license notices.</source><translation>将已验证的应用和匹配的 Qt 运行时文件复制到新的空文件夹中，并保留 Qt 许可证声明。</translation></message>
+        <message><source>Cannot retry: finish the current operation first.</source><translation>无法重试：请先完成当前操作。</translation></message>
+        <message><source>Cannot retry: %1</source><translation>无法重试：%1</translation></message>
+        <message><source>Cannot retry: this module is awaiting review or changed. Open the generation plan.</source><translation>无法重试：此模块正在等待审阅或已发生变化。请打开生成计划。</translation></message>
+        <message><source>Cannot retry: the selected module is no longer in the Blueprint.</source><translation>无法重试：所选模块已不在蓝图中。</translation></message>
+        <message><source>Existing review record for %1 is incomplete (%2). Resume review or reject it before generating.</source><translation>%1 的现有审阅记录不完整（%2）。请先恢复审阅或拒绝该记录，再进行生成。</translation></message>
+        <message><source>Reused existing review record for %1 (no provider request sent).</source><translation>已复用 %1 的现有审阅记录（未向服务提供方发送请求）。</translation></message>
+        <message><source>Toolchain ABI or architecture mismatch. Choose a generator, Qt6 kit and compiler with the same ABI and architecture, then use a new build directory.
+</source><translation>工具链 ABI 或架构不匹配。请选择 ABI 和架构一致的生成器、Qt6 套件与编译器，然后使用新的构建目录。
+</translation></message>
+        <message><source>Preparing the Visual Studio build environment...
+</source><translation>正在准备 Visual Studio 构建环境...
+</translation></message>
+        <message><source>Build request cancelled because settings changed while preparing the environment.
+</source><translation>构建请求已取消，因为准备环境时设置发生了变化。
+</translation></message>
+        <message><source>Detecting installed toolchains...</source><translation>正在检测已安装的工具链...</translation></message>
+        <message><source>Build settings changed during detection. Detect again to refresh the toolchain list.</source><translation>检测期间构建设置已发生变化。请重新检测以刷新工具链列表。</translation></message>
+        <message><source>Selected toolchain: %1
+</source><translation>已选工具链：%1
+</translation></message>
+        <message><source>%1 (Recommended)</source><translation>%1（推荐）</translation></message>
+        <message><source>CMake %1: %2</source><translation>CMake %1：%2</translation></message>
+        <message><source>%1 Qt6 kit(s), %2 MinGW toolchain(s), %3 compatible toolchain preset(s)</source><translation>%1 个 Qt6 套件，%2 个 MinGW 工具链，%3 个兼容的工具链预设</translation></message>
+        <message><source>No compatible toolchain combination was found. Check the CMake, Qt6 kit, compiler and generator paths, then detect again.</source><translation>未找到兼容的工具链组合。请检查 CMake、Qt6 套件、编译器和生成器路径，然后重新检测。</translation></message>
+        <message><source>Build the generated application with a matching Qt6 kit before deploying it.</source><translation>请先使用匹配的 Qt6 套件构建生成的应用，再进行部署。</translation></message>
+        <message><source>Deploy Qt runtime</source><translation>部署 Qt 运行时</translation></message>
+        <message><source>Copy the built application and Qt runtime files into a new folder using the matching windeployqt?
+
+%1
+
+%2</source><translation>是否使用匹配的 windeployqt 将已构建的应用和 Qt 运行时文件复制到新文件夹？
+
+%1
+
+%2</translation></message>
+        <message><source>Choose a deployment folder outside the export folder. Export copies source; deployment copies a built application.</source><translation>请选择导出目录以外的部署目录。导出复制的是源码，部署复制的是已构建的应用。</translation></message>
+        <message><source>Deploying Qt runtime to %1...
+</source><translation>正在将 Qt 运行时部署到 %1...
+</translation></message>
+        <message><source>Directory roles (keep all three separate from the blueprint project and never nested inside each other):
+- Workspace root: stores generated project source code, AI candidates, and review records.
+- Build directory: stores CMake build cache and compiled application binaries.
+- Empty export directory: receives a standalone, independently buildable project copy (must be empty before export).</source><translation>目录用途（三者都必须与蓝图工程分开，且不能相互嵌套）：
+- 工作区根目录：存放生成工程的源代码、AI 候选文件和审阅记录。
+- 构建目录：存放 CMake 构建缓存和编译出的应用可执行文件。
+- 空导出目录：接收可独立构建的独立工程副本（导出前必须为空）。</translation></message>
+        <message><source>Nodes from different units cannot be connected. Connect nodes within the same unit.</source><translation>不同单元的节点不能连接。请在同一个单元内连接节点。</translation></message>
+        <message><source>A connection points to a missing or incompatible port. Reconnect the steps and press F5.</source><translation>有一条连线指向不存在或不兼容的端口。请重新连接各步骤，然后按 F5。</translation></message>
+        <message><source>This project is read-only. Copy it to a writable folder or use Save As to make edits; you can still review, build, or export.</source><translation>此工程为只读。请将其复制到可写文件夹，或使用“另存为”后进行编辑；仍可审阅、构建或导出。</translation></message>
+        <message><source>Configure AI Settings before generating modules (local F5 checks are free), or try the offline example.</source><translation>生成模块前请先配置 AI 设置（本地 F5 检查免费），也可以试用离线示例。</translation></message>
+        <message><source>Choose a regular local workspace folder that is separate from the blueprint project directory.</source><translation>请选择与蓝图工程目录分开的本地普通工作区文件夹。</translation></message>
+        <message><source>No generated source code was found in this workspace yet. Open Generation plan first, or restore the original workspace.</source><translation>此工作区中还没有找到生成的源代码。请先打开生成计划，或恢复原工作区。</translation></message>
+        <message><source>Generated candidates are awaiting local review. Resume review to accept them without sending a new AI request.</source><translation>已生成的候选文件正在等待本地审阅。请恢复审阅以接受它们，无需发送新的 AI 请求。</translation></message>
+        <message><source>Some generated modules were rejected or incomplete. Open Generation plan to retry only the unfinished modules.</source><translation>部分生成模块已被拒绝或未完成。请打开生成计划，仅重试未完成的模块。</translation></message>
+        <message><source>Configure AI Settings or set BLUEPRINT_AI_API_KEY before generating (local F5 checks are free), or try the offline example.</source><translation>生成前请配置 AI 设置或设置 BLUEPRINT_AI_API_KEY（本地 F5 检查免费），也可以试用离线示例。</translation></message>
+        <message><source>Enter a session API key in AI Settings before generating (local F5 checks are free), or try the offline example.</source><translation>生成前请在 AI 设置中输入本次会话的 API 密钥（本地 F5 检查免费），也可以试用离线示例。</translation></message>
+        <message><source>Read-only project: copy or use Save As to edit; reviewing, building, and exporting remain available.</source><translation>只读工程：可复制或使用“另存为”后再编辑；仍可审阅、构建和导出。</translation></message>
+        <message><source>Choose a workspace directory or use Prepare output folders.</source><translation>请选择工作区目录，或使用“准备输出目录”。</translation></message>
+        <message><source>Workspace has no generated source yet.</source><translation>工作区中还没有生成的源代码。</translation></message>
+        <message><source>Generated workspace must be a directory.</source><translation>生成工作区必须是目录。</translation></message>
+        <message><source>Workspace is empty; source code has not been generated yet.</source><translation>工作区为空，尚未生成源代码。</translation></message>
+        <message><source>Generated workspace is missing a valid generation manifest or belongs to other files.</source><translation>生成工作区缺少有效的生成清单，或包含其他文件。</translation></message>
+        <message><source>Generated workspace could not be verified.</source><translation>无法验证生成工作区。</translation></message>
+        <message><source>Generated workspace does not match this Blueprint.</source><translation>生成工作区与此蓝图不匹配。</translation></message>
+        <message><source>Local project files are ready to build.</source><translation>本地工程文件已就绪，可以构建。</translation></message>
+        <message><source>Review history full. Use a new workspace.</source><translation>审阅记录已满。请换用新工作区。</translation></message>
+        <message><source>Candidate missing its review. Keep this workspace and use a new one.</source><translation>候选缺少审阅记录。请保留原工作区，换用新工作区。</translation></message>
+        <message><source>Review unavailable or outdated</source><translation>审阅记录不可用或已过期</translation></message>
+        <message><source>%1 module(s) awaiting local review.</source><translation>有 %1 个模块等待本地审阅。</translation></message>
+        <message><source>All %1 module(s) are accepted and ready to build.</source><translation>全部 %1 个模块均已接受，可以构建。</translation></message>
+        <message><source>This workspace cannot generate the remaining module(s).</source><translation>此工作区无法生成剩余模块。</translation></message>
+        <message><source>%1/%2 modules accepted; %3 rejected or remaining.</source><translation>已接受 %1/%2 个模块；%3 个被拒绝或待处理。</translation></message>
+        <message><source>%1/%2 modules accepted; %3 remaining to generate.</source><translation>已接受 %1/%2 个模块；还有 %3 个待生成。</translation></message>
+        <message><source>Reviewing candidates</source><translation>正在审阅候选文件</translation></message>
+        <message><source>Running a local blueprint check (no AI request or build).</source><translation>正在运行本地蓝图检查（不发送 AI 请求，也不构建）。</translation></message>
+        <message><source>Press F5 to save and run a local blueprint check (no AI request, build, or run).</source><translation>按 F5 保存并运行本地蓝图检查（不发送 AI 请求，也不构建或运行）。</translation></message>
+        <message><source>Read-only · Generation unavailable</source><translation>只读 · 暂不可生成</translation></message>
+        <message><source>Press F5 to run a local blueprint check (no AI request, build, or run).</source><translation>按 F5 运行本地蓝图检查（不发送 AI 请求，也不构建或运行）。</translation></message>
+        <message><source>Read-only · %1</source><translation>只读 · %1</translation></message>
+        <message><source>Exported</source><translation>已导出</translation></message>
+        <message><source>Export complete — open export folder or run the app</source><translation>导出完成 — 打开导出目录或运行应用</translation></message>
+        <message><source>Export complete — open the exported project folder</source><translation>导出完成 — 打开导出的工程文件夹</translation></message>
+        <message><source>The standalone project has been exported. Open the export folder to build or share it independently.</source><translation>独立工程已导出。请打开导出目录，独立构建或分享。</translation></message>
+        <message><source>Ready to run</source><translation>可以运行</translation></message>
+        <message><source>Build succeeded. Run the generated application or export a standalone copy.</source><translation>构建成功。请运行生成的应用，或导出独立副本。</translation></message>
+        <message><source>Build finished (multi-config)</source><translation>构建完成（多配置）</translation></message>
+        <message><source>Executable missing</source><translation>缺少可执行文件</translation></message>
+        <message><source>Rebuild the project to verify the executable</source><translation>请重新构建工程以验证可执行文件</translation></message>
+        <message><source>Workspace not configured</source><translation>未配置工作区</translation></message>
+        <message><source>Restore the original workspace or prepare output folders</source><translation>恢复原工作区或准备输出目录</translation></message>
+        <message><source>Restore the original workspace folder or prepare output folders</source><translation>恢复原工作区文件夹或准备输出目录</translation></message>
+        <message><source>Workspace path is empty. Restore the original workspace to reuse existing files, or prepare output folders.</source><translation>工作区路径为空。请恢复原工作区以复用现有文件，或准备输出目录。</translation></message>
+        <message><source>Workspace path is empty. Choose a workspace directory, restore the original workspace folder, or prepare output folders.</source><translation>工作区路径为空。请选择工作区目录、恢复原工作区文件夹，或准备输出目录。</translation></message>
+        <message><source>Choose a workspace directory or use Prepare output folders before generating or building.</source><translation>生成或构建前，请选择工作区目录或使用“准备输出目录”。</translation></message>
+        <message><source>Workspace path invalid</source><translation>工作区路径无效</translation></message>
+        <message><source>Restore the original workspace or choose a valid folder</source><translation>恢复原工作区或选择有效文件夹</translation></message>
+        <message><source>Restore the original workspace folder or choose a valid folder</source><translation>恢复原工作区文件夹或选择有效文件夹</translation></message>
+        <message><source>Choose a valid workspace outside the blueprint project</source><translation>选择蓝图工程以外的有效工作区</translation></message>
+        <message><source>The selected workspace path is invalid. Restore the original workspace to reuse existing files, or pick a regular local directory outside the blueprint project.</source><translation>所选工作区路径无效。请恢复原工作区以复用现有文件，或在蓝图工程之外选择普通本地目录。</translation></message>
+        <message><source>The selected workspace path is invalid. Restore the original workspace folder, or pick a regular local directory outside the blueprint project.</source><translation>所选工作区路径无效。请恢复原工作区文件夹，或在蓝图工程之外选择普通本地目录。</translation></message>
+        <message><source>Workspace does not match Blueprint</source><translation>工作区与蓝图不匹配</translation></message>
+        <message><source>Restore the original workspace to reuse generated code, or pick an empty workspace</source><translation>恢复原工作区以复用已生成的代码，或选择空工作区</translation></message>
+        <message><source>Restore the original workspace folder, or pick an empty workspace</source><translation>恢复原工作区文件夹，或选择空工作区</translation></message>
+        <message><source>Switch to the matching workspace, or choose an empty workspace</source><translation>切换到匹配的工作区，或选择空工作区</translation></message>
+        <message><source>This workspace does not match the current Blueprint. Restore the original workspace to reuse already generated code without paying again, or choose an empty folder.</source><translation>此工作区与当前蓝图不匹配。请恢复原工作区以复用已生成的代码，避免重复付费，或选择空文件夹。</translation></message>
+        <message><source>This workspace does not match the current Blueprint. Switch back to this project's original workspace folder, or choose an empty folder.</source><translation>此工作区与当前蓝图不匹配。请切回此工程的原工作区文件夹，或选择空文件夹。</translation></message>
+        <message><source>This workspace does not match the current Blueprint. Switch back to the workspace where code was already generated, or pick an empty folder.</source><translation>此工作区与当前蓝图不匹配。请切回已生成过代码的工作区，或选择空文件夹。</translation></message>
+        <message><source>Create a fresh example from the welcome screen</source><translation>从欢迎页面创建新的示例</translation></message>
+        <message><source>This example workspace contains files that cannot be reviewed. Create a fresh example to continue.</source><translation>此示例工作区包含无法审阅的文件。请创建新的示例以继续。</translation></message>
+        <message><source>Workspace cannot generate blocked modules</source><translation>工作区无法生成受阻模块</translation></message>
+        <message><source>Open Generation plan for available modules (or a new workspace for blocked ones)</source><translation>打开生成计划处理可用模块（受阻模块需使用新工作区）</translation></message>
+        <message><source>Choose a new empty workspace for the blocked module(s)</source><translation>为受阻模块选择新的空工作区</translation></message>
+        <message><source>%1 accepted, %2 available to generate, %3 blocked: %4 Accepted code is reused; blocked modules need a new workspace.</source><translation>已接受 %1 个，可生成 %2 个，受阻 %3 个：%4 已接受的代码会复用；受阻模块需要使用新工作区。</translation></message>
+        <message><source>%1 accepted, %2 blocked: %3 Accepted code is not regenerated; generate the blocked modules in a new empty workspace.</source><translation>已接受 %1 个，受阻 %2 个：%3 已接受的代码不会重新生成；请在新的空工作区中生成受阻模块。</translation></message>
+        <message><source>Pending review (%1)</source><translation>待审阅（%1）</translation></message>
+        <message><source>Resume review for pending modules (no new AI request)</source><translation>恢复待审阅模块的审阅（不发送新的 AI 请求）</translation></message>
+        <message><source>Offline example has %1 module(s) awaiting local review. Review and accept each file, then build (no AI request).</source><translation>离线示例有 %1 个模块等待本地审阅。请审阅并接受每个文件，然后构建（不发送 AI 请求）。</translation></message>
+        <message><source>%1 module(s) already have generated candidates awaiting review. Resume review locally without sending a new AI request.</source><translation>已有 %1 个模块生成了待审阅的候选文件。请在本地恢复审阅，无需发送新的 AI 请求。</translation></message>
+        <message><source>Offline example — ready to build</source><translation>离线示例 — 可以构建</translation></message>
+        <message><source>Ready to build</source><translation>可以构建</translation></message>
+        <message><source>Build the project (generated code is already ready)</source><translation>构建工程（生成的代码已就绪）</translation></message>
+        <message><source>All %1 module(s) are accepted in this workspace. Build, run, or export without regenerating.</source><translation>此工作区中全部 %1 个模块均已接受。可直接构建、运行或导出，无需重新生成。</translation></message>
+        <message><source>Local project files are ready in this workspace. Build, run, or export without AI requests.</source><translation>此工作区中的本地工程文件已就绪。可直接构建、运行或导出，无需发送 AI 请求。</translation></message>
+        <message><source>Restore the original example workspace</source><translation>恢复原示例工作区</translation></message>
+        <message><source>The offline example workspace has no generated files yet. Restore the original example workspace or create a fresh example.</source><translation>离线示例工作区中还没有生成的文件。请恢复原示例工作区或创建新的示例。</translation></message>
+        <message><source>Ready for local project (no AI needed)</source><translation>可以创建本地工程（无需 AI）</translation></message>
+        <message><source>Create local project in Generation plan (no AI needed)</source><translation>在生成计划中创建本地工程（无需 AI）</translation></message>
+        <message><source>This blueprint has no AI modules. Open Generation plan to create local project files without configuring AI, then build.</source><translation>此蓝图没有 AI 模块。请打开生成计划，无需配置 AI 即可创建本地工程文件，然后构建。</translation></message>
+        <message><source>AI not configured</source><translation>未配置 AI</translation></message>
+        <message><source>Configure AI Settings (or try the offline example)</source><translation>配置 AI 设置（或试用离线示例）</translation></message>
+        <message><source>Open Generation plan to generate source code</source><translation>打开生成计划以生成源代码</translation></message>
+        <message><source>Blueprint check passed. Open Generation plan to generate %1 module(s), review them, then build.</source><translation>蓝图检查通过。请打开生成计划生成 %1 个模块，审阅后再构建。</translation></message>
+        <message><source>Some offline example modules are not accepted yet. Review the example files or create a fresh example.</source><translation>部分离线示例模块尚未接受。请审阅示例文件或创建新的示例。</translation></message>
+        <message><source>Configure AI Settings to generate remaining modules</source><translation>配置 AI 设置以生成剩余模块</translation></message>
+        <message><source>%1/%2 modules accepted. %3 Only unfinished modules need AI; accepted code is reused.</source><translation>已接受 %1/%2 个模块。%3 只有未完成的模块需要 AI；已接受的代码会被复用。</translation></message>
+        <message><source>%1/%2 modules accepted</source><translation>已接受 %1/%2 个模块</translation></message>
+        <message><source>Open Generation plan to retry rejected or remaining modules</source><translation>打开生成计划以重试被拒绝或剩余的模块</translation></message>
+        <message><source>Open Generation plan to generate remaining modules</source><translation>打开生成计划以生成剩余模块</translation></message>
+        <message><source>%1/%2 modules accepted (%3 remaining). Open Generation plan to generate only unfinished modules while reusing accepted code.</source><translation>已接受 %1/%2 个模块（剩余 %3 个）。请打开生成计划，仅生成未完成的模块并复用已接受的代码。</translation></message>
+        <message><source>Generated workspace is linked to a different project directory on this computer. Open the original project or choose an empty folder. Existing files are unchanged.</source><translation>本机记录显示此工作区已关联其他工程目录。请打开原工程或选择空目录。现有文件未改动。</translation></message>
+    <message><source>Copy log</source><translation>复制日志</translation></message>
+    <message><source>Clear log</source><translation>清空日志</translation></message>
+    <message><source>Already accepted: %1. Build the existing source or open Generation plan for remaining modules. No AI request was sent.</source><translation>%1 的源码已经接受。可直接构建，或打开生成计划处理剩余模块。本次未发送 AI 请求。</translation></message>
+    <message><source>Source or review records for %1 have changed. No AI request was sent. Keep your edits and use a new empty workspace, or restore a verified backup.</source><translation>%1 的源码或审阅记录已变化。本次未发送 AI 请求。请保留修改并选择新空工作区，或从可靠备份恢复。</translation></message>
+    <message><source>Generated workspace snapshot is missing or damaged. Keep the files and restore a verified backup or use an empty folder.</source><translation>工作区快照缺失或损坏。请保留文件，从可靠备份恢复或选择空目录。</translation></message>
+    <message><source>Generated workspace belongs to another or unknown project (%1). Files are unchanged. Select the matching workspace or an empty folder.</source><translation>工作区属于其他工程或归属未知（%1）。文件未改动。请选择匹配的工作区或空目录。</translation></message>
+    <message><source>added node %1</source><translation>新增节点 %1</translation></message>
+    <message><source>node name (%1)</source><translation>节点名称（%1）</translation></message>
+    <message><source>description (%1)</source><translation>描述（%1）</translation></message>
+    <message><source>node contract (%1)</source><translation>节点接口（%1）</translation></message>
+    <message><source>removed nodes (%1)</source><translation>删除节点（%1）</translation></message>
+    <message><source>connections</source><translation>连线</translation></message>
+    <message><source>project settings</source><translation>工程设置</translation></message>
+    <message><source>Generated workspace for %1 (%2) uses an earlier Blueprint. Changed: %3. To keep the old source, restore that Blueprint or use Prepare output folders and open Generation plan. New AI requests may cost money.</source><translation>%1（%2）的工作区对应旧版蓝图。变更内容为%3。要保留旧源码，请恢复原蓝图，或使用“准备输出目录”后打开生成计划。新的 AI 请求可能产生费用。</translation></message>
+    <message><source>Blueprint changed — keep old source and prepare new output folders</source><translation>蓝图已更改，保留旧源码并准备新输出目录</translation></message>
+    <message><source>Choose a new local build folder outside the project, workspace and export folder.</source><translation>请在工程、工作区和导出目录之外选择新的本机构建目录。</translation></message>
+    <message><source>Build setup</source><translation>构建配置</translation></message>
+    <message><source>The build folder has incompatible or unreadable CMake settings. Choose a fresh folder or restore a matching toolchain.</source><translation>当前构建目录的 CMake 配置不兼容或无法读取。请选择新目录，或恢复匹配的编译环境。</translation></message>
+    <message><source>The selected build tools cannot be used together. Detect installed tools and choose a compatible kit.</source><translation>当前构建工具无法配合使用。请重新检测本机环境，选择兼容的工具套件。</translation></message>
+    <message><source>Your blueprint and source are unchanged. No AI request is needed. Check the settings, then build again.</source><translation>蓝图和已有源码未改动，无需重新调用 AI。核对配置后即可再次构建。</translation></message>
+    <message><source>Use new folder</source><translation>使用推荐目录</translation></message>
+    <message><source>Restore kit</source><translation>恢复原环境</translation></message>
+</context>
     <context>
         <name>ProjectExporter</name>
         <message><source>Workspace and export target must not overlap</source><translation>工作区和导出目录不能相同或互相包含。请选择另一个空文件夹。</translation></message>
@@ -838,6 +1277,8 @@ Read-only snapshot
         <message><source>The built application changed. Rebuild before running.</source><translation>构建出的应用已更改。请重新构建后再运行。</translation></message>
         <message><source>The generated application could not load Qt or another library. Add the bin folders of the Qt kit and compiler used for this build to PATH, restart the editor, then build and run again.</source><translation>生成的应用无法加载 Qt 等运行库。请将构建所用 Qt 套件和编译器的 bin 目录加入 PATH，重启编辑器后重新构建并运行。</translation></message>
         <message><source>Could not start the generated application: %1</source><translation>无法启动生成的应用：%1</translation></message>
+        <message><source>The build configuration "%1" is not listed in CMakeCache.txt (available: %2). Rebuild with a supported configuration.</source><translation>构建配置“%1”未列在 CMakeCache.txt 中（可用配置：%2）。请使用受支持的配置重新构建。</translation></message>
+        <message><source>The build uses a single-configuration generator, but configuration "%1" was requested. Rebuild before running.</source><translation>此构建使用单配置生成器，但请求了配置“%1”。请重新构建后再运行。</translation></message>
     </context>
     <context>
         <name>ValidationDiagnosticsDialog</name>

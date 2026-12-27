@@ -183,7 +183,9 @@ void BuildService::startStage(BuildStage stage)
         arguments = {QStringLiteral("--build"), m_request.buildDirectory};
         arguments.append(m_request.buildArguments);
     }
-    const auto environment = AiCredentialStore::childEnvironment(QProcessEnvironment::systemEnvironment());
+    const auto environment = m_request.environment
+        ? *m_request.environment
+        : AiCredentialStore::childEnvironment(QProcessEnvironment::systemEnvironment());
     m_process->setProcessEnvironment(environment);
     m_process->start(m_request.cmakeExecutable, arguments);
 }

@@ -1,4 +1,5 @@
 #include "app/project_paths.h"
+#include "app/workflow_guidance.h"
 #include "ai/ai_credential_store.h"
 #include <QProcessEnvironment>
 #include <QUuid>
@@ -72,6 +73,16 @@ Qt::DropAction dropOnCanvas(QWidget *viewport, const QMimeData &data, Qt::DropAc
     QApplication::sendEvent(viewport, &drop);
     return drop.isAccepted() ? drop.dropAction() : Qt::IgnoreAction;
 }
+
+class WorkspaceClient final : public IAiClient
+{
+public:
+    using IAiClient::IAiClient;
+    void generate(const AiRequest &request) override
+    {
+        emit responseReady(request.requestId, R"({"nodeId":"compute","summary":"done","files":[{"path":"src/modules/compute/implementation/worker.cpp","content":"// candidate"}]})");
+    }
+};
 
 class CountingClient final : public IAiClient
 {
@@ -660,6 +671,140 @@ private slots:
         QVERIFY(!root.exists("workspace"));
     }
 
+    void workspaceSnapshotChanges()
+    {
+        QTemporaryDir workspace;
+        const auto plan = EditorFixture::runtimePlan();
+        QVERIFY(plan && workspace.isValid());
+        const auto original = plan->document;
+        QVERIFY(ProjectScaffolder::createRuntime(original, workspace.path()));
+        const auto manifest = workspace.filePath("generation-manifest.json");
+        const auto bytes = EditorFixture::read(manifest);
+        QVERIFY(!bytes.isEmpty());
+        auto changed = [&](BlueprintDocument document, const QString &detail, bool same = true) {
+            const auto inspection = WorkflowGuidance::inspectWorkspace(workspace.path(), document, {}, true);
+            QCOMPARE(inspection.kind, WorkflowGuidance::WorkspaceKind::WrongWorkspace);
+            QCOMPARE(inspection.earlierBlueprint, same);
+            QVERIFY2(inspection.userDetail.contains(detail), qPrintable(inspection.userDetail));
+            QVERIFY(!WorkflowGuidance::workspaceMatchesBlueprintSnapshot(workspace.path(), document));
+            QVERIFY(!ProjectScaffolder::createRuntime(document, workspace.path()));
+            QCOMPARE(EditorFixture::read(manifest), bytes);
+        };
+        auto version = original;
+        version.nodes[1].name += " v2";
+        changed(version, "node name");
+        version = original;
+        version.nodes[1].description += " step 2";
+        changed(version, "description");
+        version = original;
+        auto extra = version.nodes[1];
+        extra.id = "extra";
+        version.nodes.append(extra);
+        changed(version, "added node");
+        version = original;
+        version.nodes.removeAt(1);
+        changed(version, "removed nodes");
+        version = original;
+        version.edges.first().target = version.nodes.last().id;
+        changed(version, "connections");
+        version = original;
+        version.projectId += "_other";
+        changed(version, original.projectId, false);
+        QVERIFY(ProjectScaffolder::createRuntime(original, workspace.path()));
+        QFile snapshot(workspace.filePath("generated-project/src/contracts/source-blueprint.json"));
+        QVERIFY(snapshot.open(QIODevice::Append));
+        QCOMPARE(snapshot.write(" "), 1);
+        snapshot.close();
+        changed(original, "damaged", false);
+    }
+
+    void acceptedSourceSurvivesReopenAndLayoutChanges()
+    {
+        QTemporaryDir project, workspace, copy, build;
+        int requests = 0;
+        auto client = [&](const AiProviderSettings &, QObject *parent) {
+            ++requests;
+            return new WorkspaceClient(parent);
+        };
+        const auto source = workspace.filePath("generated-project/src/modules/compute/implementation/worker.cpp");
+        const auto manifest = workspace.filePath("generation-manifest.json");
+        {
+            MainWindow first(client);
+            first.show();
+            QVERIFY(EditorFixture::install(first, project.path()));
+            first.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
+            QVERIFY(EditorFixture::selectNode(first, 1));
+            auto *generate = first.findChild<QAction *>("generateSelectedNodeAction");
+            generate->trigger();
+            auto *review = first.findChild<CandidateReviewDialog *>();
+            QVERIFY(review);
+            review->findChild<QPushButton *>("acceptCandidateButton")->click();
+            review->close();
+            QTRY_VERIFY(!first.findChild<CandidateReviewDialog *>());
+            QCOMPARE(EditorFixture::read(source), QByteArray("// candidate"));
+            QVERIFY(generate->isEnabled());
+            generate->trigger();
+            QCOMPARE(requests, 1);
+        }
+        const auto record = EditorFixture::read(manifest);
+        MainWindow window(client);
+        QVERIFY(window.setLanguage("en"));
+        window.show();
+        QVERIFY(EditorFixture::open(window, project.path()));
+        auto *path = window.findChild<QLineEdit *>("workspacePathEdit");
+        QCOMPARE(path->text(), workspace.path());
+        auto *generate = window.findChild<QAction *>("generateSelectedNodeAction");
+        auto repeat = [&] {
+            QVERIFY(EditorFixture::selectNode(window, 1));
+            QVERIFY(generate->isEnabled());
+            generate->trigger();
+            QCOMPARE(requests, 1);
+            QCOMPARE(EditorFixture::read(manifest), record);
+        };
+        repeat();
+        auto *view = window.v2View()->graphicsView();
+        auto *item = view->scene()->selectedItems().first();
+        const auto from = view->mapFromScene(item->sceneBoundingRect().center());
+        const auto before = window.v2View()->nodePosition(1);
+        QTest::mousePress(view->viewport(), Qt::LeftButton, {}, from);
+        QTest::mouseMove(view->viewport(), from + QPoint(65, 38));
+        QTest::mouseRelease(view->viewport(), Qt::LeftButton, {}, from + QPoint(65, 38));
+        QVERIFY(window.v2View()->nodePosition(1) != before);
+        repeat();
+        window.findChild<QLineEdit *>("buildDirectoryEdit")->setText(build.path());
+        repeat();
+        window.setBuildToolConfiguration(build.filePath("cmake"), {});
+        repeat();
+        QFile file(source);
+        QVERIFY(file.open(QIODevice::Append));
+        QCOMPARE(file.write(" user"), 5);
+        file.close();
+        repeat();
+        QCOMPARE(EditorFixture::read(source), QByteArray("// candidate user"));
+        QVERIFY(window.findChild<QLabel *>("generationStatus")->text().contains("Keep your edits"));
+        MainWindow other(client);
+        QVERIFY(other.setLanguage("en"));
+        QVERIFY(EditorFixture::install(other, copy.path()));
+        auto *otherPath = other.findChild<QLineEdit *>("workspacePathEdit");
+        QVERIFY(otherPath->text().isEmpty());
+        otherPath->setText(workspace.path());
+        QVERIFY(EditorFixture::selectNode(other, 1));
+        other.findChild<QAction *>("generateSelectedNodeAction")->trigger();
+        QVERIFY(other.findChild<QLabel *>("generationStatus")->text().contains("different project directory"));
+        QCOMPARE(requests, 1);
+        QCOMPARE(EditorFixture::read(source), QByteArray("// candidate user"));
+        QCOMPARE(EditorFixture::read(manifest), record);
+        QTemporaryDir destination;
+        QVERIFY(destination.isValid());
+        const auto renamed = destination.filePath("renamed");
+        QVERIFY(QDir().rename(workspace.path(), renamed));
+        otherPath->setText(renamed);
+        other.findChild<QAction *>("generateSelectedNodeAction")->trigger();
+        QVERIFY(other.findChild<QLabel *>("generationStatus")->text().contains("different project directory"));
+        QCOMPARE(requests, 1);
+        QVERIFY(QDir().rename(renamed, workspace.path()));
+    }
+
     void ordinaryProjectsSwitchAndRestoreOnlyKnownDirectoryIdentities()
     {
         QTemporaryDir parent, legacy, copy;
@@ -842,7 +987,10 @@ private slots:
         QVERIFY(EditorFixture::install(window, project.path()));
         window.findChild<QLineEdit *>("workspacePathEdit")->setText(from);
         window.findChild<QLineEdit *>("exportTargetEdit")->setText(to);
+        QSignalSpy exported(&window, &MainWindow::exportFinished);
         window.findChild<QAction *>("toolbarExportAction")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+        QVERIFY(exported.first().first().toBool());
         QVERIFY(QDir(sibling).isEmpty());
         QVERIFY(QFileInfo::exists(QDir(to).filePath("CMakeLists.txt")));
         QCOMPARE(EditorFixture::read(QDir(to).filePath("generation-manifest.json")),
@@ -1143,12 +1291,16 @@ private slots:
         QVERIFY(ProjectScaffolder::createRuntime(plan->document, source->text()));
         const auto destination = target->text();
         target->setText(build->text());
+        QSignalSpy exported(&window, &MainWindow::exportFinished);
         runExport->trigger();
+        QVERIFY(exported.isEmpty());
         QVERIFY(QDir(build->text()).isEmpty());
         QTRY_VERIFY(target->hasFocus());
         QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("构建目录")));
         target->setText(destination);
         runExport->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+        QVERIFY(exported.first().first().toBool());
         QVERIFY(QFileInfo::exists(QDir(destination).filePath("CMakeLists.txt")));
         window.findChild<QLineEdit *>("cmakeExecutableEdit")->clear();
         build->setText(QDir(destination).filePath("objects"));
@@ -1180,6 +1332,7 @@ private slots:
         dialogs.start(5);
         runExport->trigger();
         QCOMPARE(pickers, 1);
+        QCOMPARE(exported.size(), 1);
         QVERIFY(target->text().isEmpty());
         QCOMPARE(source->text(), workspace);
         QCOMPARE(build->text(), objects);
@@ -1188,6 +1341,8 @@ private slots:
         runExport->trigger();
         dialogs.stop();
         QCOMPARE(pickers, 2);
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 2, 30000);
+        QVERIFY(exported.last().first().toBool());
         QCOMPARE(target->text(), next.path());
         QVERIFY(QFileInfo::exists(next.filePath("CMakeLists.txt")));
         QVERIFY(!QFileInfo::exists(objects));
@@ -1215,7 +1370,10 @@ private slots:
         QDesktopServices::setUrlHandler("file", this, "captureDirectory");
         const auto reset = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
         const auto destination = target->text();
+        QSignalSpy exported(&window, &MainWindow::exportFinished);
         action->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+        QVERIFY(exported.first().first().toBool());
         QTRY_VERIFY(open->isVisible());
         QCOMPARE(open->text(), QStringLiteral("打开导出目录"));
         QVERIFY(QFileInfo::exists(QDir(destination).filePath("CMakeLists.txt")));
@@ -1229,6 +1387,8 @@ private slots:
         QCOMPARE(m_openedDirectories.size(), 1);
         QVERIFY(open->isHidden());
         action->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 2, 30000);
+        QVERIFY(exported.last().first().toBool());
         QTRY_VERIFY(open->isVisible());
         target->setText(parent.path());
         QVERIFY(open->isHidden());
@@ -1264,7 +1424,10 @@ private slots:
         keep.close();
         QVERIFY(!window.v2View()->operationStatus().isEmpty());
 
+        QSignalSpy exported(&window, &MainWindow::exportFinished);
         action->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+        QVERIFY(!exported.first().first().toBool());
         QCOMPARE(occupied.entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList{"keep.txt"});
         QCOMPARE(EditorFixture::read(keep.fileName()), QByteArray("keep"));
         QCOMPARE(target->text(), occupied.path());
@@ -1281,6 +1444,8 @@ private slots:
         QVERIFY(QDir().mkdir(retry));
         target->setText(retry);
         button->click();
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 2, 30000);
+        QVERIFY(exported.last().first().toBool());
         QVERIFY(QFileInfo::exists(QDir(retry).filePath("CMakeLists.txt")));
         QCOMPARE(EditorFixture::read(QDir(retry).filePath("generation-manifest.json")),
                  EditorFixture::read(workspace.filePath("generation-manifest.json")));

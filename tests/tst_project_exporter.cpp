@@ -173,6 +173,7 @@ private slots:
     void mainWindowExportClickKeepsPathEditBehavior();
     void mainWindowExportPreparesWorkspace_data();
     void mainWindowExportPreparesWorkspace();
+    void exportKeepsUiResponsiveAndRejectsDuplicateClicks();
     void mainWindowProtectsTheActiveBuildFolderDuringExport();
     void mainWindowExportBlocksOnSaveFailure_data();
     void mainWindowExportBlocksOnSaveFailure();
@@ -652,8 +653,7 @@ void ProjectExporterTest::mainWindowProtectsTheActiveBuildFolderDuringExport()
     QVERIFY(source && build && target && action && service);
     source->setText(workspace);
     build->setText(active);
-    // Use an empty source to end configure without starting a build. Exercise
-    // both synchronous exports before the event loop delivers completion.
+    // Exercise both requests before the event loop delivers configure completion.
     BuildRequest request;
     request.cmakeExecutable = QString::fromUtf8(TASK9_CMAKE_COMMAND);
     request.sourceDirectory = root.filePath("blank");
@@ -663,12 +663,55 @@ void ProjectExporterTest::mainWindowProtectsTheActiveBuildFolderDuringExport()
     build->setText(root.filePath("future"));
     target->setText(nested);
     QVERIFY(action->isEnabled() && service->isRunning());
+    QSignalSpy exported(&window, &MainWindow::exportFinished);
     action->trigger();
+    QVERIFY(exported.isEmpty());
     QVERIFY(QDir(nested).isEmpty());
     target->setText(separate);
     action->trigger();
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+    QVERIFY(exported.first().first().toBool());
+    QVERIFY(QDir(nested).isEmpty());
     QVERIFY(QFileInfo::exists(QDir(separate).filePath("CMakeLists.txt")));
     QTRY_VERIFY_WITH_TIMEOUT(!service->isRunning(), 30000);
+}
+
+void ProjectExporterTest::exportKeepsUiResponsiveAndRejectsDuplicateClicks()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto workspace = root.filePath("workspace");
+    const auto target = root.filePath("export");
+    QVERIFY(QDir().mkdir(workspace));
+    QVERIFY(QDir().mkdir(target));
+    QVERIFY(ProjectScaffolder::create(blueprint(), workspace));
+    MainWindow window;
+    auto *source = window.findChild<QLineEdit *>("workspacePathEdit");
+    auto *destination = window.findChild<QLineEdit *>("exportTargetEdit");
+    auto *button = window.findChild<QPushButton *>("exportProjectButton");
+    auto *action = window.findChild<QAction *>("toolbarExportAction");
+    QVERIFY(source && destination && button && action);
+    source->setText(workspace);
+    destination->setText(target);
+    QVERIFY(showBuildPanel(window));
+    QVERIFY(button->isEnabled() && action->isEnabled());
+    bool responsive = false;
+    QSignalSpy finished(&window, &MainWindow::exportFinished);
+    // Queue before dispatch so even a fast worker cannot post completion first.
+    QObject timerContext;
+    QTimer::singleShot(0, &timerContext, [&] {
+        responsive = finished.isEmpty() && !action->isEnabled() && !button->isEnabled();
+        action->trigger();
+        button->click();
+    });
+    button->click();
+    QVERIFY(finished.isEmpty());
+    QVERIFY(!action->isEnabled() && !button->isEnabled());
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 30000);
+    QVERIFY(responsive);
+    QVERIFY(finished.first().first().toBool());
+    QVERIFY(button->isEnabled() && action->isEnabled());
+    QVERIFY(QFileInfo::exists(QDir(target).filePath("CMakeLists.txt")));
 }
 
 void ProjectExporterTest::mainWindowExportPreparesWorkspace()
@@ -713,10 +756,17 @@ void ProjectExporterTest::mainWindowExportPreparesWorkspace()
         chooseMessageBox(QMessageBox::ButtonRole(decision));
     }
     if (switchWorkspace) pathEdit->setText(second); // No editingFinished signal.
+    QSignalSpy exported(&window, &MainWindow::exportFinished);
     if (toolbar) action->trigger();
     else button->click();
 
     const bool cancelled = decision == QMessageBox::RejectRole;
+    if (cancelled) {
+        QVERIFY(exported.isEmpty());
+    } else {
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+        QVERIFY(exported.first().first().toBool());
+    }
     const QString expectedWorkspace = cancelled || !switchWorkspace ? first : second;
     QCOMPARE(browser->workspacePath(), expectedWorkspace);
     QCOMPARE(pathEdit->text(), expectedWorkspace);
@@ -827,7 +877,10 @@ void ProjectExporterTest::mainWindowExportFailurePreservesEditorAndAllowsRetry()
     editor->insertPlainText(QStringLiteral("int value = 2;\n"));
     targetEdit->setText(failedTarget);
     chooseMessageBox(QMessageBox::AcceptRole);
+    QSignalSpy exported(&window, &MainWindow::exportFinished);
     button->click();
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+    QVERIFY(!exported.first().first().toBool());
     QCOMPARE(browser->workspacePath(), workspace);
     QCOMPARE(editor->toPlainText(), QStringLiteral("int value = 2;\n"));
     QVERIFY(!browser->hasUnsavedChanges());
@@ -836,6 +889,8 @@ void ProjectExporterTest::mainWindowExportFailurePreservesEditorAndAllowsRetry()
     QVERIFY(log->toPlainText().contains(QStringLiteral("Export failed")));
     targetEdit->setText(retryTarget);
     button->click();
+    QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 2, 30000);
+    QVERIFY(exported.last().first().toBool());
     QCOMPARE(readFile(QDir(retryTarget).filePath(QStringLiteral("src/custom.cpp"))),
              QByteArray("int value = 2;\n"));
     QVERIFY(!browser->hasUnsavedChanges());

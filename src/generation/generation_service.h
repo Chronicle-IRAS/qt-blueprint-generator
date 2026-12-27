@@ -97,6 +97,8 @@ public:
         QString *errorMessage = nullptr);
 
 signals:
+    void transferProgress(const QUuid &requestId, IAiClient::Transfer stage, qint64 receivedBytes);
+    void parsingResponse(const QUuid &requestId);
     void generationSucceeded(const QUuid &requestId, const GenerationResult &result);
     void generationFailed(const QUuid &requestId, const QString &errorMessage);
 
