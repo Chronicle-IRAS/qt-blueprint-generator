@@ -139,7 +139,8 @@ export async function sourceFile(file: string): Promise<Source> {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-export async function context(trust: string | undefined): Promise<Context> {
+export async function context(trust: string | undefined, source?: Source): Promise<Context> {
+  // A document can select a known catalog, never supply its own authority.
   // In particular, never auto-load a trust.json found beside the project.
   let name = "builtin";
   let declarations: unknown;
@@ -148,7 +149,11 @@ export async function context(trust: string | undefined): Promise<Context> {
     declarations = checkedJson(await readText(name, 3), 3);
   } else {
     const path = fileURLToPath(new URL("../../examples/blueprint-v2-editor/", import.meta.url));
-    declarations = checkedJson(await readFile(join(path, "trust.json"), "utf8"), 3);
+    const requested = source ? JSON.parse(source.sourceText)?.pluginLocks : undefined;
+    const legacy = Array.isArray(requested) && requested.some(
+      lock => isRecord(lock) && lock.pluginId === "org.blueprint.qt" && lock.version === "0.1.0");
+    if (legacy) name = "builtin-legacy";
+    declarations = checkedJson(await readFile(join(path, legacy ? "trust.json" : "pipeline.json"), "utf8"), 3);
   }
   if (!isRecord(declarations) || !Array.isArray(declarations.descriptors) || !Array.isArray(declarations.trustedLocks))
     throw new QbgError(3, "TRUST_INVALID", "Trust input must contain descriptors and trustedLocks arrays");

@@ -10,7 +10,8 @@
     "dist/tools/schema-contracts/*.js",
     "dist/schemas/blueprint-v2.schema.json",
     "dist/schemas/plugin-descriptor-v1.schema.json",
-    "dist/examples/blueprint-v2-editor/trust.json"
+    "dist/examples/blueprint-v2-editor/trust.json",
+    "dist/examples/blueprint-v2-editor/pipeline.json"
   ],
   "scripts": {
     "build:qbg": "node build-qbg.mjs",

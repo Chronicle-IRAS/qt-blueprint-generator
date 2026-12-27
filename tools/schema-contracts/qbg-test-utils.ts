@@ -15,7 +15,7 @@ beforeAll(() => {
     ...readdirSync(here).filter(n => n.endsWith(".ts") && !n.endsWith(".test.ts")),
     "build-qbg.mjs", "tsconfig.qbg.json", "tsconfig.json",
     "../../schemas/blueprint-v2.schema.json", "../../schemas/plugin-descriptor-v1.schema.json",
-    "../../examples/blueprint-v2-editor/trust.json",
+    "../../examples/blueprint-v2-editor/trust.json", "../../examples/blueprint-v2-editor/pipeline.json",
   ];
   if (!built || inputs.some(f => statSync(join(here, f)).mtimeMs > built)) {
     execFileSync(process.execPath, ["build-qbg.mjs"], { cwd: here, timeout: 90_000 });

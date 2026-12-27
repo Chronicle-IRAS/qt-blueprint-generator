@@ -28,7 +28,8 @@ it("rejects ambiguous options, duplicate object keys and non-UTF8 input", async 
   const dir = await mkdtemp(join(tmpdir(), "qbg-args-"));
   try {
     const file = join(dir, "input.json");
-    expect(await run(["validate", "--unknown"])).toMatchObject({ exitCode: 2, command: "validate" });
+    for (const command of ["validate", "plugins list", "project inspect"])
+      expect(await run([...command.split(" "), "--unknown"])).toMatchObject({ exitCode: 2, command });
     await writeFile(file, '{"key":"do-not-echo",\n}');
     const invalid = await run(["validate", file]);
     expect(invalid).toMatchObject({ exitCode: 4, diagnostics: [{ code: "JSON_PARSE_ERROR", hint: expect.any(String) }] });
