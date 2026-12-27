@@ -17,7 +17,7 @@ qbg plugins list --json
 qbg plugins describe org.blueprint.qt --json
 ```
 
-不方便创建全局链接时，把下文的 `qbg` 换成 `node tools/schema-contracts/dist/qbg-cli.js`。开发时修改源码、Schema 或内置目录后，需要重新构建。运行 `npm run typecheck` 和 `npm test` 可在 `tools/schema-contracts` 复验。
+无需全局链接也能使用。在仓库根目录，把下文的 `qbg` 换成 `node tools/schema-contracts/dist/qbg-cli.js`。在其他目录使用脚本的绝对路径。若 PowerShell 禁止运行 npm 生成的脚本，可使用 `npm.cmd` 和 `qbg.cmd`。开发时修改源码、Schema 或内置目录后，需要重新构建。运行 `npm run typecheck` 和 `npm test` 可在 `tools/schema-contracts` 复验。
 
 ## 先了解工程，再判断能否生成
 
@@ -32,11 +32,11 @@ qbg validate examples/blueprint-v2-readonly/blueprint.json --trust examples/blue
 
 | 目的 | 命令 | 关注的结果 |
 | --- | --- | --- |
-| 识别工程 | `qbg project inspect DIR` | `data.file`、`sha256`、信任来源、插件锁、构建单元、节点和边 |
-| 查找插件 | `qbg plugins list` | 可信的插件 ID、版本、目标和节点类型 |
-| 查端口契约 | `qbg plugins describe ID` | 节点定义、静态端口方向和类型、属性约束及依赖 |
-| 跟踪连接 | `qbg topology FILE` | 节点、端口、连接端点、跨单元通道和驱动绑定 |
-| 检查可用性 | `qbg validate FILE` | `schemaValid`、`semanticValid`、错误定位和修复建议 |
+| 识别工程 | `qbg project inspect DIR --json` | `data.file`、`sha256`、信任来源、插件锁、构建单元、节点和边 |
+| 查找插件 | `qbg plugins list --json` | 可信的插件 ID、版本、目标和节点类型 |
+| 查端口契约 | `qbg plugins describe ID --json` | 节点定义、静态端口方向和类型、属性约束及依赖 |
+| 跟踪连接 | `qbg topology FILE --json` | 节点、端口、连接端点、跨单元通道和驱动绑定 |
+| 检查可用性 | `qbg validate FILE --json` | `schemaValid`、`semanticValid`、错误定位和修复建议 |
 
 `inspect` 按顺序查找 `DIR/blueprint.json`、`DIR/blueprint/blueprint.json` 和 `DIR/project/blueprint.json`。其余文件命令直接接收蓝图文件路径。输入使用无 BOM 的 UTF-8，单个文件最大 8 MiB。不要把密钥、服务配置或未经核实的项目声明当作信任文件。工具不会根据蓝图中的锁自行构造信任，也不会执行插件代码。
 
