@@ -90,7 +90,24 @@ bool safeText(const QString &text)
     // Credential storage and settings are outside the allowlist. Also refuse
     // credential-looking literals pasted into code, comments or metadata.
     static const QRegularExpression secret(
-        R"rx((?:\bsk-(?:proj-|ant-)?[a-z0-9_-]{6,}|gh[pousr]_[a-z0-9]{10,}|github_pat_|AKIA[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bbearer\s+[a-z0-9._+/=-]{6,}|\beyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}|://[^\s/:]+:[^\s@/]+@|(?:api[ _-]?key|access[ _-]?(?:key|token)|auth(?:orization)?[ _-]?token|client[ _-]?secret|authorization|password|passwd|passphrase|secret|token|密码|密钥)["'\s\\]*[:=]))rx",
+        R"rx(\bsk-(?:proj-|ant-)?[a-z0-9_-]{6,}|gh[pousr]_[a-z0-9]{10,}|github_pat_|AKIA[A-Z0-9]{16})rx"
+        R"rx(|AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bbearer\s+[a-z0-9._+/=-]{6,})rx"
+        R"rx(|\beyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}|://[^\s/:]+:[^\s@/]+@)rx"
+        // Common names also identify widgets and variables. Require a quoted
+        // literal (including escaped JSON and Qt strings) or a complete bare
+        // value, excluding names immediately followed by a call or template.
+        R"rx(|(?x:
+            (?:api[ _-]?key|access[ _-]?(?:key|token)|auth(?:orization)?[ _-]?token|client[ _-]?secret
+              |authorization|password|passwd|passphrase|secret|token|密码|密钥)
+            ["'\s\\]*[:=]\s*
+            (?:
+                (?:(?:(?:QString(?:Literal|::from(?:Utf8|Latin1|StdString))?|std::string
+                     |QByteArray(?:Literal)?|QLatin1String(?:View)?)\s*)?
+                   [({]\s*)? (?:u8|[uUL])?R?\\*["']
+              | basic\s+[a-z0-9+/=]{4,}
+              | (?!nullptr\b|[=:]) [^\s,;'"\\(){}\[\]<>]{6,}+ (?!\h+\(\h*\)\h*;) (?=$|[\s,;'"\\)\]}])
+            )
+        ))rx",
         QRegularExpression::CaseInsensitiveOption);
     const auto environmentKey = qEnvironmentVariable("BLUEPRINT_AI_API_KEY");
     return (environmentKey.isEmpty() || !text.contains(environmentKey))

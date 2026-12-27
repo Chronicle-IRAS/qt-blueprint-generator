@@ -6,6 +6,7 @@
 #include "app/blueprint_v2_view.h"
 #include "app/workspace_browser_widget.h"
 #include "app/build_repair_dialog.h"
+#include "app/project_history.h"
 #include "app/review_diff_widget.h"
 #include <QStatusBar>
 #include "ai/ai_client.h"
@@ -263,9 +264,10 @@ bool v2AcceptAllCandidates(MainWindow &w, bool closeReview = true) {
 // Reuse a real project and compiler after the ordinary build/export checks.
 // Only the previously accepted module is changed. The UI must revalidate its
 // manual edit, run a single user-requested rebuild and then enable Run again.
-void verifyRepairAndRebuild(MainWindow &w, const QTemporaryDir &workspace)
+void verifyRepairAndRebuild(MainWindow &w, const QString &projectDir, const QTemporaryDir &workspace)
 {
-    const auto source = workspace.filePath("generated-project/src/modules/compute/implementation/compute.cpp");
+    const auto relative = QStringLiteral("generated-project/src/modules/compute/implementation/compute.cpp");
+    const auto source = workspace.filePath(relative);
     const auto original = read(source);
     QVERIFY(!original.isEmpty());
     write(source, "#error repair_demo\n" + original);
@@ -285,15 +287,35 @@ void verifyRepairAndRebuild(MainWindow &w, const QTemporaryDir &workspace)
     auto *apply = dialog->findChild<QPushButton *>("buildRepairApply");
     QTRY_VERIFY(apply->isEnabled());
     dialog->findChild<QCheckBox *>("buildRepairRebuild")->setChecked(true);
+
+    ProjectHistory::Store history(projectDir, workspace.path());
+    ProjectHistory::Catalog catalog;
+    QString error;
+    QVERIFY2(history.list(catalog, &error), qPrintable(error));
+    const auto versionCount = catalog.versions.size();
     apply->click();
     auto *confirm = dialog->findChild<QMessageBox *>("buildRepairApplyConfirmation");
     QVERIFY(confirm);
     QCOMPARE(read(source), "#error repair_demo\n" + original);
+    QVERIFY2(history.list(catalog, &error), qPrintable(error));
+    QCOMPARE(catalog.versions.size(), versionCount);
     confirm->button(QMessageBox::Yes)->click();
     QTRY_COMPARE_WITH_TIMEOUT(builds.size(), 2, 120000);
     QVERIFY(qvariant_cast<BuildResult>(builds.last().first()).success);
     QCOMPARE(read(source), "// reviewed repair\n" + original);
     QVERIFY(diagnose->isHidden());
+
+    QVERIFY2(history.list(catalog, &error), qPrintable(error));
+    QCOMPARE(catalog.versions.size(), versionCount + 1);
+    const auto &version = catalog.versions.first();
+    QVERIFY(!version.manual);
+    QCOMPARE(version.name, MainWindow::tr("Before applying a build repair"));
+    ProjectHistory::Preview preview;
+    QVERIFY2(history.preview(version.id, preview, &error), qPrintable(error));
+    const auto archivedSource = QStringLiteral("workspace/") + relative;
+    QVERIFY(preview.changed.contains(archivedSource));
+    QCOMPARE(preview.saved.value(archivedSource), "#error repair_demo\n" + original);
+    QCOMPARE(preview.current.value(archivedSource), read(source));
 }
 
 bool v2BuildAndExport(MainWindow &w, QTemporaryDir &root, QString *error) {
@@ -2901,7 +2923,7 @@ private slots:
      if (buildError.contains(QStringLiteral("unavailable"))) QSKIP(qPrintable(buildError));
      QFAIL(qPrintable(buildError));
    }
-   verifyRepairAndRebuild(w, workspace);
+   verifyRepairAndRebuild(w, projectDir, workspace);
    if (QStringLiteral(RUNTIME_CMAKE_GENERATOR) == "Ninja") {
        auto *run = w.findChild<QAction *>("runGeneratedAction");
        auto *stop = w.findChild<QAction *>("stopGeneratedAction");

@@ -181,6 +181,76 @@ private slots:
         QCOMPARE(EditorFixture::read(f.path(formal)), "new");
     }
 
+    void snapshotsLoginDemoAndOrdinaryCredentialIdentifiers()
+    {
+        Fixture f;
+        QVERIFY(f.setup());
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, f.workspace));
+        const auto demo = QJsonDocument::fromJson(EditorFixture::read(
+            EditorFixture::path("../login-demo/fake-ai-response.json"))).array();
+        Files files;
+        for (const auto &module : demo) {
+            const auto outputs = module.toObject()["files"].toArray();
+            for (const auto &output : outputs) {
+                const auto file = output.toObject();
+                files.insert("generated-project/" + file["path"].toString(), file["content"].toString().toUtf8());
+            }
+        }
+        QVERIFY(files.value("generated-project/src/modules/login_page/implementation/login_page.h")
+                    .contains("password = new QLineEdit(this);"));
+        QVERIFY(files.value("generated-project/tests/login_page/tst_login_page.cpp")
+                    .contains("password = page.findChild<QLineEdit *>"));
+        files.insert(formal, "QString token = decode();\ntoken = decode ();\n// token: none\n"
+                             "auto authorization = request.header();\n");
+        for (auto it = files.cbegin(); it != files.cend(); ++it)
+            QVERIFY(write(f.path(it.key()), it.value()));
+
+        QString error;
+        QVERIFY2(f.store().save("Login demo", {}, false, &error), qPrintable(error));
+        Catalog list;
+        QVERIFY2(f.store().list(list, &error), qPrintable(error));
+        QCOMPARE(list.versions.size(), 1);
+        Preview preview;
+        QVERIFY2(f.store().preview(list.versions.first().id, preview, &error), qPrintable(error));
+        for (auto it = files.cbegin(); it != files.cend(); ++it)
+            QCOMPARE(preview.saved.value("workspace/" + it.key()), it.value());
+    }
+
+    void rejectsLiteralCredentialsInSource_data()
+    {
+        QTest::addColumn<QByteArray>("sample");
+        QTest::newRow("password") << QByteArray(R"(const auto password = "abc";)");
+        QTest::newRow("token") << QByteArray("// token: abc123");
+        QTest::newRow("token with note") << QByteArray("// token: abc123 (local dev)");
+        QTest::newRow("authorization") << QByteArray("authorization = 'sample'");
+        QTest::newRow("QStringLiteral") << QByteArray(R"src(QString token = QStringLiteral("abc");)src");
+        QTest::newRow("std::string") << QByteArray(R"src(password = std::string("abc");)src");
+        QTest::newRow("fromStdString") << QByteArray(R"src(QString token = QString::fromStdString("abc123");)src");
+        QTest::newRow("escaped JSON") << QByteArray(R"({\"password\":\"xyz\"})");
+        QTest::newRow("sk") << QByteArray("// sk-example-key");
+        QTest::newRow("ghp") << QByteArray("// ghp_sample123456");
+        QTest::newRow("AKIA") << QByteArray("// AKIA0000000000000000");
+        QTest::newRow("Bearer") << QByteArray("// Bearer example");
+        QTest::newRow("private key") << QByteArray("// -----BEGIN PRIVATE KEY-----");
+        QTest::newRow("URL") << QByteArray("// https://user:pass@example.invalid");
+    }
+
+    void rejectsLiteralCredentialsInSource()
+    {
+        QFETCH(QByteArray, sample);
+        Fixture f;
+        QVERIFY(f.setup());
+        QString error;
+        QVERIFY2(ProjectScaffolder::createRuntime(plan->document, f.workspace, &error), qPrintable(error));
+        QVERIFY(write(f.path(formal), sample));
+        QVERIFY(!f.store().save("Unsafe", {}, false, &error));
+        QCOMPARE(error, QCoreApplication::translate("ProjectHistory",
+            "Possible credentials or non-text content detected. Remove sensitive data before saving a version."));
+        Catalog list;
+        QVERIFY2(f.store().list(list, &error), qPrintable(error));
+        QVERIFY(list.versions.isEmpty());
+    }
+
     void rejectsSensitiveContentAndUnsafeFiles()
     {
         Fixture f;
