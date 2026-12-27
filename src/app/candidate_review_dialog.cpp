@@ -56,6 +56,7 @@ struct CandidateReviewDialog::Impl {
         RefreshError,
         Refreshed,
         ConsistencyError,
+        BeforeApplyError,
         AcceptError,
         Accepted,
         RejectError,
@@ -103,6 +104,7 @@ struct CandidateReviewDialog::Impl {
     QString node;
     ProjectScaffolder::Mode mode = ProjectScaffolder::Mode::ModulesOnly;
     CandidateReviewDialog::ContextGuard contextGuard;
+    CandidateReviewDialog::ContextGuard beforeApply;
     QString invalidReason;
     QVector<File> files;
     int row = -1;
@@ -436,6 +438,9 @@ struct CandidateReviewDialog::Impl {
                 break;
             case Status::ConsistencyError:
                 message = CandidateReviewDialog::tr("Project consistency check failed: %1").arg(f.error);
+                break;
+            case Status::BeforeApplyError:
+                message = CandidateReviewDialog::tr("Cannot accept candidate: %1").arg(f.error);
                 break;
             case Status::AcceptError:
                 message = CandidateReviewDialog::tr("Cannot accept candidate: %1. Refresh the preview if files have changed.").arg(f.error);
@@ -1821,6 +1826,10 @@ struct CandidateReviewDialog::Impl {
             return;
         }
         auto content = edited ? std::optional<QByteArray>(files[row].draft.toUtf8()) : std::nullopt;
+        if (beforeApply && !beforeApply(&error)) {
+            setStatus(Status::BeforeApplyError, error);
+            return;
+        }
         if (!GenerationService::acceptCandidate(workspace, preview, confirmed, content, &error,
                                                 reviewEnabled ? &session : nullptr)) {
             if (verifyDecisionReview()) setStatus(Status::AcceptError, error);
@@ -2012,6 +2021,7 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     d->contextGuard = std::move(contextGuard);
     d->reviewEnabled = true;
     d->session = std::move(review.session);
+    d->beforeApply = std::move(review.beforeApply);
     d->regenerateHandler = std::move(review.regenerate);
     d->cancelRegenerateHandler = std::move(review.cancelRegenerate);
 

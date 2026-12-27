@@ -6,8 +6,11 @@
 
 #include "blueprint/blueprint_validator.h"
 #include "generation/project_scaffolder.h"
+#include "workspace/build_service.h"
 
 #include <QAction>
+#include <QComboBox>
+#include <QCoreApplication>
 #include <QDockWidget>
 #include <QDir>
 #include <QDirIterator>
@@ -98,7 +101,79 @@ bool writeBytes(const QString &path, const QByteArray &bytes)
 {
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
     QFile file(path);
-    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+}
+QString canonicalDir(const QString &path)
+{
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    return QDir::cleanPath(QDir::fromNativeSeparators(canonical.isEmpty() ? path : canonical));
+}
+QString writeFakeCmake(const QString &directory, const QString &name, int exitCode, const QString &markerFile = {})
+{
+#ifdef Q_OS_WIN
+    const QString path = QDir(directory).filePath(name + QStringLiteral(".cmd"));
+    QByteArray script = "@echo off\r\n";
+    if (!markerFile.isEmpty())
+        script += "echo ran>\"" + QDir::toNativeSeparators(markerFile).toUtf8() + "\"\r\n";
+    script += "exit /b " + QByteArray::number(exitCode) + "\r\n";
+    return writeBytes(path, script) ? path : QString();
+#else
+    const QString path = QDir(directory).filePath(name + QStringLiteral(".sh"));
+    QByteArray script = "#!/bin/sh\n";
+    if (!markerFile.isEmpty())
+        script += "echo ran > \"" + markerFile.toUtf8() + "\"\n";
+    script += "exit " + QByteArray::number(exitCode) + "\n";
+    if (!writeBytes(path, script)) return {};
+    QFile file(path);
+    if (!file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        return {};
+    return path;
+#endif
+}
+bool writeFakeQtKit(const QString &kitRoot)
+{
+    QByteArray pe(0x60, '\0');
+    pe[0] = 'M';
+    pe[1] = 'Z';
+    const quint32 peOffset = 0x40;
+    pe[0x3C] = char(peOffset);
+    pe[peOffset] = 'P';
+    pe[peOffset + 1] = 'E';
+    pe[peOffset + 4] = char(0x64);
+    pe[peOffset + 5] = char(0x86);
+    return writeBytes(kitRoot + QStringLiteral("/lib/cmake/Qt6/Qt6Config.cmake"),
+                      "set(Qt6_VERSION \"6.9.3\")\n")
+        && writeBytes(kitRoot + QStringLiteral("/lib/cmake/Qt6Widgets/Qt6WidgetsConfig.cmake"),
+                      "# synthetic test kit\n")
+        && writeBytes(kitRoot + QStringLiteral("/bin/Qt6Core.dll"), pe)
+        && QDir().mkpath(kitRoot + QStringLiteral("/plugins/platforms"));
+}
+bool writeRecordedBuildArtifacts(const QString &workspace, const QString &buildDir, const QString &qt6Dir = {})
+{
+    const QString sourceDir = QDir::cleanPath(QDir(workspace).filePath(QStringLiteral("generated-project")));
+    QByteArray cache;
+    cache += "CMAKE_HOME_DIRECTORY:INTERNAL=" + sourceDir.toUtf8() + "\n";
+    cache += "CMAKE_PROJECT_NAME:STATIC=GeneratedBlueprint\n";
+    cache += "CMAKE_GENERATOR:INTERNAL=Ninja\n";
+    cache += "CMAKE_BUILD_TYPE:STRING=Release\n";
+    if (!qt6Dir.isEmpty())
+        cache += "Qt6_DIR:PATH=" + qt6Dir.toUtf8() + "\n";
+    if (!writeBytes(QDir(buildDir).filePath(QStringLiteral("CMakeCache.txt")), cache))
+        return false;
+#ifdef Q_OS_WIN
+    const QString binaryPath = QDir(buildDir).filePath(QStringLiteral("generated_app.exe"));
+#else
+    const QString binaryPath = QDir(buildDir).filePath(QStringLiteral("generated_app"));
+#endif
+    QFile::remove(binaryPath);
+    if (!QFile::copy(QCoreApplication::applicationFilePath(), binaryPath))
+        return false;
+#ifndef Q_OS_WIN
+    QFile binary(binaryPath);
+    if (!binary.setPermissions(binary.permissions() | QFileDevice::ExeOwner))
+        return false;
+#endif
+    return true;
 }
 WorkspaceBrowserWidget *browser(MainWindow &window)
 {
@@ -332,6 +407,300 @@ private slots:
         verifySource(window, workspace.path(), source);
         QCOMPARE(readBytes(workspace.filePath("generated-project/src/user.cpp")), QByteArray("// original\n"));
         QVERIFY(!window.isModified());
+    }
+
+    void buildConfigurationChangeRefreshesFailedBuildSummary()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString root = canonicalDir(temp.path());
+        const QString projectDir = QDir(root).filePath(QStringLiteral("project"));
+        const QString workspaceDir = QDir(root).filePath(QStringLiteral("workspace"));
+        const QString buildDir = QDir(root).filePath(QStringLiteral("build"));
+        QVERIFY(QDir().mkpath(projectDir));
+        QVERIFY(QDir().mkpath(workspaceDir));
+        QVERIFY(QDir().mkpath(buildDir));
+
+        MainWindow window;
+        QVERIFY(EditorFixture::install(window, projectDir));
+        const auto plan = EditorFixture::runtimePlan();
+        QVERIFY(plan.has_value());
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, workspaceDir));
+
+        auto *workspaceEdit = window.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"));
+        auto *buildEdit = window.findChild<QLineEdit *>(QStringLiteral("buildDirectoryEdit"));
+        auto *buildButton = window.findChild<QPushButton *>(QStringLiteral("buildProjectButton"));
+        auto *diagnoseButton = window.findChild<QPushButton *>(QStringLiteral("diagnoseBuildButton"));
+        auto *deployButton = window.findChild<QPushButton *>(QStringLiteral("deployProjectButton"));
+        auto *configCombo = window.findChild<QComboBox *>(QStringLiteral("buildConfigurationCombo"));
+        auto *summary = window.findChild<QLabel *>(QStringLiteral("buildProjectSummary"));
+        QVERIFY(workspaceEdit && buildEdit && buildButton && diagnoseButton && deployButton && configCombo && summary);
+
+        workspaceEdit->setText(workspaceDir);
+        buildEdit->setText(buildDir);
+        window.setBuildToolConfiguration(QDir(root).filePath(QStringLiteral("missing-cmake-tool")), {});
+        window.show();
+        QApplication::processEvents();
+
+        buildButton->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!diagnoseButton->isHidden() && buildButton->isEnabled(), 15000);
+        QVERIFY2(summary->text().contains(QStringLiteral("Diagnose the failure")), qPrintable(summary->text()));
+
+        configCombo->setCurrentText(QStringLiteral("Debug"));
+        QApplication::processEvents();
+        QVERIFY(diagnoseButton->isHidden());
+        QVERIFY2(!summary->text().contains(QStringLiteral("Diagnose the failure")), qPrintable(summary->text()));
+        QVERIFY(!deployButton->isEnabled());
+        QVERIFY(window.close());
+    }
+
+    void buildAndRunRecordFailureDoesNotLeakIntoNextNormalBuild()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString root = canonicalDir(temp.path());
+        const QString projectDir = QDir(root).filePath(QStringLiteral("project"));
+        const QString workspaceDir = QDir(root).filePath(QStringLiteral("workspace"));
+        const QString buildDir = QDir(root).filePath(QStringLiteral("build"));
+        const QString toolsDir = QDir(root).filePath(QStringLiteral("tools"));
+        QVERIFY(QDir().mkpath(projectDir));
+        QVERIFY(QDir().mkpath(workspaceDir));
+        QVERIFY(QDir().mkpath(buildDir));
+        QVERIFY(QDir().mkpath(toolsDir));
+
+        const QString fakeCmake = writeFakeCmake(toolsDir, QStringLiteral("fake-cmake"), 0);
+        QVERIFY(!fakeCmake.isEmpty());
+
+        MainWindow window;
+        QVERIFY(EditorFixture::install(window, projectDir));
+        const auto plan = EditorFixture::runtimePlan();
+        QVERIFY(plan.has_value());
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, workspaceDir));
+
+        auto *workspaceEdit = window.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"));
+        auto *buildEdit = window.findChild<QLineEdit *>(QStringLiteral("buildDirectoryEdit"));
+        auto *buildButton = window.findChild<QPushButton *>(QStringLiteral("buildProjectButton"));
+        auto *buildAndRunButton = window.findChild<QPushButton *>(QStringLiteral("buildAndRunProjectButton"));
+        auto *runAction = window.findChild<QAction *>(QStringLiteral("runGeneratedAction"));
+        auto *buildLog = window.findChild<QPlainTextEdit *>(QStringLiteral("buildLog"));
+        auto *buildService = window.findChild<BuildService *>();
+        QVERIFY(workspaceEdit && buildEdit && buildButton && buildAndRunButton && runAction && buildLog && buildService);
+
+        workspaceEdit->setText(workspaceDir);
+        buildEdit->setText(buildDir);
+        window.setBuildToolConfiguration(fakeCmake, {});
+        window.show();
+        QApplication::processEvents();
+
+        // First build uses Build and Run, succeeds at the process level, but fails recordBuild
+        // because no CMakeCache.txt or generated_app exists yet.
+        QVERIFY(buildAndRunButton->isEnabled());
+        buildAndRunButton->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!buildService->isRunning() && buildButton->isEnabled(), 15000);
+        QVERIFY2(buildLog->toPlainText().contains(QStringLiteral("Run unavailable:")),
+                 qPrintable(buildLog->toPlainText()));
+        QVERIFY(!runAction->isEnabled());
+
+        // Populate valid build outputs so the next build records cleanly, then trigger a normal Build.
+        QVERIFY(writeRecordedBuildArtifacts(workspaceDir, buildDir));
+        PromptAnswers runPrompts({QMessageBox::RejectRole});
+        buildButton->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!buildService->isRunning() && buildButton->isEnabled(), 15000);
+        QApplication::processEvents();
+        QVERIFY(runAction->isEnabled());
+        QVERIFY2(runPrompts.prompts.isEmpty(),
+                 qPrintable(QStringLiteral("Unexpected run prompt(s): ") + runPrompts.prompts.join(',')));
+        QVERIFY(window.close());
+    }
+
+    void asyncVcvarsFailureReenablesControlsAndBlocksCloseWhilePreparing()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString root = canonicalDir(temp.path());
+        const QString projectDir = QDir(root).filePath(QStringLiteral("project"));
+        const QString workspaceDir = QDir(root).filePath(QStringLiteral("workspace"));
+        const QString buildDir = QDir(root).filePath(QStringLiteral("build"));
+        const QString toolsDir = QDir(root).filePath(QStringLiteral("tools"));
+        const QString qtKitRoot = QDir(root).filePath(QStringLiteral("Qt/6.9.3/msvc2022_64"));
+        const QString ninjaExe = QDir(toolsDir).filePath(QStringLiteral("ninja.exe"));
+        const QString vsRoot = QDir(root).filePath(QStringLiteral("vs"));
+        const QString vcvarsPath = QDir(vsRoot).filePath(QStringLiteral("VC/Auxiliary/Build/vcvarsall.bat"));
+        QVERIFY(QDir().mkpath(projectDir));
+        QVERIFY(QDir().mkpath(workspaceDir));
+        QVERIFY(QDir().mkpath(buildDir));
+        QVERIFY(QDir().mkpath(toolsDir));
+
+        const QString fakeCmake = writeFakeCmake(toolsDir, QStringLiteral("fake-cmake"), 0);
+        QVERIFY(!fakeCmake.isEmpty());
+        QVERIFY(writeFakeQtKit(qtKitRoot));
+        QVERIFY(writeBytes(ninjaExe, "stub"));
+#ifdef Q_OS_WIN
+        QVERIFY(writeBytes(vcvarsPath, "@echo off\r\nping -n 2 127.0.0.1 >nul\r\necho simulated vcvars error 1>&2\r\nexit /b 1\r\n"));
+#else
+        QVERIFY(writeBytes(vcvarsPath, "exit 1\n"));
+#endif
+
+        MainWindow window;
+        QVERIFY(EditorFixture::install(window, projectDir));
+        const auto plan = EditorFixture::runtimePlan();
+        QVERIFY(plan.has_value());
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, workspaceDir));
+
+        auto *workspaceEdit = window.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"));
+        auto *buildEdit = window.findChild<QLineEdit *>(QStringLiteral("buildDirectoryEdit"));
+        auto *cmakeEdit = window.findChild<QLineEdit *>(QStringLiteral("cmakeExecutableEdit"));
+        auto *generatorEdit = window.findChild<QLineEdit *>(QStringLiteral("buildGeneratorEdit"));
+        auto *qtEdit = window.findChild<QLineEdit *>(QStringLiteral("qtPrefixEdit"));
+        auto *ninjaEdit = window.findChild<QLineEdit *>(QStringLiteral("ninjaExecutableEdit"));
+        auto *vsEdit = window.findChild<QLineEdit *>(QStringLiteral("vsInstallationPathEdit"));
+        auto *buildButton = window.findChild<QPushButton *>(QStringLiteral("buildProjectButton"));
+        auto *detectButton = window.findChild<QPushButton *>(QStringLiteral("detectBuildEnvironmentButton"));
+        auto *exportButton = window.findChild<QPushButton *>(QStringLiteral("exportProjectButton"));
+        auto *openAction = window.findChild<QAction *>(QStringLiteral("openV2ProjectAction"));
+        auto *saveAsAction = window.findChild<QAction *>(QStringLiteral("saveProjectAsAction"));
+        auto *historyAction = window.findChild<QAction *>(QStringLiteral("projectHistoryAction"));
+        auto *planAction = window.findChild<QAction *>(QStringLiteral("generationPlanAction"));
+        auto *buildLog = window.findChild<QPlainTextEdit *>(QStringLiteral("buildLog"));
+        QVERIFY(workspaceEdit && buildEdit && cmakeEdit && generatorEdit && qtEdit && ninjaEdit && vsEdit
+                && buildButton && detectButton && exportButton && openAction && saveAsAction
+                && historyAction && planAction && buildLog);
+
+        workspaceEdit->setText(workspaceDir);
+        buildEdit->setText(buildDir);
+        cmakeEdit->setText(fakeCmake);
+        generatorEdit->setText(QStringLiteral("Ninja"));
+        qtEdit->setText(qtKitRoot);
+        ninjaEdit->setText(ninjaExe);
+        vsEdit->setText(vsRoot);
+        window.show();
+        QApplication::processEvents();
+
+        QVERIFY(buildButton->isEnabled());
+        buildButton->click();
+#ifdef Q_OS_WIN
+        QVERIFY(!buildButton->isEnabled());
+        QVERIFY(!detectButton->isEnabled());
+        QVERIFY(!exportButton->isEnabled());
+        QVERIFY(!openAction->isEnabled());
+        QVERIFY(!saveAsAction->isEnabled());
+        QVERIFY(!historyAction->isEnabled());
+        QVERIFY(!planAction->isEnabled());
+        QVERIFY(!window.close());
+        QVERIFY(window.isVisible());
+#endif
+        QTRY_VERIFY_WITH_TIMEOUT(buildButton->isEnabled(), 15000);
+        QVERIFY(detectButton->isEnabled());
+        QVERIFY(exportButton->isEnabled());
+        QVERIFY(openAction->isEnabled());
+        QVERIFY(saveAsAction->isEnabled());
+        QVERIFY(historyAction->isEnabled());
+        QVERIFY(planAction->isEnabled());
+        QVERIFY2(buildLog->toPlainText().contains(QStringLiteral("Build request rejected:")),
+                 qPrintable(buildLog->toPlainText()));
+        QVERIFY(window.close());
+    }
+
+    void deploymentAndSaveAsEnforceOverlapAndTraversalGuards()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString root = canonicalDir(temp.path());
+        const QString projectDir = QDir(root).filePath(QStringLiteral("project"));
+        const QString otherProjectDir = QDir(root).filePath(QStringLiteral("other-project"));
+        const QString workspaceDir = QDir(root).filePath(QStringLiteral("workspace"));
+        const QString buildDir = QDir(root).filePath(QStringLiteral("build"));
+        const QString deployDir = QDir(root).filePath(QStringLiteral("deploy-out"));
+        const QString toolsDir = QDir(root).filePath(QStringLiteral("tools"));
+        const QString qtKitRoot = QDir(root).filePath(QStringLiteral("Qt/6.9.3/msvc2022_64"));
+        QVERIFY(QDir().mkpath(projectDir));
+        QVERIFY(QDir().mkpath(otherProjectDir));
+        QVERIFY(QDir().mkpath(workspaceDir));
+        QVERIFY(QDir().mkpath(buildDir));
+        QVERIFY(QDir().mkpath(deployDir));
+        QVERIFY(QDir().mkpath(toolsDir));
+        QVERIFY(writeBytes(QDir(otherProjectDir).filePath(QStringLiteral("blueprint.json")), "{}"));
+        QVERIFY(writeFakeQtKit(qtKitRoot));
+
+        const QString fakeCmake = writeFakeCmake(toolsDir, QStringLiteral("fake-cmake"), 0);
+        QVERIFY(!fakeCmake.isEmpty());
+
+        MainWindow window;
+        QVERIFY(EditorFixture::install(window, projectDir));
+        const auto plan = EditorFixture::runtimePlan();
+        QVERIFY(plan.has_value());
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, workspaceDir));
+        QVERIFY(writeRecordedBuildArtifacts(workspaceDir, buildDir,
+                                            qtKitRoot + QStringLiteral("/lib/cmake/Qt6")));
+
+        auto *workspaceEdit = window.findChild<QLineEdit *>(QStringLiteral("workspacePathEdit"));
+        auto *buildEdit = window.findChild<QLineEdit *>(QStringLiteral("buildDirectoryEdit"));
+        auto *qtEdit = window.findChild<QLineEdit *>(QStringLiteral("qtPrefixEdit"));
+        auto *deployEdit = window.findChild<QLineEdit *>(QStringLiteral("deployTargetEdit"));
+        auto *buildButton = window.findChild<QPushButton *>(QStringLiteral("buildProjectButton"));
+        auto *deployButton = window.findChild<QPushButton *>(QStringLiteral("deployProjectButton"));
+        auto *buildLog = window.findChild<QPlainTextEdit *>(QStringLiteral("buildLog"));
+        auto *buildService = window.findChild<BuildService *>();
+        QVERIFY(workspaceEdit && buildEdit && qtEdit && deployEdit && buildButton && deployButton
+                && buildLog && buildService);
+
+        workspaceEdit->setText(workspaceDir);
+        buildEdit->setText(buildDir);
+        qtEdit->setText(qtKitRoot);
+        window.setBuildToolConfiguration(fakeCmake, {});
+        window.show();
+        QApplication::processEvents();
+
+        buildButton->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!buildService->isRunning() && deployButton->isEnabled(), 15000);
+
+        PromptAnswers deployPrompts({QMessageBox::AcceptRole});
+
+        // 1. Deployment inside the blueprint project directory must be rejected before confirmation.
+        const QString projectDeploy = QDir(projectDir).filePath(QStringLiteral("deploy"));
+        deployEdit->setText(projectDeploy);
+        buildLog->clear();
+        deployButton->click();
+        QApplication::processEvents();
+        QVERIFY(deployPrompts.prompts.isEmpty());
+        QVERIFY2(buildLog->toPlainText().contains(QStringLiteral("blueprint project directory")),
+                 qPrintable(buildLog->toPlainText()));
+        QVERIFY(!QFileInfo::exists(projectDeploy));
+
+        // 2. Deployment inside the workspace root must be rejected before confirmation.
+        const QString workspaceDeploy = QDir(workspaceDir).filePath(QStringLiteral("deploy"));
+        deployEdit->setText(workspaceDeploy);
+        buildLog->clear();
+        deployButton->click();
+        QApplication::processEvents();
+        QVERIFY(deployPrompts.prompts.isEmpty());
+        QVERIFY2(buildLog->toPlainText().contains(QStringLiteral("outside the generated workspace")),
+                 qPrintable(buildLog->toPlainText()));
+        QVERIFY(!QFileInfo::exists(workspaceDeploy));
+
+        // 3. Deployment into another blueprint project must be rejected.
+        deployEdit->setText(otherProjectDir);
+        buildLog->clear();
+        deployButton->click();
+        QApplication::processEvents();
+        QVERIFY(deployPrompts.prompts.isEmpty());
+        QVERIFY2(buildLog->toPlainText().contains(QStringLiteral("contains a blueprint project")),
+                 qPrintable(buildLog->toPlainText()));
+
+        // 4. Deployment path with parent-directory traversal must be rejected before cleanPath.
+        deployEdit->setText(deployDir + QStringLiteral("/../outside-deploy"));
+        buildLog->clear();
+        deployButton->click();
+        QApplication::processEvents();
+        QVERIFY(deployPrompts.prompts.isEmpty());
+        QVERIFY2(buildLog->toPlainText().contains(QStringLiteral("parent-directory traversal")),
+                 qPrintable(buildLog->toPlainText()));
+
+        // 5. Save As must reject directories overlapping the configured deployment target.
+        deployEdit->setText(deployDir);
+        QVERIFY(!window.saveProjectAs(deployDir));
+        QVERIFY(!window.saveProjectAs(QDir(deployDir).filePath(QStringLiteral("nested"))));
+        QVERIFY(window.close());
     }
 
 private:

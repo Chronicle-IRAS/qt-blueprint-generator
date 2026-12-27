@@ -97,6 +97,8 @@
     </context>
     <context>
         <name>BlueprintV2ProjectDialog</name>
+        <message><source>Built-in Qt Widgets (typed workflows)</source><translation>内置 Qt Widgets（多步数据处理）</translation></message>
+        <message><source>Built-in Qt Widgets 0.1 (original library)</source><translation>内置 Qt Widgets 0.1（原版节点库）</translation></message>
         <message><source>Example: Button counter</source><translation>例如：按钮计数器</translation></message>
         <message><source>Choose a name and a parent folder. The editor creates a new folder for your project and manages build output separately.</source><translation>填写工程名称并选择父目录。编辑器会新建工程文件夹，单独管理构建产物。</translation></message>
         <message><source>Enter the full path of a local folder or use Browse.</source><translation>请输入本地文件夹的完整路径，或点击“浏览”选择。</translation></message>
@@ -115,7 +117,6 @@
         <message><source>Choose a trusted JSON file outside the project folder</source><translation>请选择工程目录外的可信 JSON 文件</translation></message>
         <message><source>Target</source><translation>目标</translation></message>
         <message><source>Available node types</source><translation>可用节点类型</translation></message>
-        <message><source>Built-in Qt Widgets (bundled with the editor)</source><translation>内置 Qt Widgets（随编辑器提供）</translation></message>
         <message><source>External JSON file</source><translation>外部 JSON 文件</translation></message>
         <message><source>No plugins</source><translation>无插件</translation></message>
         <message><source>Node library</source><translation>节点库</translation></message>
@@ -153,7 +154,99 @@
         <message><source>Reader timed out.</source><translation>读取器超时。</translation></message>
     </context>
     <context>
+        <name>NodeTemplates</name>
+        <message><source>Open a project with one editable unit to use templates.</source><translation>请打开仅含一个可编辑单元的工程，再使用模板。</translation></message>
+        <message><source>The current node library does not provide %1 for this target.</source><translation>当前节点库无法为此目标提供 %1。</translation></message>
+        <message><source>%1 requires definition %2. This project provides %3.</source><translation>%1 需要节点定义版本 %2，当前工程提供的是 %3。</translation></message>
+        <message><source>Missing or untrusted project dependency %1. Check the project's node library.</source><translation>工程缺少可信依赖 %1，请检查工程使用的节点库。</translation></message>
+        <message><source>Unsupported template format or schema version.</source><translation>不支持此模板格式或结构版本。</translation></message>
+        <message><source>Invalid template data. Check its nodes, parameters and internal connections.</source><translation>模板数据无效，请检查节点、参数和内部连线。</translation></message>
+        <message><source>Choose a smaller selection. A template supports %1 node, connection and port edits.</source><translation>请缩小选择范围。模板最多支持 %1 项节点、连线及端口编辑。</translation></message>
+        <message><source>This template exceeds 512 KiB. Choose fewer nodes.</source><translation>模板超过 512 KiB，请减少节点数量。</translation></message>
+        <message><source>Select one or more nodes on the canvas first.</source><translation>请先在画布上选中一个或多个节点。</translation></message>
+        <message><source>Only known nodes with unique IDs can be saved.</source><translation>只能保存定义已知且 ID 唯一的节点。</translation></message>
+        <message><source>Driver bindings cannot be included in a node template.</source><translation>节点模板不支持驱动绑定。</translation></message>
+        <message><source>Template properties must be text, numbers, switches or null. Check %1.</source><translation>模板属性仅支持文本、数字、开关或空值，请检查 %1。</translation></message>
+        <message><source>Node %1 contains data that cannot be reproduced by the current library.</source><translation>节点 %1 含有当前节点库无法还原的数据。</translation></message>
+        <message><source>Port %1 does not match its trusted definition.</source><translation>端口 %1 与可信定义不匹配。</translation></message>
+        <message><source>Channels and extended connections cannot be saved in this template.</source><translation>此模板无法保存通道和带扩展数据的连线。</translation></message>
+        <message><source>New template</source><translation>新模板</translation></message>
+        <message><source>%1 and %2 more</source><translation>%1 及其他 %2 个节点</translation></message>
+        <message><source>My nodes</source><translation>我的节点</translation></message>
+        <message><source>This template requires target %1.</source><translation>此模板需要目标 %1。</translation></message>
+        <message><source>Incompatible library. This template requires %1 %2 with the original package digest.</source><translation>节点库不兼容。此模板需要 %1 %2，且包摘要必须与原始版本相同。</translation></message>
+        <message><source>The template does not declare all required dependencies.</source><translation>模板未声明全部必要依赖。</translation></message>
+        <message><source>Parameter %1 is not declared by %2.</source><translation>%2 未声明参数 %1。</translation></message>
+    </context>
+    <context>
+        <name>NodeTemplateLibrary</name>
+        <message><source>Cannot read the local template library. Check file size, permissions and links.</source><translation>无法读取本地模板库，请检查文件大小、权限和链接。</translation></message>
+        <message><source>Invalid local library. Its contents have been left unchanged.</source><translation>本地模板库无效，内容保持原样。</translation></message>
+        <message><source>Cannot open the local template directory.</source><translation>无法打开本地模板目录。</translation></message>
+        <message><source>The library is full (128 templates or 8 MiB). Export and remove unused versions.</source><translation>模板库已满，限 128 份或 8 MiB。请导出并移除不用的版本。</translation></message>
+        <message><source>Another editor is using the template library. Try again.</source><translation>另一个编辑器正在使用模板库，请稍后重试。</translation></message>
+        <message><source>The library changed on disk. Reopen it before saving.</source><translation>磁盘上的模板库已更改，请重新打开后再保存。</translation></message>
+        <message><source>Could not save the library. Reopen it and check the current contents.</source><translation>保存模板库失败，请重新打开并核对当前内容。</translation></message>
+        <message><source>That category, name and version already exist. Use a new version.</source><translation>此分类下已存在同名同版本的模板，请使用新版本号。</translation></message>
+        <message><source>Choose a template version.</source><translation>请选择一个模板版本。</translation></message>
+        <message><source>Choose a regular template file of 512 KiB or less, without links.</source><translation>请选择不超过 512 KiB 且不经过链接的普通模板文件。</translation></message>
+        <message><source>Choose a new .bpt.json file. Existing files will not be overwritten.</source><translation>请选择新的 .bpt.json 文件。已有文件不会被覆盖。</translation></message>
+        <message><source>Could not export the template. Check the destination folder.</source><translation>导出模板失败，请检查目标文件夹。</translation></message>
+    </context>
+    <context>
+        <name>NodeTemplateDialog</name>
+        <message><source>%1 nodes · %2 internal connections</source><translation>%1 个节点 · %2 条内部连线</translation></message>
+        <message><source>Requires %1</source><translation>所需依赖有 %1</translation></message>
+        <message><source>Reconnect these ports manually after insertion: %1</source><translation>插入后需手动重连以下端口：%1</translation></message>
+        <message><source>Expose parameter</source><translation>开放参数</translation></message>
+        <message><source>Parameter</source><translation>参数</translation></message>
+        <message><source>Default value</source><translation>默认值</translation></message>
+        <message><source>Value for this copy</source><translation>本次插入的值</translation></message>
+        <message><source>Name</source><translation>名称</translation></message>
+        <message><source>Description</source><translation>描述</translation></message>
+        <message><source>Off</source><translation>关</translation></message>
+        <message><source>On</source><translation>开</translation></message>
+        <message><source>Enter a number for %1.</source><translation>请为 %1 输入数值。</translation></message>
+        <message><source>Template library</source><translation>模板库</translation></message>
+        <message><source>Save selection…</source><translation>保存所选节点…</translation></message>
+        <message><source>Keep a node or group here for reuse across projects.</source><translation>将节点或子图保存在这里，方便跨工程复用。</translation></message>
+        <message><source>Search name, category or content</source><translation>搜索名称、分类或内容</translation></message>
+        <message><source>Import…</source><translation>导入…</translation></message>
+        <message><source>Export…</source><translation>导出…</translation></message>
+        <message><source>Remove…</source><translation>移除…</translation></message>
+        <message><source>Save as new version…</source><translation>另存为新版本…</translation></message>
+        <message><source>Insert copy</source><translation>插入副本</translation></message>
+        <message><source>Close</source><translation>关闭</translation></message>
+        <message><source>Save selected nodes and their internal connections</source><translation>保存所选节点及内部连线</translation></message>
+        <message><source>No matching templates</source><translation>没有匹配的模板</translation></message>
+        <message><source>Select nodes on the canvas and save the selection, or import a template file.</source><translation>在画布上选中节点并保存为模板，或导入模板文件。</translation></message>
+        <message><source>Try another search or clear the filter.</source><translation>请换个关键词或清空搜索框。</translation></message>
+        <message><source>Save as new version</source><translation>另存为新版本</translation></message>
+        <message><source>Save selection as template</source><translation>将所选节点保存为模板</translation></message>
+        <message><source>Current version: %1</source><translation>当前版本为 %1</translation></message>
+        <message><source>Category</source><translation>分类</translation></message>
+        <message><source>Version</source><translation>版本</translation></message>
+        <message><source>Checked values can be changed for each copy. All values are saved locally and included in exports. Remove any secrets first.</source><translation>勾选的参数可在每次插入时调整。所有值都会保存到本机并随模板导出，请先移除敏感信息。</translation></message>
+        <message><source>Save template</source><translation>保存模板</translation></message>
+        <message><source>Cancel</source><translation>取消</translation></message>
+        <message><source>Enter a name, category and version. Limit the description to 1,000 characters.</source><translation>请输入名称、分类和版本。描述不得超过 1,000 个字符。</translation></message>
+        <message><source>Saved in your local library. The blueprint is unchanged.</source><translation>已保存到本地模板库，蓝图保持原样。</translation></message>
+        <message><source>Import template</source><translation>导入模板</translation></message>
+        <message><source>Node templates (*.bpt.json)</source><translation>节点模板 (*.bpt.json)</translation></message>
+        <message><source>Add %1 to the local library?</source><translation>将 %1 添加到本地模板库吗？</translation></message>
+        <message><source>Review the details before inserting. Importing does not modify your project.</source><translation>请在插入前核对详情。导入不会修改当前工程。</translation></message>
+        <message><source>Import</source><translation>导入</translation></message>
+        <message><source>Export stored version with all defaults</source><translation>导出已保存的版本和全部默认值</translation></message>
+        <message><source>Exported %1</source><translation>已导出到 %1</translation></message>
+        <message><source>Remove template version</source><translation>移除模板版本</translation></message>
+        <message><source>Remove %1 from the local library? Existing copies will stay in their blueprints.</source><translation>从本地模板库移除 %1 吗？蓝图中已有的副本将保留。</translation></message>
+        <message><source>Remove</source><translation>移除</translation></message>
+    </context>
+    <context>
         <name>BlueprintV2View</name>
+        <message><source>%1 input</source><translation>%1 输入</translation></message>
+        <message><source>%1 processor</source><translation>%1 处理</translation></message>
+        <message><source>%1 page</source><translation>%1 页面</translation></message>
         <message><source>Double-click a node to edit it. Drag from a right output to a left input.</source><translation>双击节点可编辑属性。从右侧输出端口拖到左侧输入端口即可连线。</translation></message>
         <message><source>Select a node or connection to inspect it.</source><translation>选择节点或连线以查看详情。</translation></message>
         <message><source>%1 nodes · %2 connections</source><translation>%1 个节点 · %2 条连线</translation></message>
@@ -162,6 +255,10 @@
         <message><source>Data flow · passes a value to the next input</source><translation>数据流 · 将值传递给下一个输入端口</translation></message>
         <message><source>Execution flow · runs the next node</source><translation>控制流 · 执行下一个节点</translation></message>
         <message><source>Unavailable endpoint</source><translation>端点不可用</translation></message>
+        <message><source>Blueprint — Describe your goal or add your first node</source><translation>蓝图 — 描述需求或添加第一个节点</translation></message>
+        <message><source>Preview a draft from your description. No AI key needed.
+Or drag a node from the library or right-click the canvas.</source><translation>输入需求即可在本地预览草稿，无需 AI 密钥。
+也可以从节点库拖入节点，或右键单击画布。</translation></message>
         <message><source>Add your first node
 Drag a node from the library or right-click the canvas.</source><translation>添加第一个节点
 从节点库拖入节点，或右键单击画布。</translation></message>
@@ -217,6 +314,13 @@ Drag a node from the library or right-click the canvas.</source><translation>添
         <message><source>Redo</source><translation>重做</translation></message>
         <message><source>Edit properties…</source><translation>编辑属性…</translation></message>
         <message><source>Node Library</source><translation>节点库</translation></message>
+        <message><source>The blueprint or its node library changed. Reopen the template before inserting.</source><translation>蓝图或节点库已更改，请重新打开模板后再插入。</translation></message>
+        <message><source>Template library…</source><translation>模板库…</translation></message>
+        <message><source>Templates…</source><translation>模板库…</translation></message>
+        <message><source>Save a selection, find or insert a template.</source><translation>保存所选节点，查找或插入模板。</translation></message>
+        <message><source>Wait for a trusted node library and an editable single-unit project.</source><translation>请先打开可编辑的单单元工程，等可信节点库载入后再试。</translation></message>
+        <message><source>Save selection as template…</source><translation>将所选节点保存为模板…</translation></message>
+        <message><source>Add</source><translation>添加到画布</translation></message>
         <message><source>Add to Canvas</source><translation>添加到画布</translation></message>
         <message><source>Wait for the current operation to finish.</source><translation>请等待当前操作完成。</translation></message>
         <message><source>This blueprint does not allow adding nodes.</source><translation>当前蓝图不允许添加节点。</translation></message>
@@ -486,6 +590,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Cannot refresh preview: %1</source><translation>无法刷新预览：%1</translation></message>
         <message><source>Preview refreshed. Review the files before accepting.</source><translation>预览已刷新。接受前请重新检查文件。</translation></message>
         <message><source>Project consistency check failed: %1</source><translation>工程一致性检查失败：%1</translation></message>
+        <message><source>Cannot accept candidate: %1</source><translation>无法接受候选文件：%1</translation></message>
         <message><source>Cannot accept candidate: %1. Refresh the preview if files have changed.</source><translation>无法接受候选文件：%1。文件如有变化，请刷新预览。</translation></message>
         <message><source>File accepted.</source><translation>文件已接受。</translation></message>
         <message><source>Cannot reject candidate: %1</source><translation>无法拒绝候选文件：%1</translation></message>
@@ -611,10 +716,50 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
     <message><source>AI returned an invalid or unsafe generation response. No source was applied. Check model compatibility in AI Settings before retrying.</source><translation>AI 返回的格式无效或内容未通过安全检查，未应用源码。请在 AI 设置中检查模型兼容性后再试。</translation></message>
 </context>
     <context>
+        <name>IncrementalGeneration</name>
+        <message><source>Cannot verify the incremental baseline. Keep this workspace and use a new one.</source><translation>无法核实增量生成的基准。请保留当前工作区，换用新工作区。</translation></message>
+        <message><source>Removed or renamed module IDs: %1. New IDs: %2. Restore the original IDs or use a new workspace to keep the previous source files and reviews.</source><translation>已删除或更换的模块 ID：%1。新增 ID：%2。请恢复原 ID 或换用新工作区，以保留原有源码和审阅记录。</translation></message>
+        <message><source>Resolve the previous review for %1 in the original blueprint before updating this workspace.</source><translation>请先在原蓝图中完成或取消模块 %1 的审阅，再更新此工作区。</translation></message>
+        <message><source>The old scaffold does not match its manifest. Check the workspace.</source><translation>原工程框架与清单不一致，请检查工作区。</translation></message>
+        <message><source>The workspace changed. Reopen the generation plan to review the current files.</source><translation>工作区已改变。请重新打开生成计划，检查当前文件。</translation></message>
+        <message><source>This workspace belongs to a different project or target.</source><translation>此工作区属于其他工程或生成目标。</translation></message>
+    </context>
+    <context>
         <name>GenerationPlanDialog</name>
+        <message><source>%1 → %2</source><translation>%1 → %2</translation></message>
+        <message><source>Inputs: %1</source><translation>输入：%1</translation></message>
+        <message><source>Outputs: %1</source><translation>输出：%1</translation></message>
+        <message><source>The old source may not build with the new interface. Reopen the plan and select the module to retry.</source><translation>旧源码可能无法按新接口构建。要重试，请重新打开生成计划并勾选该模块。</translation></message>
+        <message><source> · Local edits</source><translation> · 含手动修改</translation></message>
+        <message><source>Affected files and dependencies</source><translation>受影响的文件和依赖关系</translation></message>
+        <message><source>Allowed folders: src/modules/%1/implementation/ and tests/%1/</source><translation>允许写入的目录：src/modules/%1/implementation/ 和 tests/%1/</translation></message>
+        <message><source>Changed: %1</source><translation>已更改：%1</translation></message>
+        <message><source>Check downstream: %1</source><translation>请检查下游模块：%1</translation></message>
+        <message><source>Clear the other checks and select this module, including an already accepted one.</source><translation>取消其他勾选，只生成当前模块。已接受的模块也可重新生成。</translation></message>
+        <message><source>Compare the current file and candidate before accepting. Skipping keeps the current file.</source><translation>接受前请对比当前文件与候选文件。跳过可保留当前文件。</translation></message>
+        <message><source>Contract changes: %1</source><translation>将更新的契约文件：%1</translation></message>
+        <message><source>Edited during review: %1</source><translation>审阅时已手动修改：%1</translation></message>
+        <message><source>Edited or missing on disk: %1</source><translation>磁盘上已修改或缺失：%1</translation></message>
+        <message><source>No module requirements or interfaces changed. Update project files without an AI request.</source><translation>模块需求和接口均未改变，可只更新工程文件，无需发送 AI 请求。</translation></message>
+        <message><source>Only this module</source><translation>只选此模块</translation></message>
+        <message><source>Other local files: %1</source><translation>其他本地文件：%1</translation></message>
+        <message><source>Owned files: %1</source><translation>该模块已有文件：%1</translation></message>
+        <message><source>Select affected modules</source><translation>选择受影响的模块</translation></message>
+        <message><source>Select new and affected modules. Local edits and rejected requests require a manual choice.</source><translation>勾选新增和受影响的模块。含手动修改或已拒绝的模块需要单独勾选。</translation></message>
+        <message><source>The first valid response updates the listed contract files. Your source files still require review.</source><translation>首份有效候选返回后会更新列出的契约文件。修改源码仍需逐个文件审阅。</translation></message>
+        <message><source>Update project files only</source><translation>只更新工程文件</translation></message>
+        <message><source>acceptance criteria</source><translation>验收标准</translation></message>
+        <message><source>constraints</source><translation>约束条件</translation></message>
+        <message><source>input ports</source><translation>输入端口</translation></message>
+        <message><source>name</source><translation>名称</translation></message>
+        <message><source>node type</source><translation>节点类型</translation></message>
+        <message><source>output ports</source><translation>输出端口</translation></message>
+        <message><source>project namespace</source><translation>工程命名空间</translation></message>
+        <message><source>requirements</source><translation>需求说明</translation></message>
+        <message><source>upstream interface</source><translation>上游接口</translation></message>
         <message><source>    Awaiting review: %1</source><translation>    待审阅：%1</translation></message>
         <message><source>Select a module awaiting review. Resuming sends no request.</source><translation>选择待审阅的模块。恢复审阅不会发送请求。</translation></message>
-        <message><source>Check at least one new or rejected module to start.</source><translation>至少勾选一个新模块或已拒绝的模块才能开始。</translation></message>
+        <message><source>Check one or more modules before starting.</source><translation>开始前请至少勾选一个模块。</translation></message>
         <message><source>Choose modules to generate or resume a review</source><translation>选择要生成的模块或恢复审阅</translation></message>
         <message><source>Cancel</source><translation>取消</translation></message>
         <message><source>Generation plan</source><translation>生成计划</translation></message>
@@ -629,7 +774,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Candidate missing its review. Keep this workspace and use a new one.</source><translation>候选缺少审阅记录。请保留原工作区，换用新工作区。</translation></message>
         <message><source>Review changed. Reopen the generation plan to confirm.</source><translation>审阅状态已改变。请重新打开生成计划并确认。</translation></message>
         <message><source>%1  ·  %2  ·  %3</source><translation>%1  ·  %2  ·  %3</translation></message>
-        <message><source>Each request sends module instructions and contracts to the provider and may incur charges. Accept all files and close each review to continue. Closing early or rejecting a file stops the queue.</source><translation>每次请求都会向服务提供方发送模块说明和契约，可能产生费用。接受当前模块的全部文件并关闭审阅窗口后，才会继续生成。提前关闭窗口或拒绝文件会停止队列。</translation></message>
+        <message><source>Each request sends module instructions, contracts and approved file paths to the provider and may incur charges. Accept all files and close each review to continue. Closing early or rejecting a file stops the queue.</source><translation>每次请求都会向服务提供方发送模块说明、契约和已接受的文件路径，可能产生费用。接受当前模块的全部文件并关闭审阅窗口后，才会继续生成。提前关闭窗口或拒绝文件会停止队列。</translation></message>
         <message><source>Resume review</source><translation>恢复审阅</translation></message>
         <message><source>Start generation</source><translation>开始生成</translation></message>
         <message><source>Selected modules: %1    Planned AI requests: %1</source><translation>已选 %1 个模块    预计发送 %1 次 AI 请求</translation></message>
@@ -688,6 +833,8 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
 </context>
     <context>
         <name>MainWindow</name>
+        <message><source>Before updating the project files</source><translation>更新工程文件前</translation></message>
+        <message><source>Save your workspace edits before generating modules.</source><translation>请先保存工作区中的修改，再生成模块。</translation></message>
         <message><source>Keep one Start and one End node, connect the steps and press F5.</source><translation>请添加或保留一个开始节点和一个结束节点，按顺序连通后按 F5 检查。</translation></message>
         <message><source>Connect all steps in order without branches or loops, then press F5.</source><translation>请依次连接所有步骤，移除分支和循环后按 F5 检查。</translation></message>
         <message><source>Keep one page and connect it directly before the End node, then press F5.</source><translation>请只保留一个界面页面，把它直接连接在结束节点之前，再按 F5 检查。</translation></message>
@@ -809,6 +956,12 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Save</source><translation>保存</translation></message>
         <message><source>Save As...</source><translation>另存为...</translation></message>
         <message><source>Blueprint</source><translation>蓝图</translation></message>
+        <message><source>Before applying a build repair</source><translation>应用构建修复前</translation></message>
+        <message><source>Diagnose build…</source><translation>诊断构建…</translation></message>
+        <message><source>Diagnose the failure in Output settings</source><translation>在输出设置中诊断构建失败</translation></message>
+        <message><source>Reviewed repair saved as a local edit.
+</source><translation>已将审阅通过的修复保存为本地修改。
+</translation></message>
         <message><source>Build</source><translation>构建</translation></message>
         <message><source>Export</source><translation>导出</translation></message>
         <message><source>Edit</source><translation>编辑</translation></message>
@@ -901,6 +1054,14 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Cannot read the trusted declaration bundle.</source><translation>无法读取可信声明文件。</translation></message>
         <message><source>Invalid trusted declaration bundle: descriptors and trustedLocks are required.</source><translation>可信声明文件无效：必须包含 descriptors 和 trustedLocks。</translation></message>
         <message><source>Open Project</source><translation>打开工程</translation></message>
+        <message><source>Project history...</source><translation>工程历史…</translation></message>
+        <message><source>Could not save an automatic project version. %1</source><translation>未能自动保存工程版本。%1</translation></message>
+        <message><source>Save blueprint, layout and source changes before opening project history.</source><translation>请先保存蓝图、布局和源码改动，再打开工程历史。</translation></message>
+        <message><source>Before saving the blueprint</source><translation>保存蓝图前</translation></message>
+        <message><source> Use Save As to keep the edited blueprint in a new directory.</source><translation> 可通过“另存为”将已编辑的蓝图保存在新目录。</translation></message>
+        <message><source>Before generation</source><translation>生成前</translation></message>
+        <message><source>Before regeneration</source><translation>重新生成前</translation></message>
+        <message><source>Before accepting code</source><translation>接受代码前</translation></message>
         <message><source>Project folder or blueprint.json</source><translation>工程文件夹或 blueprint.json 文件路径</translation></message>
         <message><source>Choose a folder containing blueprint.json or select the file itself.</source><translation>请选择含有 blueprint.json 的文件夹，或填入该文件的路径。</translation></message>
         <message><source>Choose an existing trusted declaration file or leave the field empty.</source><translation>请选择已有的可信声明文件，或将该项留空。</translation></message>
@@ -1244,7 +1405,14 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
     <message><source>Your blueprint and source are unchanged. No AI request is needed. Check the settings, then build again.</source><translation>蓝图和已有源码未改动，无需重新调用 AI。核对配置后即可再次构建。</translation></message>
     <message><source>Use new folder</source><translation>使用推荐目录</translation></message>
     <message><source>Restore kit</source><translation>恢复原环境</translation></message>
-</context>
+        <message><source>Describe a blueprint change...</source><translation>描述蓝图改动…</translation></message>
+        <message><source>The blueprint changed on disk. Reload it before requesting suggestions.</source><translation>磁盘上的蓝图已更改，请重新加载后再获取建议。</translation></message>
+        <message><source>The project changed. Request a new preview.</source><translation>工程已更改，请重新预览。</translation></message>
+        <message><source>Blueprint restored to the saved version.</source><translation>蓝图已恢复到上次保存的版本。</translation></message>
+        <message><source>Blueprint updated. Check the canvas and save before generating code.</source><translation>蓝图已更新。请检查画布并保存，然后再生成代码。</translation></message>
+        <message><source>Preview a draft, connections or local edits. No key is needed for local preview.</source><translation>预览草案、连线或局部改动。本地预览无需密钥。</translation></message>
+        <message><source>Open a writable single-unit project and finish any pending operation first.</source><translation>请先打开一个可写的单单元工程，等待当前操作完成。</translation></message>
+    </context>
     <context>
         <name>ProjectExporter</name>
         <message><source>Workspace and export target must not overlap</source><translation>工作区和导出目录不能相同或互相包含。请选择另一个空文件夹。</translation></message>
@@ -1252,9 +1420,89 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Export target must be empty. No files were changed. Choose another existing empty folder.</source><translation>所选文件夹不为空，原有文件未改动。请另选一个已存在的空文件夹。</translation></message>
     </context>
     <context>
+        <name>QMessageBox</name>
+        <message><source>Show Details...</source><translation>显示详细信息…</translation></message>
+        <message><source>Hide Details...</source><translation>隐藏详细信息…</translation></message>
+    </context>
+    <context>
         <name>QObject</name>
         <message><source>configure</source><translation>配置</translation></message>
         <message><source>build</source><translation>构建</translation></message>
+    </context>
+    <context>
+        <name>BuildRepair::Issue</name>
+        <message><source>Environment</source><translation>环境问题</translation></message>
+        <message><source>Source code</source><translation>源码错误</translation></message>
+        <message><source>Configuration</source><translation>配置问题</translation></message>
+        <message><source> · Node %1</source><translation> · 节点 %1</translation></message>
+        <message><source>CMake could not start or is out of date. Select the full path to CMake 3.22 or later in Advanced settings.</source><translation>无法启动 CMake 或版本过旧。请在高级设置中选择 CMake 3.22 或更新版本的完整路径。</translation></message>
+        <message><source>The build tool is missing. Install the tool for your generator, put it on PATH and restart the editor.</source><translation>缺少构建工具。请安装生成器对应的工具，将其加入 PATH，然后重启编辑器。</translation></message>
+        <message><source>CMake could not find a usable C++ compiler. Install the compiler matching your Qt kit and check PATH.</source><translation>CMake 未找到可用的 C++ 编译器。请安装与 Qt 套件匹配的编译器并检查 PATH。</translation></message>
+        <message><source>Qt is incomplete or was not found. Set the Qt prefix to the matching kit with Qt Widgets and Qt Test.</source><translation>找不到 Qt 或安装不完整。请选择包含 Qt Widgets 和 Qt Test 的匹配套件目录。</translation></message>
+        <message><source>The build could not write a file. Check free space and permissions, and close programs using the build output.</source><translation>构建时无法写入文件。请检查剩余空间和权限，关闭占用构建产物的程序。</translation></message>
+        <message><source>The build folder belongs to another source or generator. Choose a new empty build folder.</source><translation>构建目录缓存了其他工程或生成器。请选择新的空目录。</translation></message>
+        <message><source>CMake does not recognize the generator. Check cmake --help and use an installed generator such as Ninja.</source><translation>CMake 无法识别所选生成器。请通过 cmake --help 查看可用项，选择已安装的生成器，例如 Ninja。</translation></message>
+        <message><source>CMake could not configure this project. Check the reported CMake location, dependencies and Advanced settings.</source><translation>CMake 无法完成配置。请检查报错位置的 CMake 指令、依赖项和高级设置。</translation></message>
+        <message><source>The linker could not assemble the program. Check that each declaration has one matching definition and all libraries are linked.</source><translation>链接器无法生成程序。请检查每个声明是否有唯一且匹配的定义，并核对依赖库是否都已链接。</translation></message>
+        <message><source>An included file was not found. Check the header name and include path, and install missing dependencies.</source><translation>找不到引用的文件。请核对头文件名和包含路径，并安装缺少的依赖。</translation></message>
+        <message><source>The compiler expected different syntax. Check brackets, quotes and semicolons on this line and the one above.</source><translation>编译器发现语法错误。请检查这一行和上一行的括号、引号和分号。</translation></message>
+        <message><source>The compiler could not resolve a name. Check its spelling, scope, declaration and required includes.</source><translation>编译器无法识别名称。请检查拼写、作用域、声明及所需的头文件。</translation></message>
+        <message><source>The supplied value or arguments do not match the declaration. Check types and the order of arguments.</source><translation>传入的值或实参与声明不匹配。请检查类型和参数顺序。</translation></message>
+        <message><source>Compilation failed at this location. Compare the code with the module's declared interface.</source><translation>此处编译失败。请对照模块声明的接口检查代码。</translation></message>
+        <message><source>No source location could be verified. Check the first error in the build output and the selected build tools.</source><translation>无法确认出错的源码位置。请从构建日志中的首条错误入手，检查已选的构建工具。</translation></message>
+    </context>
+    <context>
+        <name>BuildRepair::Source</name>
+        <message><source>The project, review or file changed. No repair was applied. Build again to refresh the location.</source><translation>工程、审阅状态或文件已变化。未写入修复，请重新构建以刷新位置。</translation></message>
+        <message><source>The change is empty, too large or contains unsupported characters.</source><translation>改动为空、过大或包含不支持的字符。</translation></message>
+        <message><source>Could not stage the repair. Check free space and file permissions.</source><translation>无法暂存修复。请检查剩余空间和文件权限。</translation></message>
+        <message><source>Could not save the repair. Close other programs using the file and try again.</source><translation>无法保存修复。请关闭占用该文件的其他程序后重试。</translation></message>
+    </context>
+    <context>
+        <name>BuildRepairDialog</name>
+        <message><source>Write the explanation in English.</source><translation>请用简体中文说明原因。</translation></message>
+        <message><source>Remove invisible control characters or paragraph separators to review this change.</source><translation>请移除不可见的控制字符或段落分隔符，再审阅改动。</translation></message>
+        <message><source>Compare the current file and proposed repair before applying.</source><translation>应用改动前，请对比当前文件和建议修复。</translation></message>
+        <message><source>Cancel</source><translation>取消</translation></message>
+        <message><source>Apply change</source><translation>应用改动</translation></message>
+        <message><source>Diagnose build failure</source><translation>诊断构建失败</translation></message>
+        <message><source>Build errors</source><translation>构建错误</translation></message>
+        <message><source>Current file</source><translation>当前文件</translation></message>
+        <message><source>Proposed repair</source><translation>建议修复</translation></message>
+        <message><source>Replace line</source><translation>替换行号</translation></message>
+        <message><source>Preview AI request…</source><translation>预览 AI 请求…</translation></message>
+        <message><source>Stop request</source><translation>停止请求</translation></message>
+        <message><source>Reject changes</source><translation>拒绝改动</translation></message>
+        <message><source>Replacement code</source><translation>替换代码</translation></message>
+        <message><source>Rebuild once after applying</source><translation>应用后重新构建一次</translation></message>
+        <message><source>Apply reviewed change…</source><translation>应用已审阅的改动…</translation></message>
+        <message><source>Close</source><translation>关闭</translation></message>
+        <message><source>Request stopped. No files were changed.</source><translation>已停止请求，未改动文件。</translation></message>
+        <message><source>Read-only. Check the reported file and finish any pending reviews. Only verified, accepted module files in the active project can be repaired.</source><translation>此处只读。请检查报错文件，先完成待处理的审阅。仅当前工程中已接受且通过核验的模块文件可修复。</translation></message>
+        <message><source>Use the local build settings or check dependencies, then rebuild. No AI request is needed.</source><translation>请在本机检查构建设置或依赖，然后重新构建。无需请求 AI。</translation></message>
+        <message><source>This file has local edits. Compare them carefully. You can edit the selected line without AI.</source><translation>文件包含本地修改，请仔细对比。无需 AI 即可编辑所选行。</translation></message>
+        <message><source>Edit the selected line locally or preview one AI request. Nothing is saved until you apply a change.</source><translation>可直接编辑所选行，或预览一次 AI 请求。应用改动前不会写入文件。</translation></message>
+        <message><source>The replacement is too long. Shorten it to at most 8192 characters.</source><translation>替换内容过长，请缩短到 8192 个字符以内。</translation></message>
+        <message><source>The project or file changed. Build again before requesting a repair.</source><translation>工程或文件已变化。请重新构建后再请求修复。</translation></message>
+        <message><source>This line cannot be safely anonymized. Choose another line or edit it locally.</source><translation>无法安全地隐去该行中的私有内容。请另选一行或直接在本机编辑。</translation></message>
+        <message><source>Check the provider and key in AI settings, or edit locally. No request was sent.</source><translation>请检查 AI 设置中的服务和密钥，或直接在本机编辑。未发送请求。</translation></message>
+        <message><source>Confirm one AI repair request</source><translation>确认本次 AI 修复请求</translation></message>
+        <message><source>Send this prompt once to %1 using %2? Charges may apply. Only the error category and masked line are included. Check the text below before sending.</source><translation>使用 %2 向 %1 发送一次请求？服务可能收费。请求仅含错误类别和隐去名称与值后的代码行，请核对下方内容。</translation></message>
+        <message><source>Send once</source><translation>发送一次</translation></message>
+        <message><source>The request, provider or file is no longer valid. Nothing was sent.</source><translation>请求、服务或文件已失效。未发送请求。</translation></message>
+        <message><source>Waiting for one suggestion. You can stop the request.</source><translation>正在等待修复建议，可随时停止请求。</translation></message>
+        <message><source>The file changed while waiting. The suggestion was discarded. Build again.</source><translation>等待期间文件已变化，已丢弃建议。请重新构建。</translation></message>
+        <message><source>The reply was not a safe one-line proposal. Review the line locally.</source><translation>回复未通过单行修复检查。请在本机检查所选行。</translation></message>
+        <message><source>The model proposed no change. Review the line locally.</source><translation>模型未提出改动。请在本机检查所选行。</translation></message>
+        <message><source>AI suggestion · %1</source><translation>AI 建议 · %1</translation></message>
+        <message><source>The request timed out. No retry was sent. You can edit locally.</source><translation>请求超时，未自动重试。可直接在本机编辑。</translation></message>
+        <message><source>AI repair failed. Check the provider or edit locally. No retry was sent.</source><translation>AI 修复失败，未自动重试。请检查服务或直接在本机编辑。</translation></message>
+        <message><source>The project, review or file changed. Build again to refresh the location.</source><translation>工程、审阅状态或文件已变化。请重新构建以刷新位置。</translation></message>
+        <message><source>Replace line %1 in %2 with the reviewed change? The repair will count as a local edit.</source><translation>将已审阅的改动写入 %2 的第 %1 行？此次修复将保留为本地修改。</translation></message>
+        <message><source>This file already contains local edits. The selected line will be replaced.</source><translation>此文件已有本地修改。所选行将被替换。</translation></message>
+        <message><source>The project will be rebuilt once. No AI request will be sent.</source><translation>将重新构建一次，不会发送 AI 请求。</translation></message>
+        <message><source>Apply reviewed repair</source><translation>应用已审阅的修复</translation></message>
+        <message><source>The file changed. No repair was applied. Build again.</source><translation>文件已变化，未写入修复。请重新构建。</translation></message>
     </context>
     <context>
         <name>ReviewDiffWidget</name>
@@ -1294,6 +1542,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
     </context>
     <context>
         <name>WorkspaceIo</name>
+        <message><source>This file exceeds the safe planning limit: %1</source><translation>文件过大，无法安全地预览变更：%1</translation></message>
         <message><source>The workspace is busy. Try again.</source><translation>其他操作正在写入工作区，请稍后重试。</translation></message>
         <message><source>Cannot lock the workspace manifest. Check write permissions.</source><translation>无法锁定工作区清单，请检查写入权限。</translation></message>
     </context>
@@ -1334,6 +1583,75 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source> Modified.</source><translation> 已修改。</translation></message>
     </context>
     <context>
+        <name>ProjectHistory</name>
+        <message><source>Added %1</source><translation>新增 %1</translation></message>
+        <message><source>Removed %1</source><translation>移除 %1</translation></message>
+        <message><source>Modified %1</source><translation>修改 %1</translation></message>
+        <message><source>Before restore</source><translation>恢复前</translation></message>
+        <message><source>Choose a destination outside the current project, workspace and history folder.</source><translation>请选择当前工程、工作区和历史目录以外的位置。</translation></message>
+        <message><source>Connections</source><translation>连线</translation></message>
+        <message><source>Could not write history. Check free disk space and permissions.</source><translation>无法写入工程历史。请检查磁盘剩余空间和写入权限。</translation></message>
+        <message><source>Give the version a name. Do not put credentials in the name or notes.</source><translation>请填写版本名称。版本名称和备注中不能包含密钥或密码。</translation></message>
+        <message><source>History is busy or read-only. Check permissions and try again.</source><translation>工程历史正被占用或仅可读取。请检查权限后重试。</translation></message>
+        <message><source>History is unreadable, unsafe or damaged. Check the local history folder and permissions.</source><translation>无法安全读取工程历史。请检查本地历史目录、文件完整性和访问权限。</translation></message>
+        <message><source>Nodes</source><translation>节点</translation></message>
+        <message><source>Not enough history space. Delete older named versions and try again.</source><translation>工程历史空间不足。请删除不再需要的手动版本后重试。</translation></message>
+        <message><source>The project or version changed. Refresh the preview and confirm again.</source><translation>工程或版本已变化。请刷新预览并重新确认。</translation></message>
+        <message><source>Units</source><translation>单元</translation></message>
+        <message><source>A version can contain up to 2,048 files, 4 MiB per file and 12 MiB in total.</source><translation>每个版本最多包含 2,048 个文件，每个文件不超过 4 MiB，合计不超过 12 MiB。</translation></message>
+        <message><source>Cannot capture this project. Check the workspace, file permissions, links and generation records.</source><translation>无法创建工程快照。请检查工作区、文件权限、链接和生成记录。</translation></message>
+        <message><source>Could not restore into a new folder. The original project is unchanged.</source><translation>无法将版本恢复到新文件夹。原工程未被改动。</translation></message>
+        <message><source>Possible credentials or non-text content detected. Remove sensitive data before saving a version.</source><translation>发现疑似密钥、密码或非文本内容。请移除敏感内容后再保存版本。</translation></message>
+        <message><source>The blueprint changed on disk. Reopen it before using project history.</source><translation>磁盘上的蓝图已变化。请重新打开蓝图后再使用工程历史。</translation></message>
+    </context>
+    <context>
+        <name>ProjectHistoryDialog</name>
+        <message><source>%1 / %2 versions   ·   %3 / %4 MiB</source><translation>%1 / %2 个版本   ·   %3 / %4 MiB</translation></message>
+        <message><source>%1 changed files. The preview compares your saved project with the selected version.</source><translation>共 %1 个文件有差异。左侧是当前已保存的内容，右侧是所选版本。</translation></message>
+        <message><source>A safety version will be saved before the copy opens. To return to the original history, open this project again:
+%1</source><translation>打开副本前会自动保存当前版本。如需查看原工程的历史，可重新打开以下工程。
+%1</translation></message>
+        <message><source>Added</source><translation>新增</translation></message>
+        <message><source>Automatic</source><translation>自动</translation></message>
+        <message><source>Blueprint changes</source><translation>蓝图结构变化</translation></message>
+        <message><source>Browse...</source><translation>浏览…</translation></message>
+        <message><source>Build caches, external files, credentials and canvas layout are excluded. Nothing in the original project will be overwritten.</source><translation>副本不含构建缓存、外部文件、凭据和画布布局。原工程的文件保持不变。</translation></message>
+        <message><source>Cancel</source><translation>取消</translation></message>
+        <message><source>Changed files</source><translation>有差异的文件</translation></message>
+        <message><source>Choose a location</source><translation>选择恢复位置</translation></message>
+        <message><source>Close</source><translation>关闭</translation></message>
+        <message><source>Current files</source><translation>当前工程</translation></message>
+        <message><source>Delete version</source><translation>删除版本</translation></message>
+        <message><source>Delete version...</source><translation>删除版本…</translation></message>
+        <message><source>Do not include credentials. Up to 22 named versions (30 MiB) are kept until you delete them. Older automatic versions expire first.</source><translation>请勿填写密钥或密码。最多保留 22 个手动版本，共 30 MiB。空间不足时会优先清理较早的自动版本，手动版本需自行删除。</translation></message>
+        <message><source>Location</source><translation>保存位置</translation></message>
+        <message><source>Manual</source><translation>手动</translation></message>
+        <message><source>Modified</source><translation>修改</translation></message>
+        <message><source>Name</source><translation>名称</translation></message>
+        <message><source>New folder</source><translation>新文件夹</translation></message>
+        <message><source>No differences from the saved project.</source><translation>所选版本与当前已保存的工程一致。</translation></message>
+        <message><source>No versions yet. Save a named version or start generation to create one automatically.</source><translation>还没有历史版本。可以手动保存一个版本，开始生成前也会自动保存。</translation></message>
+        <message><source>No workspace selected. New versions will contain just the blueprint.</source><translation>尚未选择工作区。新版本将仅保留蓝图。</translation></message>
+        <message><source>Notes</source><translation>备注</translation></message>
+        <message><source>Optional, up to 500 characters</source><translation>选填，最多 500 个字符</translation></message>
+        <message><source>Permanently remove “%1” from history? The project files will be kept.</source><translation>永久删除历史版本“%1”吗？工程文件将保留。</translation></message>
+        <message><source>Project history</source><translation>工程历史</translation></message>
+        <message><source>Refresh</source><translation>刷新</translation></message>
+        <message><source>Removed</source><translation>移除</translation></message>
+        <message><source>Restore and open</source><translation>恢复并打开</translation></message>
+        <message><source>Restore as copy</source><translation>恢复为副本</translation></message>
+        <message><source>Restore as copy...</source><translation>恢复为副本…</translation></message>
+        <message><source>Restore “%1” into a new project with %2 files? %3 files differ from the current project.</source><translation>将“%1”恢复到新工程吗？副本包含 %2 个文件，其中 %3 个文件与当前工程有差异。</translation></message>
+        <message><source>Save version</source><translation>保存版本</translation></message>
+        <message><source>Save version...</source><translation>保存版本…</translation></message>
+        <message><source>Selected version</source><translation>所选版本</translation></message>
+        <message><source>Showing an excerpt of this large file. Restore uses the complete saved bytes.</source><translation>此文件较大，仅预览部分内容。恢复时会写入完整文件。</translation></message>
+        <message><source>The editor changed. Close history, save your work and reopen history.</source><translation>编辑器状态已变化。请关闭工程历史，保存改动后重新打开。</translation></message>
+        <message><source>Versions</source><translation>历史版本</translation></message>
+        <message><source>Versions preserve the saved blueprint and workspace across restarts. Undo affects the current canvas only.</source><translation>工程历史保留已保存的蓝图和工作区，重启后仍可查看。撤销仅影响当前画布。</translation></message>
+        <message><source>Workspace  %1</source><translation>工作区  %1</translation></message>
+    </context>
+    <context>
         <name>ProjectPaths</name>
         <message><source>Cannot create the workspace. Check folder permissions.</source><translation>无法创建工作区，请检查目录权限。</translation></message>
         <message><source>Cannot create the project folder. Check permissions and try again.</source><translation>无法创建工程目录，请检查权限后重试。</translation></message>
@@ -1341,5 +1659,77 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Choose a parent outside an existing project.</source><translation>请选择已有工程之外的父目录。</translation></message>
         <message><source>Choose an existing writable parent folder.</source><translation>请选择已存在且可写的父目录。</translation></message>
         <message><source>Enter a valid single folder name in Advanced settings.</source><translation>请在高级设置中输入有效的单级文件夹名称。</translation></message>
+    </context>
+    <context>
+        <name>BlueprintSuggestionDialog</name>
+        <message><source>Zoom out</source><translation>缩小预览</translation></message>
+        <message><source>Zoom in. Drag the graph to pan.</source><translation>放大预览，按住鼠标拖动可平移蓝图。</translation></message>
+        <message><source>Fit graph</source><translation>显示全图</translation></message>
+        <message><source>Show all proposed nodes</source><translation>显示所有建议节点</translation></message>
+        <message><source>Revise the description above and press Ctrl+Enter for a local preview. Asking AI again requires separate confirmation.</source><translation>修改上方的需求后，按 Ctrl+Enter 在本机预览。再次询问 AI 需要单独确认。</translation></message>
+        <message><source>Read a list of files, filter by extension, sort by name and display the results</source><translation>读入文件列表，按扩展名筛选，按名称排序，显示结果</translation></message>
+        <message><source>Add a validation step</source><translation>再添加数据校验步骤</translation></message>
+        <message><source>AI model · checked locally</source><translation>AI 模型建议 · 本地校验</translation></message>
+        <message><source>Offline rules · on this device</source><translation>离线规则 · 仅在本机处理</translation></message>
+        <message><source>Edited proposal · checked locally</source><translation>手动编辑的建议 · 本地校验</translation></message>
+        <message><source>Startup runs once. Live updates and interactions need page code. Review the steps before applying this draft.</source><translation>启动流程只执行一次。实时更新及交互需要在页面代码中实现。请核对各步骤后再应用草案。</translation></message>
+        <message><source>What input should the first step read? Add its source and format above.</source><translation>第一步要读取什么？请在上方补充数据来源和格式。</translation></message>
+        <message><source>What should the page show? Add the desired output above.</source><translation>页面要显示什么？请在上方补充期望的输出。</translation></message>
+        <message><source>Which operation should run first? List the steps above in order.</source><translation>应该先执行哪一步？请在上方按顺序列出步骤。</translation></message>
+        <message><source>This request needs an unsupported feature. Describe one startup sequence ending in one page.</source><translation>当前蓝图无法表达这项需求。请描述一条顺序执行的启动流程，以一个页面结束。</translation></message>
+        <message><source>AI model · clarification requested</source><translation>AI 模型 · 需要进一步说明</translation></message>
+        <message><source>Cancel</source><translation>取消</translation></message>
+        <message><source>Send to AI</source><translation>发送给 AI</translation></message>
+        <message><source>Preview locally (Ctrl+Enter)</source><translation>本地预览（Ctrl+Enter）</translation></message>
+        <message><source>Describe a change or use the example, then preview it locally. No AI key is required.</source><translation>输入需求或使用示例，然后点击“本地预览”。无需 AI 密钥。</translation></message>
+        <message><source>Describe a blueprint change</source><translation>描述蓝图改动</translation></message>
+        <message><source>Type of change</source><translation>改动类型</translation></message>
+        <message><source>Draft a new blueprint</source><translation>起草新蓝图</translation></message>
+        <message><source>Modify this blueprint</source><translation>修改当前蓝图</translation></message>
+        <message><source>Suggest connections</source><translation>推荐连线</translation></message>
+        <message><source>Use example</source><translation>使用示例</translation></message>
+        <message><source>Preview locally</source><translation>本地预览</translation></message>
+        <message><source>Ask AI…</source><translation>询问 AI…</translation></message>
+        <message><source>Describe the change</source><translation>描述你想做的改动</translation></message>
+        <message><source>Proposed change</source><translation>建议改动</translation></message>
+        <message><source>Reason</source><translation>依据</translation></message>
+        <message><source>Changes</source><translation>改动清单</translation></message>
+        <message><source>Graph preview</source><translation>蓝图预览</translation></message>
+        <message><source>Proposed connection</source><translation>建议连线</translation></message>
+        <message><source>Output port and type</source><translation>输出端口和类型</translation></message>
+        <message><source>Input port and type</source><translation>输入端口和类型</translation></message>
+        <message><source>Choose the ports, then validate again. Only compatible connections can be applied.</source><translation>选择端口后请重新校验。只有类型相容的连接才能应用。</translation></message>
+        <message><source>Adjust ports</source><translation>调整端口</translation></message>
+        <message><source>Proposed edits as JSON</source><translation>建议的编辑操作（JSON）</translation></message>
+        <message><source>Advanced edits</source><translation>高级编辑</translation></message>
+        <message><source>Validate edits</source><translation>重新校验</translation></message>
+        <message><source>Apply to draft</source><translation>应用到草稿</translation></message>
+        <message><source>The edits changed. Validate them again before applying.</source><translation>编辑内容已更改。应用前请重新校验。</translation></message>
+        <message><source>Enter a non-empty JSON array of edits.</source><translation>请输入包含至少一项编辑操作的 JSON 数组。</translation></message>
+        <message><source>This preview is out of date. Close it and reload the project.</source><translation>此预览已过期。请关闭窗口并重新加载工程。</translation></message>
+        <message><source>Create a button counter that increments by 1 per click</source><translation>做一个按钮计数器，每点击一次加一</translation></message>
+        <message><source>Connect all compatible ports</source><translation>补齐所有连线</translation></message>
+        <message><source>Change the step to 2</source><translation>把步长改为 2</translation></message>
+        <message><source>Keep the description within 4,096 characters.</source><translation>请把描述控制在 4096 个字符以内。</translation></message>
+        <message><source>Local preview stays on this device. Applying changes only updates the unsaved draft.</source><translation>本地预览不会联网。应用后只更新未保存的草稿。</translation></message>
+        <message><source>Checking this request locally before asking AI…</source><translation>正在本机检查请求，尚未发送给 AI…</translation></message>
+        <message><source>AI settings changed. Review the request again.</source><translation>AI 设置已更改，请重新核对请求。</translation></message>
+        <message><source>Checking the proposed changes…</source><translation>正在校验建议的改动…</translation></message>
+        <message><source>The edits could not be replayed. Check the fields and port types.</source><translation>无法重放这些编辑操作。请检查字段和端口类型。</translation></message>
+        <message><source>No valid change was produced. Revise the description or edit the proposal.</source><translation>没有可用的改动。请修改描述或编辑建议。</translation></message>
+        <message><source>Replaying the edits with your unsaved changes…</source><translation>正在合并草稿中的未保存改动…</translation></message>
+        <message><source>Nodes: %1   ·   Connections: %2</source><translation>节点 %1   ·   连线 %2</translation></message>
+        <message><source>Review these changes. You can undo the entire proposal in one step.</source><translation>请核对下列改动。应用后可以一次撤销全部改动。</translation></message>
+        <message><source>The ports changed. Validate the new connection before applying.</source><translation>端口已更改。应用前请重新校验连接。</translation></message>
+        <message><source>Check the endpoint, model and key in AI Settings.</source><translation>请在 AI 设置中检查服务地址、模型和密钥。</translation></message>
+        <message><source>Only a single Qt Widgets unit can be shared for suggestions.</source><translation>只有单个 Qt Widgets 单元的工程可以发送给 AI。</translation></message>
+        <message><source>Only known Qt nodes with plain text names and descriptions can be sent. Check the node properties.</source><translation>只能发送已知的 Qt 节点，名称和描述都必须是纯文本。请检查节点属性。</translation></message>
+        <message><source>This graph is too large to send. Use local preview.</source><translation>蓝图过大，无法发送。请使用本地预览。</translation></message>
+        <message><source>Send to AI?</source><translation>发送给 AI？</translation></message>
+        <message><source>Send the description, node and port names, IDs, types and connections to %1 using %2? The service may charge for this request. Review the details first.</source><translation>要将描述、节点和端口名称、标识、类型及连线发送给 %1 的 %2 模型吗？本次请求可能收费，请先核对详情。</translation></message>
+        <message><source>Waiting for a suggestion…</source><translation>正在等待建议…</translation></message>
+        <message><source>The request timed out. Retry or use local preview.</source><translation>请求超时。请重试或使用本地预览。</translation></message>
+        <message><source>The provider could not return a suggestion. Retry or use local preview.</source><translation>服务未能返回建议。请重试或使用本地预览。</translation></message>
+        <message><source>The provider returned an invalid edit list. Nothing was applied.</source><translation>服务返回的编辑列表无效，未应用任何改动。</translation></message>
     </context>
 </TS>

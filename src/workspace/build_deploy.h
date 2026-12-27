@@ -19,6 +19,8 @@ struct DeployRequest
     QtKitInfo qtKit;          // Trusted kit matched to the build cache.
     QString buildConfiguration = QStringLiteral("Release");
     QString licenseNotice;    // Optional text written beside the deployed files.
+    QString workspaceDirectory; // Optional workspace root containing generated-project.
+    QString blueprintDirectory; // Optional blueprint project directory that must not overlap target.
 };
 
 struct DeployResult
@@ -58,7 +60,7 @@ signals:
 private:
     bool validate(const DeployRequest &request, QString *error) const;
     void finish(bool success, const QString &error = {});
-    void collectOutput();
+    bool collectOutput();
 
     QProcess *m_process = nullptr;
     DeployRequest m_request;

@@ -14,10 +14,7 @@
 #include <filesystem>
 
 #ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include "generation/windows_path_p.h"
 #endif
 
 namespace {
@@ -52,7 +49,7 @@ bool isLinkOrReparse(const QString &path)
     if (info.isSymbolicLink())
         return true;
 #ifdef Q_OS_WIN
-    const QString native = QDir::toNativeSeparators(path);
+    const QString native = WorkspaceIo::nativeAttributePath(path);
     const DWORD attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT);
 #else
@@ -75,8 +72,11 @@ bool safeAbsolute(const QString &rawPath, bool mustExistDir, bool mustExistFile,
         return fail(error, QCoreApplication::translate("BuildDeployService", "Path must not contain parent-directory traversal: %1").arg(rawPath));
     const QString clean = normalizedPath(slashes);
 #ifdef Q_OS_WIN
-    if (clean.startsWith(QStringLiteral("//")) || clean.size() < 3 || !clean.at(0).isLetter()
-        || clean.at(1) != QLatin1Char(':') || clean.at(2) != QLatin1Char('/'))
+    if (slashes.trimmed().startsWith(QStringLiteral("//"))
+        || clean.startsWith(QStringLiteral("//")) || clean.size() < 3
+        || clean.at(0).toUpper() < QLatin1Char('A') || clean.at(0).toUpper() > QLatin1Char('Z')
+        || clean.at(1) != QLatin1Char(':') || clean.at(2) != QLatin1Char('/')
+        || clean.mid(2).contains(QLatin1Char(':')))
         return fail(error, QCoreApplication::translate("BuildDeployService", "Unsupported Windows path: %1").arg(rawPath));
 #endif
     QString cursor = clean;
@@ -127,7 +127,50 @@ bool pathsOverlap(const QString &left, const QString &right)
     a = a.toCaseFolded();
     b = b.toCaseFolded();
 #endif
-    return a == b || a.startsWith(b + QLatin1Char('/')) || b.startsWith(a + QLatin1Char('/'));
+    const QString aPrefix = a.endsWith(QLatin1Char('/')) ? a : a + QLatin1Char('/');
+    const QString bPrefix = b.endsWith(QLatin1Char('/')) ? b : b + QLatin1Char('/');
+    return a == b || a.startsWith(bPrefix) || b.startsWith(aPrefix);
+}
+
+bool overlapsPathOrCanonical(const QString &target, const QString &other)
+{
+    if (other.trimmed().isEmpty())
+        return false;
+    if (pathsOverlap(target, other))
+        return true;
+    const QString canonicalOther = QFileInfo(normalizedPath(other)).canonicalFilePath();
+    return !canonicalOther.isEmpty() && pathsOverlap(target, canonicalOther);
+}
+
+QString derivedWorkspaceRoot(const DeployRequest &request)
+{
+    if (!request.workspaceDirectory.trimmed().isEmpty())
+        return normalizedPath(request.workspaceDirectory);
+    if (request.sourceDirectory.trimmed().isEmpty())
+        return {};
+    const QFileInfo sourceInfo(normalizedPath(request.sourceDirectory));
+    if (sourceInfo.fileName().compare(QStringLiteral("generated-project"), pathCase) != 0)
+        return {};
+    const QString parent = normalizedPath(sourceInfo.absolutePath());
+    if (parent.isEmpty() || QDir(parent).isRoot())
+        return {};
+    return parent;
+}
+
+bool targetConflictsWithBlueprint(const QString &target)
+{
+    const QDir dir(target);
+    if (QFileInfo::exists(dir.filePath(QStringLiteral("blueprint/blueprint.json"))))
+        return true;
+    QString cursor = target;
+    while (true) {
+        if (QFileInfo::exists(QDir(cursor).filePath(QStringLiteral("blueprint.json"))))
+            return true;
+        const QString parent = normalizedPath(QFileInfo(cursor).absolutePath());
+        if (parent.isEmpty() || parent == cursor)
+            return false;
+        cursor = parent;
+    }
 }
 
 QString pathEnvKey(const QProcessEnvironment &env)
@@ -271,10 +314,24 @@ bool verifiedTarget(const DeployRequest &request, QString *error)
         return fail(error, err);
     const QString target = normalizedPath(request.targetDirectory);
     if (!request.sourceDirectory.trimmed().isEmpty()
-        && pathsOverlap(target, request.sourceDirectory))
+        && overlapsPathOrCanonical(target, request.sourceDirectory))
         return fail(error, QCoreApplication::translate("BuildDeployService", "Choose a deployment folder outside the generated source directory."));
-    if (pathsOverlap(target, request.buildDirectory)
-        || pathsOverlap(target, QFileInfo(request.executablePath).absolutePath()))
+    if (!request.workspaceDirectory.trimmed().isEmpty()
+        && !safeAbsolute(request.workspaceDirectory, false, false, &err))
+        return fail(error, err);
+    const QString workspaceRoot = derivedWorkspaceRoot(request);
+    if (!workspaceRoot.isEmpty() && overlapsPathOrCanonical(target, workspaceRoot))
+        return fail(error, QCoreApplication::translate("BuildDeployService", "Choose a deployment folder outside the workspace directory."));
+    if (!request.blueprintDirectory.trimmed().isEmpty()) {
+        if (!safeAbsolute(request.blueprintDirectory, false, false, &err))
+            return fail(error, err);
+        if (overlapsPathOrCanonical(target, request.blueprintDirectory))
+            return fail(error, QCoreApplication::translate("BuildDeployService", "Choose a deployment folder outside the blueprint project directory."));
+    }
+    if (targetConflictsWithBlueprint(target))
+        return fail(error, QCoreApplication::translate("BuildDeployService", "Choose a deployment folder outside the blueprint project directory."));
+    if (overlapsPathOrCanonical(target, request.buildDirectory)
+        || overlapsPathOrCanonical(target, QFileInfo(request.executablePath).absolutePath()))
         return fail(error, QCoreApplication::translate("BuildDeployService", "Choose a deployment folder outside the build directory."));
     const QFileInfo targetInfo(target);
     if (targetInfo.exists()) {
@@ -304,6 +361,7 @@ BuildDeployService::~BuildDeployService()
             m_process->kill();
             m_process->waitForFinished(3000);
         }
+        m_process->setParent(nullptr);
         m_process->deleteLater();
         m_process = nullptr;
     }
@@ -408,7 +466,9 @@ bool BuildDeployService::start(const DeployRequest &request, QString *error)
     connect(m_process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus status) {
                 if (!m_running) return;
-                collectOutput();
+                QPointer<BuildDeployService> self(this);
+                if (!collectOutput() || !self || !m_running)
+                    return;
                 if (status != QProcess::NormalExit || code != 0) {
                     finish(false, QCoreApplication::translate("BuildDeployService", "windeployqt failed with exit code %1. The folder may contain partial files; choose a new folder and retry.")
                                     .arg(code));
@@ -417,6 +477,7 @@ bool BuildDeployService::start(const DeployRequest &request, QString *error)
                 QFile qtConf(QDir(m_request.targetDirectory).filePath(QStringLiteral("qt.conf")));
                 const QByteArray config("[Paths]\nPrefix=.\nPlugins=.\n");
                 if (!safeAbsolute(m_request.targetDirectory, true, false, nullptr)
+                    || isLinkOrReparse(qtConf.fileName())
                     || !qtConf.open(QIODevice::WriteOnly | QIODevice::NewOnly)
                     || qtConf.write(config) != config.size() || !qtConf.flush()) {
                     finish(false, QCoreApplication::translate("BuildDeployService", "windeployqt finished, but qt.conf could not be written. Choose a new folder and retry."));
@@ -426,8 +487,10 @@ bool BuildDeployService::start(const DeployRequest &request, QString *error)
                 finish(true);
             });
     connect(m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError reason) {
-        if (reason == QProcess::FailedToStart && m_running)
-            finish(false, QCoreApplication::translate("BuildDeployService", "Could not start windeployqt: %1").arg(m_process->errorString()));
+        if (reason == QProcess::FailedToStart && m_running && m_process) {
+            const QString processError = m_process->errorString();
+            finish(false, QCoreApplication::translate("BuildDeployService", "Could not start windeployqt: %1").arg(processError));
+        }
     });
 
     QStringList arguments = {QStringLiteral("--no-translations"), QStringLiteral("--dir"), target};
@@ -440,27 +503,30 @@ bool BuildDeployService::start(const DeployRequest &request, QString *error)
     return true;
 }
 
-void BuildDeployService::collectOutput()
+bool BuildDeployService::collectOutput()
 {
-    if (!m_process) return;
+    if (!m_process) return true;
     const QString output = m_stdout(m_process->readAllStandardOutput());
     const QString diagnostic = m_stderr(m_process->readAllStandardError());
+    QPointer<BuildDeployService> self(this);
     if (!output.isEmpty()) {
         m_result.standardOutput += output;
         emit standardOutput(output);
+        if (!self) return false;
     }
     if (!diagnostic.isEmpty()) {
         m_result.standardError += diagnostic;
         emit standardError(diagnostic);
+        if (!self) return false;
     }
+    return true;
 }
 
 void BuildDeployService::finish(bool success, const QString &error)
 {
     if (!m_running) return;
     QPointer<BuildDeployService> self(this);
-    collectOutput();
-    if (!self) return;
+    if (!collectOutput() || !self || !m_running) return;
     m_running = false;
     m_result.success = success;
     m_result.error = error;
@@ -470,5 +536,6 @@ void BuildDeployService::finish(bool success, const QString &error)
         m_process->deleteLater();
         m_process = nullptr;
     }
-    emit finished(m_result);
+    const DeployResult result = m_result;
+    emit finished(result);
 }

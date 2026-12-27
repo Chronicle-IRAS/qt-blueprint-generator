@@ -16,6 +16,7 @@
 #include "ui/theme.h"
 #include "workspace/build_environment.h"
 #include "workspace/build_service.h"
+#include <QList>
 #include <QPointer>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -25,6 +26,7 @@
 class BlueprintV2EditDialog;
 class BlueprintV2LayoutStore;
 class QFileSystemWatcher;
+class QThread;
 class QTimer;
 
 class BlueprintV2Reader;
@@ -37,6 +39,7 @@ class WorkspaceBrowserWidget;
 class QComboBox;
 class CandidateReviewDialog;
 class GenerationProgressWidget;
+namespace BuildRepair { struct Report; }
 class QLabel;
 class ProjectPaths;
 class QAction;
@@ -135,6 +138,7 @@ private:
     void acceptV2Load(const QJsonObject &reply, const QString &directory, const QJsonObject &registry,
                       bool alreadyConfirmed = false, std::function<void()> prepareExample = {});
     void editV2Values();
+    void suggestBlueprintEdits();
     void requestV2TopologyEdits(const QJsonArray &edits);
     void applyV2HistoryState(const QJsonObject &reply, const QJsonArray &edits);
     bool isEditableTextInputFocused() const;
@@ -292,13 +296,17 @@ private:
     bool prepareWorkspaceOperation();
     void focusOutputField(QLineEdit *field);
     void reportBuildFailure(const BuildResult &result);
+    void showBuildDiagnostics();
     void reportOutputIssue(QLineEdit *field, const QString &message);
     bool validateOutputDirectories(QLineEdit *destination);
     void clearCompletedExport();
-    void startBuild();
+    void startBuild(bool runAfterBuild = false);
     void startBuildAndRun();
     void beginBuildRequest(const BuildRequest &request, bool runAfterBuild, bool inV2,
                            quint64 epoch, quint64 v2DocEpoch, quint64 v2Semantic);
+    bool isBackgroundBuildBusy() const;
+    void trackBackgroundThread(QThread *worker);
+    void waitForBackgroundThreads();
     void invalidateBuild();
     void runApplication();
     void deployApplication();
@@ -310,7 +318,7 @@ private:
     ExplicitBuildSettings currentExplicitBuildSettings() const;
     BuildEnvironmentSnapshot currentTrustedSnapshot() const;
     void prepareOutputFolders();
-    void showGenerationPlan();
+    void showGenerationPlan(const QString &onlyNode = {});
     void advanceGenerationPlan();
     void finishPlannedReview(const QString &nodeId, const QString &sessionId);
     struct GenerationPlan {
@@ -352,6 +360,9 @@ private:
     bool chooseSaveProjectDirectory();
     void resetProjectGenerationContext();
     QString restoreProjectWorkspace(bool creatingExample = false);
+    bool snapshotProject(const QString &workspace, const QString &name, QString *error);
+    void showProjectHistory();
+    QAction *m_projectHistoryAction = nullptr;
     QString m_outputProjectKey;
     QString m_initialWorkspace;
     std::unique_ptr<ProjectPaths> m_newPaths;
@@ -376,6 +387,8 @@ private:
         WorkflowGuidance::WorkspaceInspection inspection;
         QString restorePath;
         bool restoreVerified = false;
+        bool incrementalUpdateAvailable = false;
+        bool contractsOnlyAvailable = false;
     };
     WorkspaceGuidanceCache m_workspaceGuidanceCache;
     QTimer *m_guidanceDebounceTimer = nullptr;
@@ -441,6 +454,7 @@ private:
     QMenu *m_viewMenu = nullptr;
     QMenu *m_aiMenu = nullptr;
     QAction *m_aiSettingsAction = nullptr;
+    QAction *m_suggestBlueprintAction = nullptr;
     QAction *m_buildDockAction = nullptr;
     QAction *m_workspaceDockAction = nullptr;
     QAction *m_resetLayoutAction = nullptr;
@@ -458,6 +472,8 @@ private:
     QAction *m_stopAction = nullptr;
     QDockWidget *m_buildDock = nullptr;
     QDockWidget *m_workspaceDock = nullptr;
+    // Optional history provider for reviewed repairs and contract-only updates.
+    std::function<bool(const QString &, const QString &, QString *)> m_beforeWorkspaceChange;
     WorkspaceBrowserWidget *m_workspaceBrowser = nullptr;
     QFormLayout *m_buildForm = nullptr;
     QScrollArea *m_buildFormScroll = nullptr;
@@ -482,6 +498,8 @@ private:
     QLineEdit *m_cmakeExecutableEdit = nullptr;
     QLineEdit *m_configureArgumentsEdit = nullptr;
     QPushButton *m_buildProjectButton = nullptr;
+    QPushButton *m_diagnoseBuild = nullptr;
+    std::shared_ptr<BuildRepair::Report> m_failedBuild;
     QPushButton *m_exportProjectButton = nullptr;
     QPlainTextEdit *m_buildLog = nullptr;
     QStringList m_buildArguments;
@@ -503,10 +521,12 @@ private:
     QPushButton *m_newBuildDirectoryButton = nullptr;
     BuildEnvironmentSnapshot m_buildEnvironment;
     QString m_selectedPresetId;
+    bool m_applyingBuildPreset = false;
     bool m_buildEnvironmentDetected = false;
     bool m_runAfterBuild = false;
     bool m_detectInFlight = false;
     quint64 m_detectRequestId = 0;
     bool m_buildEnvironmentPreparing = false;
     quint64 m_buildEnvironmentRequestId = 0;
+    QList<QPointer<QThread>> m_backgroundThreads;
 };

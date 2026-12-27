@@ -416,6 +416,7 @@ private slots:
         MainWindow window([](const AiProviderSettings &, QObject *parent) {
             return new SynchronousClient(parent);
         });
+        QVERIFY(window.setLanguage("en"));
         QVERIFY(prepare(window, dir.path()));
         auto *generate = window.findChild<QAction *>("generateSelectedNodeAction");
         generate->trigger();
@@ -425,6 +426,19 @@ private slots:
         dialog->findChild<QPushButton *>("acceptCandidateButton")->click();
         QCOMPARE(readFile(dir.path()+"/generated-project/src/modules/compute/implementation/worker.cpp"), QByteArray("// candidate"));
         QVERIFY(readFile(dir.path()+"/generation-manifest.json").contains("accepted"));
+        dialog->close();
+        QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
+        const auto accepted = fileHashes(dir.path());
+
+        // Editing a completed blueprint retires the old result, even if the edit is undone.
+        QVERIFY(EditorFixture::removeEdge(window));
+        window.undoV2();
+        QTRY_VERIFY_WITH_TIMEOUT(window.isV2GenerationAvailable(), 30000);
+        QVERIFY(EditorFixture::selectNode(window, 1));
+        QVERIFY(generate->isEnabled());
+        QCOMPARE(window.findChild<QLabel *>("generationStatus")->text(), QStringLiteral("Ready to generate"));
+        QVERIFY(!window.findChild<QLabel *>("buildProjectSummary")->text().contains("Cancelled"));
+        QCOMPARE(fileHashes(dir.path()), accepted);
     }
     void runtimeGenerationRejectsLegacyWorkspaceWithoutWriting()
     {
@@ -767,6 +781,297 @@ private slots:
         generate->trigger();
         QCOMPARE(calls, 0);
         QVERIFY(fileHashes(dir.path()).isEmpty());
+    }
+
+    void incrementalReusePreservesOwnershipProgressRetryAndUserFiles()
+    {
+        QTemporaryDir project, workspace, copyProject;
+        QVERIFY(project.isValid() && workspace.isValid() && copyProject.isValid());
+        QList<PlannedClient *> clients;
+        QStringList seenModels;
+        const auto factory = [&](const AiProviderSettings &provider, QObject *parent) {
+            seenModels.append(provider.model);
+            auto *client = new PlannedClient(parent);
+            clients.append(client);
+            return client;
+        };
+
+        // 1. Generate and accept both modules in the project's custom workspace.
+        {
+            MainWindow initial(factory);
+            QVERIFY(initial.setLanguage("en"));
+            QVERIFY(prepareIn(initial, project.path(), workspace.path()));
+            QVERIFY(usePlanDialog(initial, [](QDialog *, QListWidget *nodes, QPushButton *start) {
+                auto *compute = planItem(nodes, "compute");
+                auto *result = planItem(nodes, "result");
+                QVERIFY(compute && result);
+                compute->setCheckState(Qt::Checked);
+                result->setCheckState(Qt::Checked);
+                QVERIFY(start->isEnabled());
+                start->click();
+            }));
+            QTRY_COMPARE(clients.size(), 1);
+            QVERIFY(clients.last()->replyNext());
+            QTRY_VERIFY(initial.findChild<CandidateReviewDialog *>());
+            QVERIFY(acceptAndCloseReview(initial));
+            QTRY_COMPARE(clients.size(), 2);
+            QVERIFY(clients.last()->replyNext());
+            QTRY_VERIFY(initial.findChild<CandidateReviewDialog *>());
+            QVERIFY(acceptAndCloseReview(initial));
+            QTRY_VERIFY(!initial.findChild<CandidateReviewDialog *>());
+            QCOMPARE(clients.size(), 2);
+        }
+
+        const QString resultFile = workspace.filePath("generated-project/src/modules/result/implementation/worker.cpp");
+        const QByteArray localEdit = readFile(resultFile) + "\n// user local extension\n";
+        QVERIFY(writeFile(resultFile, localEdit));
+        const QString helperFile = workspace.filePath("generated-project/src/modules/result/implementation/helper.cpp");
+        const QByteArray helperBytes = "// handwritten user helper\n";
+        QVERIFY(writeFile(helperFile, helperBytes));
+        const QString manifestPath = workspace.filePath("generation-manifest.json");
+        const QByteArray v1Manifest = readFile(manifestPath);
+        QVERIFY(!v1Manifest.isEmpty());
+
+        // 2. Make a semantic edit in the SAME project directory and reopen.
+        const QString sourcePath = project.filePath("blueprint.json");
+        QByteArray edited = readFile(sourcePath);
+        QVERIFY(edited.contains("Produce the runtime values"));
+        edited.replace("Produce the runtime values", "Produce the runtime values every second");
+        QVERIFY(writeFile(sourcePath, edited));
+
+        MainWindow revised(factory);
+        QVERIFY(revised.setLanguage("en"));
+        revised.show();
+        QVERIFY(EditorFixture::open(revised, project.path()));
+        // Same project must automatically restore its remembered workspace across semantic edits.
+        QCOMPARE(revised.findChild<QLineEdit *>("workspacePathEdit")->text(), workspace.path());
+        QVERIFY(revised.findChild<QLabel *>("generationStatus")->text().contains("incremental update"));
+        QVERIFY(revised.findChild<QLabel *>("workflowNextStep")->text().contains("Generation plan"));
+
+        // 3. Direct node generation routes to Generation plan, then cancel & retry via progress dock.
+        QVERIFY(EditorFixture::selectNode(revised, 1));
+        auto *generate = revised.findChild<QAction *>("generateSelectedNodeAction");
+        QVERIFY(generate && generate->isEnabled());
+        bool openedPlanFromDirectGenerate = false;
+        {
+            QObject lifetime;
+            QTimer::singleShot(0, &lifetime, [&] {
+                QPointer<QDialog> dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!dialog) dialog = revised.findChild<QDialog *>("generationPlanDialog");
+                if (!dialog) return;
+                auto *nodes = dialog->findChild<QListWidget *>("generationPlanNodes");
+                auto *start = dialog->findChild<QPushButton *>("startGenerationPlan");
+                if (dialog->objectName() == "generationPlanDialog" && nodes && start) {
+                    auto *compute = planItem(nodes, "compute");
+                    auto *result = planItem(nodes, "result");
+                    if (compute && result && compute->checkState() == Qt::Checked
+                        && result->checkState() == Qt::Unchecked && start->isEnabled()) {
+                        openedPlanFromDirectGenerate = true;
+                        start->click();
+                        return;
+                    }
+                }
+                if (dialog && dialog->isVisible()) dialog->reject();
+            });
+            generate->trigger();
+        }
+        QVERIFY(openedPlanFromDirectGenerate);
+        QTRY_COMPARE(clients.size(), 3);
+        QCOMPARE(clients.last()->requestedNodes, QStringList{"compute"});
+        auto *progress = revised.findChild<GenerationProgressWidget *>();
+        QVERIFY(progress);
+        QTRY_COMPARE(progress->findChild<QLabel *>("generationProgressPhaseBadge")->text(),
+                     GenerationProgressWidget::tr("Waiting for model"));
+        QVERIFY(progressShown(revised, "generationProgressCancelButton"));
+        auto *billing = progress->findChild<QLabel *>("generationProgressBillingNotice");
+        QVERIFY(billing && !billing->isHidden() && billing->text().contains("charges"));
+
+        // Cancel leaves the v1 manifest and user files completely untouched.
+        progress->findChild<QPushButton *>("generationProgressCancelButton")->click();
+        QTRY_COMPARE(progress->findChild<QLabel *>("generationProgressPhaseBadge")->text(),
+                     GenerationProgressWidget::tr("Cancelled"));
+        QVERIFY(progressShown(revised, "generationProgressRetryButton"));
+        QCOMPARE(readFile(manifestPath), v1Manifest);
+        QVERIFY(!QFileInfo::exists(workspace.filePath("incremental/module-baselines.json")));
+        QCOMPARE(readFile(resultFile), localEdit);
+        QCOMPARE(readFile(helperFile), helperBytes);
+
+        // Retry from progress dock must preserve incremental transition and confirm provider change.
+        QSettings().setValue("ai/model", QStringLiteral("retry-incremental-model"));
+        bool retryDialogSeen = false;
+        QStringList retryListed;
+        {
+            QObject lifetime;
+            QTimer::singleShot(0, &lifetime, [&] {
+                QPointer<QDialog> dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!dialog) dialog = revised.findChild<QDialog *>("generationPlanDialog");
+                if (!dialog) return;
+                auto *nodes = dialog->findChild<QListWidget *>("generationPlanNodes");
+                auto *start = dialog->findChild<QPushButton *>("startGenerationPlan");
+                if (dialog->objectName() == "generationPlanDialog" && nodes && start) {
+                    retryDialogSeen = true;
+                    for (int i = 0; i < nodes->count(); ++i)
+                        retryListed.append(nodes->item(i)->data(Qt::UserRole).toString());
+                    if (start->isEnabled()) {
+                        start->click();
+                        return;
+                    }
+                }
+                if (dialog && dialog->isVisible()) dialog->reject();
+            });
+            progress->findChild<QPushButton *>("generationProgressRetryButton")->click();
+        }
+        QVERIFY(retryDialogSeen);
+        QCOMPARE(retryListed, QStringList{"compute"});
+        QTRY_COMPARE(clients.size(), 4);
+        QCOMPARE(clients.last()->requestedNodes, QStringList{"compute"});
+        QCOMPARE(seenModels.constLast(), QStringLiteral("retry-incremental-model"));
+        QVERIFY(clients.last()->replyNext());
+        QTRY_VERIFY(revised.findChild<CandidateReviewDialog *>());
+        QVERIFY(acceptAndCloseReview(revised));
+        QTRY_VERIFY(!revised.findChild<CandidateReviewDialog *>());
+        QTRY_COMPARE(progress->findChild<QLabel *>("generationProgressPhaseBadge")->text(),
+                     GenerationProgressWidget::tr("Completed"));
+        QCOMPARE(progress->findChild<QLabel *>("generationProgressCountLabel")->text(),
+                 GenerationProgressWidget::tr("Completed 1/1"));
+        QVERIFY(readFile(manifestPath) != v1Manifest);
+        QVERIFY(QFileInfo::exists(workspace.filePath("incremental/module-baselines.json")));
+        QCOMPARE(readFile(resultFile), localEdit);
+        QCOMPARE(readFile(helperFile), helperBytes);
+
+        // Already-accepted node sends no extra provider request.
+        QVERIFY(EditorFixture::selectNode(revised, 1));
+        generate->trigger();
+        QCoreApplication::processEvents();
+        QCOMPARE(clients.size(), 4);
+
+        // 4. A copied project in a different directory must never reuse or mutate this workspace.
+        QVERIFY(writeFile(copyProject.filePath("blueprint.json"), edited));
+        const auto protectedHashes = fileHashes(workspace.path());
+        MainWindow copied(factory);
+        QVERIFY(copied.setLanguage("en"));
+        copied.show();
+        QVERIFY(EditorFixture::open(copied, copyProject.path()));
+        auto *copiedPath = copied.findChild<QLineEdit *>("workspacePathEdit");
+        QVERIFY(copiedPath->text().isEmpty());
+        copiedPath->setText(workspace.path());
+        QVERIFY(EditorFixture::selectNode(copied, 1));
+        copied.findChild<QAction *>("generateSelectedNodeAction")->trigger();
+        QCoreApplication::processEvents();
+        QVERIFY(copied.findChild<QLabel *>("generationStatus")->text().contains("different project directory"));
+        QCOMPARE(clients.size(), 4);
+        QCOMPARE(fileHashes(workspace.path()), protectedHashes);
+
+        copied.findChild<QAction *>("generationPlanAction")->trigger();
+        QCoreApplication::processEvents();
+        QVERIFY(!copied.findChild<QDialog *>("generationPlanDialog"));
+        QCOMPARE(clients.size(), 4);
+        QCOMPARE(fileHashes(workspace.path()), protectedHashes);
+    }
+
+    void incrementalCarriedOverUnaffectedModuleStaysReadyToBuildAndContractsOnlyRefreshesUi()
+    {
+        QTemporaryDir project, workspace;
+        QVERIFY(project.isValid() && workspace.isValid());
+        QList<PlannedClient *> clients;
+        const auto factory = [&](const AiProviderSettings &, QObject *parent) {
+            auto *client = new PlannedClient(parent);
+            clients.append(client);
+            return client;
+        };
+
+        // Initial generation and acceptance of both modules (no local disk edits).
+        {
+            MainWindow initial(factory);
+            QVERIFY(initial.setLanguage("en"));
+            QVERIFY(prepareIn(initial, project.path(), workspace.path()));
+            QVERIFY(usePlanDialog(initial, [](QDialog *, QListWidget *nodes, QPushButton *start) {
+                planItem(nodes, "compute")->setCheckState(Qt::Checked);
+                planItem(nodes, "result")->setCheckState(Qt::Checked);
+                start->click();
+            }));
+            QTRY_COMPARE(clients.size(), 1);
+            QVERIFY(clients.last()->replyNext());
+            QTRY_VERIFY(initial.findChild<CandidateReviewDialog *>());
+            QVERIFY(acceptAndCloseReview(initial));
+            QTRY_COMPARE(clients.size(), 2);
+            QVERIFY(clients.last()->replyNext());
+            QTRY_VERIFY(initial.findChild<CandidateReviewDialog *>());
+            QVERIFY(acceptAndCloseReview(initial));
+            QTRY_VERIFY(!initial.findChild<CandidateReviewDialog *>());
+        }
+
+        // Semantic change affecting only compute: after updating compute, unaffected result stays Ready to build.
+        const QString sourcePath = project.filePath("blueprint.json");
+        QByteArray v2Source = readFile(sourcePath);
+        v2Source.replace("Produce the runtime values", "Produce the runtime values on demand");
+        QVERIFY(writeFile(sourcePath, v2Source));
+        const QString resultFile = workspace.filePath("generated-project/src/modules/result/implementation/worker.cpp");
+        const QByteArray resultBytes = readFile(resultFile);
+
+        {
+            MainWindow updated(factory);
+            QVERIFY(updated.setLanguage("en"));
+            updated.show();
+            QVERIFY(EditorFixture::open(updated, project.path()));
+            QCOMPARE(updated.findChild<QLineEdit *>("workspacePathEdit")->text(), workspace.path());
+            QVERIFY(usePlanDialog(updated, [](QDialog *, QListWidget *nodes, QPushButton *start) {
+                QCOMPARE(planItem(nodes, "compute")->checkState(), Qt::Checked);
+                QCOMPARE(planItem(nodes, "result")->checkState(), Qt::Unchecked);
+                start->click();
+            }));
+            QTRY_COMPARE(clients.size(), 3);
+            QVERIFY(clients.last()->replyNext());
+            QTRY_VERIFY(updated.findChild<CandidateReviewDialog *>());
+            QVERIFY(acceptAndCloseReview(updated));
+            QTRY_VERIFY(!updated.findChild<CandidateReviewDialog *>());
+
+            QTRY_COMPARE(updated.findChild<QLabel *>("generationStatus")->text(), QStringLiteral("Ready to build"));
+            QVERIFY(updated.findChild<QAction *>("toolbarBuildAction")->isEnabled());
+
+            // Direct generation on the carried-over unaffected module sends no AI request.
+            QVERIFY(EditorFixture::selectNode(updated, 2));
+            updated.findChild<QAction *>("generateSelectedNodeAction")->trigger();
+            QCoreApplication::processEvents();
+            QCOMPARE(clients.size(), 3);
+            QCOMPARE(readFile(resultFile), resultBytes);
+
+            // Editing a completed blueprint must not falsely report Cancelled in the progress dock.
+            QVERIFY(EditorFixture::removeEdge(updated));
+            auto *progress = updated.findChild<GenerationProgressWidget *>();
+            QVERIFY(progress);
+            QVERIFY(progress->findChild<QLabel *>("generationProgressPhaseBadge")->text()
+                    != GenerationProgressWidget::tr("Cancelled"));
+        }
+
+        // Contracts-only change (projectName punctuation only, preserving namespace):
+        // updates project files locally and refreshes UI.
+        QByteArray v3Source = v2Source;
+        QVERIFY(v3Source.contains("\"projectName\": \"P2B Qt Runtime\""));
+        v3Source.replace("\"projectName\": \"P2B Qt Runtime\"", "\"projectName\": \"P2B-Qt-Runtime\"");
+        QVERIFY(writeFile(sourcePath, v3Source));
+        const QString notesFile = workspace.filePath("generated-project/src/modules/compute/implementation/notes.cpp");
+        QVERIFY(writeFile(notesFile, "// user note\n"));
+
+        MainWindow contractsWindow(factory);
+        QVERIFY(contractsWindow.setLanguage("en"));
+        contractsWindow.show();
+        QVERIFY(EditorFixture::open(contractsWindow, project.path()));
+        QCOMPARE(contractsWindow.findChild<QLineEdit *>("workspacePathEdit")->text(), workspace.path());
+        QVERIFY(contractsWindow.findChild<QLabel *>("generationStatus")->text().contains("project files can be updated"));
+        bool clickedContractsOnly = false;
+        QVERIFY(usePlanDialog(contractsWindow, [&](QDialog *dialog, QListWidget *, QPushButton *) {
+            auto *contracts = dialog->findChild<QPushButton *>("updateContractsOnly");
+            QVERIFY(contracts && !contracts->isHidden() && contracts->isEnabled());
+            clickedContractsOnly = true;
+            contracts->click();
+        }));
+        QVERIFY(clickedContractsOnly);
+        QCOMPARE(clients.size(), 3);
+        QTRY_COMPARE(contractsWindow.findChild<QLabel *>("generationStatus")->text(), QStringLiteral("Ready to build"));
+        QVERIFY(readFile(workspace.filePath("generated-project/src/contracts/blueprint.json")).contains("P2B-Qt-Runtime"));
+        QCOMPARE(readFile(notesFile), QByteArray("// user note\n"));
+        QCOMPARE(readFile(resultFile), resultBytes);
     }
 private:
     QTemporaryDir m_settings;

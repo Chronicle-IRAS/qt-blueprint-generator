@@ -2496,7 +2496,8 @@ ResolvedBuildPlan resolveBuildPlan(
             : inferAbiFromText(plan.cxxCompilerPath);
         if (effectiveAbi == ToolchainAbi::Msvc) {
             plan.requiresVcvarsCapture = true;
-            if (chosenPreset && !chosenPreset->vcvarsallPath.isEmpty()) {
+            if (explicitSettings.vsInstallationPath.trimmed().isEmpty()
+                && chosenPreset && !chosenPreset->vcvarsallPath.isEmpty()) {
                 plan.vsInstallationPath = chosenPreset->vsInstallationPath;
                 plan.vcvarsallPath = chosenPreset->vcvarsallPath;
             } else {
