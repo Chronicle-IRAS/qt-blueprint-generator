@@ -1,11 +1,16 @@
 #include "workspace/build_deploy.h"
 #include "workspace/build_environment.h"
+#include "workspace/build_service.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QPointer>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -231,6 +236,194 @@ private slots:
         QVERIFY(!service.start(request, &error));
         QVERIFY(error.contains("build directory"));
         QVERIFY(!QFileInfo::exists(request.targetDirectory));
+    }
+
+    void rejectsWorkspaceAndBlueprintTargets()
+    {
+        DeployFixture f;
+        QVERIFY(f.prepare(QStringLiteral(BLUEPRINT_TEST_QT6_DIR), QStringLiteral(BLUEPRINT_TEST_QT_KIT_ROOT)));
+        QVERIFY(f.request.qtKit.valid);
+        if (f.request.qtKit.windeployqtPath.isEmpty()) QSKIP("windeployqt is not available in this Qt kit");
+        BuildDeployService service;
+        QString error;
+
+        auto request = f.request;
+        request.targetDirectory = QFileInfo(f.request.sourceDirectory).absolutePath() + "/deploy";
+        QVERIFY(!service.start(request, &error));
+        QVERIFY2(error.contains("workspace", Qt::CaseInsensitive), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(request.targetDirectory));
+
+        const QString customWorkspace = QFileInfo(f.root.path()).canonicalFilePath() + "/custom-workspace";
+        QVERIFY(QDir().mkpath(customWorkspace));
+        request = f.request;
+        request.workspaceDirectory = customWorkspace;
+        request.targetDirectory = customWorkspace + "/deploy";
+        QVERIFY(!service.start(request, &error));
+        QVERIFY2(error.contains("workspace", Qt::CaseInsensitive), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(request.targetDirectory));
+
+        const QString blueprintDir = QFileInfo(f.root.path()).canonicalFilePath() + "/project/blueprint";
+        QVERIFY(QDir().mkpath(blueprintDir));
+        QVERIFY(writeBytes(blueprintDir + "/blueprint.json", "{}\n"));
+        request = f.request;
+        request.targetDirectory = blueprintDir + "/deploy";
+        QVERIFY(!service.start(request, &error));
+        QVERIFY2(error.contains("blueprint", Qt::CaseInsensitive), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(request.targetDirectory));
+
+        const QString explicitBlueprint = QFileInfo(f.root.path()).canonicalFilePath() + "/explicit-bp";
+        QVERIFY(QDir().mkpath(explicitBlueprint));
+        request = f.request;
+        request.blueprintDirectory = explicitBlueprint;
+        request.targetDirectory = explicitBlueprint + "/deploy";
+        QVERIFY(!service.start(request, &error));
+        QVERIFY2(error.contains("blueprint", Qt::CaseInsensitive), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(request.targetDirectory));
+    }
+
+    void rejectsLongPathReparsePointOnWindows()
+    {
+#ifdef Q_OS_WIN
+        DeployFixture f;
+        QVERIFY(f.prepare(QStringLiteral(BLUEPRINT_TEST_QT6_DIR), QStringLiteral(BLUEPRINT_TEST_QT_KIT_ROOT)));
+        QVERIFY(f.request.qtKit.valid);
+        if (f.request.qtKit.windeployqtPath.isEmpty()) QSKIP("windeployqt is not available in this Qt kit");
+
+        const QString base = QFileInfo(f.root.path()).canonicalFilePath();
+        const QString realTarget = base + "/real-target";
+        QVERIFY(QDir().mkpath(realTarget));
+        const QString deepParent = base + "/" + QString(120, QLatin1Char('a')) + "/" + QString(120, QLatin1Char('b'));
+        QVERIFY(QDir().mkpath(deepParent));
+        const QString junction = deepParent + "/junc";
+        QVERIFY(junction.size() >= 260);
+        if (QProcess::execute(QStringLiteral("cmd.exe"),
+                {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"),
+                 QStringLiteral("\\\\?\\") + QDir::toNativeSeparators(junction),
+                 QDir::toNativeSeparators(realTarget)}) != 0)
+            QSKIP("Long-path directory junction creation unavailable");
+        const auto cleanup = qScopeGuard([&] { QDir().rmdir(junction); });
+
+        QString error;
+        auto deployRequest = f.request;
+        deployRequest.targetDirectory = junction + "/deploy";
+        BuildDeployService deployService;
+        QVERIFY(!deployService.start(deployRequest, &error));
+        QVERIFY2(error.contains("reparse", Qt::CaseInsensitive) || error.contains("symbolic", Qt::CaseInsensitive),
+                 qPrintable(error));
+        QVERIFY(!QFileInfo::exists(realTarget + "/deploy"));
+
+        BuildService buildService;
+        BuildRequest buildRequest;
+        buildRequest.cmakeExecutable = QStringLiteral(BLUEPRINT_TEST_CMAKE);
+        buildRequest.sourceDirectory = f.request.sourceDirectory;
+        buildRequest.buildDirectory = junction + "/build";
+        BuildService::InvalidField invalidField = BuildService::InvalidField::None;
+        QVERIFY(!buildService.start(buildRequest, &error, &invalidField));
+        QCOMPARE(invalidField, BuildService::InvalidField::BuildDirectory);
+        QVERIFY2(error.contains("reparse", Qt::CaseInsensitive) || error.contains("links", Qt::CaseInsensitive),
+                 qPrintable(error));
+#else
+        QSKIP("Windows long-path reparse point check");
+#endif
+    }
+
+    void survivesDeletionDuringOutputSignal()
+    {
+#ifdef Q_OS_WIN
+        DeployFixture f;
+        QVERIFY(f.prepare(QStringLiteral(BLUEPRINT_TEST_QT6_DIR), QStringLiteral(BLUEPRINT_TEST_QT_KIT_ROOT)));
+        if (f.request.qtKit.windeployqtPath.isEmpty()) QSKIP("windeployqt is not available in this Qt kit");
+
+        auto *service = new BuildDeployService();
+        QPointer<BuildDeployService> guard(service);
+        bool finishedEmitted = false;
+        const auto destroyOnOutput = [service, &guard](const QString &) {
+            if (guard)
+                delete service;
+        };
+        QObject::connect(service, &BuildDeployService::standardOutput, service, destroyOnOutput);
+        QObject::connect(service, &BuildDeployService::standardError, service, destroyOnOutput);
+        QObject::connect(service, &BuildDeployService::finished, service, [&finishedEmitted](const DeployResult &) {
+            finishedEmitted = true;
+        });
+
+        QString error;
+        QVERIFY2(service->start(f.request, &error), qPrintable(error));
+        QTRY_VERIFY_WITH_TIMEOUT(guard.isNull() || finishedEmitted, 90000);
+        QCoreApplication::processEvents();
+        if (guard.isNull())
+            QVERIFY(!finishedEmitted);
+        else
+            delete guard.data();
+#else
+        QSKIP("Windows windeployqt deployment test");
+#endif
+    }
+
+    void buildServiceRejectsTraversalAndStripsCustomEnvironmentCredentials()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString base = QFileInfo(temp.path()).canonicalFilePath();
+        const QString src = base + "/src";
+        const QString sub = base + "/sub";
+        QVERIFY(QDir().mkpath(src) && QDir().mkpath(sub));
+        QVERIFY(writeBytes(src + "/CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.22)\n"
+            "project(EnvCheck LANGUAGES NONE)\n"
+            "message(STATUS \"KEY=[$ENV{BLUEPRINT_AI_API_KEY}] ALIAS=[$ENV{BLUEPRINT_ALIAS_KEY}] KEEP=[$ENV{BLUEPRINT_TEST_KEEP}]\")\n"));
+
+        BuildService service;
+        BuildRequest req;
+        req.cmakeExecutable = QStringLiteral(BLUEPRINT_TEST_CMAKE);
+        req.sourceDirectory = src;
+        req.buildDirectory = sub + "/../build-via-dotdot";
+        QString error;
+        BuildService::InvalidField invalidField = BuildService::InvalidField::None;
+        QVERIFY(!service.start(req, &error, &invalidField));
+        QCOMPARE(invalidField, BuildService::InvalidField::BuildDirectory);
+        QVERIFY2(error.contains("traversal", Qt::CaseInsensitive), qPrintable(error));
+
+        req.sourceDirectory = sub + "/../src";
+        req.buildDirectory = base + "/build";
+        QVERIFY(!service.start(req, &error, &invalidField));
+        QCOMPARE(invalidField, BuildService::InvalidField::SourceDirectory);
+        QVERIFY2(error.contains("traversal", Qt::CaseInsensitive), qPrintable(error));
+
+#ifdef Q_OS_WIN
+        req.sourceDirectory = src;
+        req.buildDirectory = QStringLiteral("//server/share/build");
+        QVERIFY(!service.start(req, &error, &invalidField));
+        QCOMPARE(invalidField, BuildService::InvalidField::BuildDirectory);
+
+        req.buildDirectory = QStringLiteral("\\\\?\\C:\\build");
+        QVERIFY(!service.start(req, &error, &invalidField));
+        QCOMPARE(invalidField, BuildService::InvalidField::BuildDirectory);
+#endif
+
+        if (QStringLiteral(BLUEPRINT_TEST_CMAKE).isEmpty())
+            QSKIP("CMake executable not configured");
+        req.sourceDirectory = src;
+        req.buildDirectory = base + "/env-build";
+        const QString ninja = QStringLiteral(BLUEPRINT_TEST_NINJA);
+        if (QFileInfo(ninja).fileName().contains(QStringLiteral("ninja"), Qt::CaseInsensitive))
+            req.configureArguments = {QStringLiteral("-G"), QStringLiteral("Ninja"),
+                                      QStringLiteral("-DCMAKE_MAKE_PROGRAM=") + ninja};
+        QProcessEnvironment customEnv = QProcessEnvironment::systemEnvironment();
+        customEnv.insert(QStringLiteral("BLUEPRINT_AI_API_KEY"), QStringLiteral("test-placeholder-token-123"));
+        customEnv.insert(QStringLiteral("BLUEPRINT_ALIAS_KEY"), QStringLiteral("test-placeholder-token-123"));
+        customEnv.insert(QStringLiteral("BLUEPRINT_TEST_KEEP"), QStringLiteral("kept-value"));
+        req.environment = customEnv;
+
+        QSignalSpy done(&service, &BuildService::finished);
+        QVERIFY2(service.start(req, &error, &invalidField), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 60000);
+        const auto result = qvariant_cast<BuildResult>(done.first().at(0));
+        QVERIFY2(result.configureStarted, qPrintable(result.error));
+        QVERIFY2(result.standardOutput.contains(QStringLiteral("KEY=[] ALIAS=[] KEEP=[kept-value]")),
+                 qPrintable(result.standardOutput + "\n" + result.standardError));
+        QVERIFY(!result.standardOutput.contains(QStringLiteral("test-placeholder-token-123")));
+        QVERIFY(!result.standardError.contains(QStringLiteral("test-placeholder-token-123")));
     }
 
     void rejectsChangedBinaryBeforeCreatingDestination()

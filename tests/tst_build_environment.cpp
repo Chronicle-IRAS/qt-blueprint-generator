@@ -253,6 +253,24 @@ private slots:
         QVERIFY(vsPlan.buildArguments.contains("Debug"));
         QVERIFY(!vsPlan.configureArguments.contains("-DCMAKE_BUILD_TYPE=Debug"));
 
+        // An explicit installation wins even when the UI still holds an older preset id.
+        auto updated = snapshot;
+        auto alternate = snapshot.visualStudios.first();
+        alternate.installationPath = QStringLiteral("C:/VS/Alternate");
+        alternate.vcvarsallPath = alternate.installationPath + QStringLiteral("/VC/Auxiliary/Build/vcvarsall.bat");
+        updated.visualStudios.append(alternate);
+        auto explicitNinja = vs;
+        explicitNinja.generator = QStringLiteral("Ninja");
+        explicitNinja.vsInstallationPath = alternate.installationPath;
+        for (const auto &preset : snapshot.presets) {
+            if (preset.generatorKind == GeneratorKind::Ninja && preset.abi == ToolchainAbi::Msvc)
+                explicitNinja.selectedPresetId = preset.id;
+        }
+        QVERIFY(!explicitNinja.selectedPresetId.isEmpty());
+        const auto explicitPlan = BuildEnvironment::resolveBuildPlan(source, build, explicitNinja, updated);
+        QVERIFY2(explicitPlan.valid, qPrintable(explicitPlan.error));
+        QCOMPARE(explicitPlan.vcvarsallPath, alternate.vcvarsallPath);
+
         ExplicitBuildSettings mixed = ninja;
         mixed.generator = QStringLiteral("Visual Studio 17 2022");
         const ResolvedBuildPlan mixedPlan = BuildEnvironment::resolveBuildPlan(source, build, mixed, snapshot);

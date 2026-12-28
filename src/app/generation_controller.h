@@ -4,6 +4,7 @@
 #include "blueprint/blueprint_document.h"
 #include "blueprint/blueprint_validator.h"
 #include "generation/generation_service.h"
+#include "generation/incremental_generation.h"
 #include "generation/project_scaffolder.h"
 #include <QByteArray>
 #include <QLockFile>
@@ -55,10 +56,14 @@ public:
                QString absoluteWorkspace, AiProviderSettings provider);
     bool startRuntime(BlueprintDocument document, QString nodeId,
                       QString absoluteWorkspace, AiProviderSettings provider,
-                      ContextGuard contextGuard = {});
+                      ContextGuard contextGuard = {}, IncrementalGeneration::PlannedUpdate update = {},
+                      QString reviewIdentity = {});
     bool regenerate(BlueprintDocument document, QString absoluteWorkspace,
                     AiProviderSettings provider, ProjectScaffolder::Mode mode,
                     ReviewSession submitted, ContextGuard contextGuard = {});
+    // A preview owns its own client, with the same provider and credential
+    // configuration as generation and no access to generation state or files.
+    ClientFactory clientFactory() const { return m_factory; }
     void cancel();
     // A project identity switch ends the session even if its semantic content is equal.
     void resetContext();
@@ -89,7 +94,8 @@ signals:
 private:
     bool startInMode(BlueprintDocument document, QString nodeId, QString workspace,
                      AiProviderSettings provider, ProjectScaffolder::Mode mode,
-                     ContextGuard contextGuard = {});
+                     ContextGuard contextGuard = {}, IncrementalGeneration::PlannedUpdate update = {},
+                     QString reviewIdentity = {});
     bool contextStillValid(const QUuid &token, const ContextGuard &contextGuard);
     void watchProgress(GenerationService *service, const QUuid &token);
     void setPhase(Phase phase);

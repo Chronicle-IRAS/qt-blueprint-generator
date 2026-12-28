@@ -6,6 +6,9 @@
 #include "app/blueprint_v2_layout.h"
 #include "app/blueprint_v2_view.h"
 #include "app/workspace_browser_widget.h"
+#include "app/build_repair_dialog.h"
+#include "app/project_history.h"
+#include "app/review_diff_widget.h"
 #include <QStatusBar>
 #include "ai/ai_client.h"
 #include "app/candidate_review_dialog.h"
@@ -227,9 +230,10 @@ struct PlanControls {
     QPushButton *resume;
 };
 
-bool v2UseGenerationPlan(MainWindow &w, const std::function<void(const PlanControls &)> &interact)
+bool v2UseGenerationPlan(MainWindow &w, const std::function<void(const PlanControls &)> &interact,
+                         const char *actionName = "generationPlanAction")
 {
-    auto *action = w.findChild<QAction *>("generationPlanAction");
+    auto *action = w.findChild<QAction *>(actionName);
     if (!action || !action->isEnabled()) return false;
     bool handled = false;
     QObject lifetime;
@@ -267,6 +271,63 @@ bool v2AcceptAllCandidates(MainWindow &w, bool closeReview = true) {
     if (closeReview) dialog->reject();
     return true;
 }
+// Reuse a real project and compiler after the ordinary build/export checks.
+// Only the previously accepted module is changed. The UI must revalidate its
+// manual edit, run a single user-requested rebuild and then enable Run again.
+void verifyRepairAndRebuild(MainWindow &w, const QString &projectDir, const QTemporaryDir &workspace)
+{
+    const auto relative = QStringLiteral("generated-project/src/modules/compute/implementation/compute.cpp");
+    const auto source = workspace.filePath(relative);
+    const auto original = read(source);
+    QVERIFY(!original.isEmpty());
+    write(source, "#error repair_demo\n" + original);
+    QSignalSpy builds(w.findChild<BuildService *>(), &BuildService::finished);
+    w.findChild<QAction *>("toolbarBuildAction")->trigger();
+    QTRY_COMPARE_WITH_TIMEOUT(builds.size(), 1, 120000);
+    QVERIFY(!qvariant_cast<BuildResult>(builds.first().first()).success);
+    auto *diagnose = w.findChild<QPushButton *>("diagnoseBuildButton");
+    QVERIFY(diagnose && !diagnose->isHidden() && diagnose->isEnabled());
+    diagnose->click();
+    auto *dialog = w.findChild<BuildRepairDialog *>();
+    QVERIFY(dialog);
+    auto *editor = dialog->findChild<ReviewCodeEdit *>("buildRepairEditor");
+    QVERIFY(editor);
+    QCOMPARE(editor->sourceText(), "#error repair_demo");
+    editor->setSourceText("// reviewed repair");
+    auto *apply = dialog->findChild<QPushButton *>("buildRepairApply");
+    QTRY_VERIFY(apply->isEnabled());
+    dialog->findChild<QCheckBox *>("buildRepairRebuild")->setChecked(true);
+
+    ProjectHistory::Store history(projectDir, workspace.path());
+    ProjectHistory::Catalog catalog;
+    QString error;
+    QVERIFY2(history.list(catalog, &error), qPrintable(error));
+    const auto versionCount = catalog.versions.size();
+    apply->click();
+    auto *confirm = dialog->findChild<QMessageBox *>("buildRepairApplyConfirmation");
+    QVERIFY(confirm);
+    QCOMPARE(read(source), "#error repair_demo\n" + original);
+    QVERIFY2(history.list(catalog, &error), qPrintable(error));
+    QCOMPARE(catalog.versions.size(), versionCount);
+    confirm->button(QMessageBox::Yes)->click();
+    QTRY_COMPARE_WITH_TIMEOUT(builds.size(), 2, 120000);
+    QVERIFY(qvariant_cast<BuildResult>(builds.last().first()).success);
+    QCOMPARE(read(source), "// reviewed repair\n" + original);
+    QVERIFY(diagnose->isHidden());
+
+    QVERIFY2(history.list(catalog, &error), qPrintable(error));
+    QCOMPARE(catalog.versions.size(), versionCount + 1);
+    const auto &version = catalog.versions.first();
+    QVERIFY(!version.manual);
+    QCOMPARE(version.name, MainWindow::tr("Before applying a build repair"));
+    ProjectHistory::Preview preview;
+    QVERIFY2(history.preview(version.id, preview, &error), qPrintable(error));
+    const auto archivedSource = QStringLiteral("workspace/") + relative;
+    QVERIFY(preview.changed.contains(archivedSource));
+    QCOMPARE(preview.saved.value(archivedSource), "#error repair_demo\n" + original);
+    QCOMPARE(preview.current.value(archivedSource), read(source));
+}
+
 bool v2BuildAndExport(MainWindow &w, QTemporaryDir &root, QString *error) {
     const QString cmake = QStringLiteral(RUNTIME_CMAKE_COMMAND);
     const QString makeProgram = QStringLiteral(RUNTIME_MAKE_PROGRAM);
@@ -2158,6 +2219,84 @@ private slots:
    QVERIFY(!QFileInfo::exists(workspace.filePath("generated-project/src/modules/compute/implementation/compute.cpp")));
  }
 
+ void generationPlanReusesWorkspaceAfterAChangedRequirement() {
+   QTemporaryDir project, workspace;
+   QStringList requests;
+   const auto clients = [&](const AiProviderSettings &, QObject *parent) {
+       auto *client = new V2CandidateClient(parent);
+       client->requestedNodes = &requests;
+       return client;
+   };
+   {
+       MainWindow initial(clients);
+       QVERIFY(prepareGeneration(initial, project, workspace.path()));
+       QVERIFY(v2UseGenerationPlan(initial, [](const PlanControls &ui) { ui.start->click(); }));
+       QTRY_VERIFY(initial.findChild<CandidateReviewDialog *>());
+       QPointer<CandidateReviewDialog> first = initial.findChild<CandidateReviewDialog *>();
+       QVERIFY(v2AcceptAllCandidates(initial));
+       QTRY_VERIFY(first.isNull() && initial.findChild<CandidateReviewDialog *>());
+       QVERIFY(v2AcceptAllCandidates(initial));
+       QTRY_VERIFY(!initial.findChild<CandidateReviewDialog *>());
+       QCOMPARE(requests, QStringList({"compute", "result"}));
+   }
+
+   const auto source = project.filePath("blueprint.json");
+   auto edited = read(source);
+   edited.replace("Produce the runtime values", "Produce the runtime values every second");
+   write(source, edited);
+   const auto other = workspace.filePath("generated-project/src/modules/result/implementation/result.cpp");
+   const auto extension = read(other) + "// keep this local extension\n";
+   write(other, extension);
+   const auto timestamp = QFileInfo(other).lastModified();
+   const auto manifest = workspace.filePath("generation-manifest.json");
+   const auto before = read(manifest);
+   {
+       MainWindow revised(clients);
+       configure(revised);
+       QVERIFY(v2Open(revised, project.path(), v2GenerationFixture("trust.json")));
+       QTRY_VERIFY_WITH_TIMEOUT(revised.isV2GenerationAvailable(), 20000);
+       revised.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
+       v2SelectSourceIndex(revised, 2);
+       QVERIFY(v2UseGenerationPlan(revised, [](const PlanControls &ui) {
+           QCOMPARE(ui.nodes->item(0)->checkState(), Qt::Unchecked);
+           QCOMPARE(ui.nodes->item(1)->checkState(), Qt::Checked);
+           QCOMPARE(ui.nodes->currentRow(), 1);
+       }, "generateSelectedNodeAction"));
+       QVERIFY(v2UseGenerationPlan(revised, [](const PlanControls &ui) {
+           QCOMPARE(ui.nodes->item(0)->checkState(), Qt::Checked);
+           QCOMPARE(ui.nodes->item(1)->checkState(), Qt::Unchecked);
+           QVERIFY(ui.start->isEnabled());
+       }));
+       QCOMPARE(requests.size(), 2);
+       QCOMPARE(read(manifest), before);
+       QVERIFY(v2UseGenerationPlan(revised, [](const PlanControls &ui) { ui.start->click(); }));
+       QTRY_VERIFY(revised.findChild<CandidateReviewDialog *>());
+       QCOMPARE(requests, QStringList({"compute", "result", "compute"}));
+       QVERIFY(read(manifest) != before);
+       QVERIFY(v2AcceptAllCandidates(revised));
+       QTRY_VERIFY(!revised.findChild<CandidateReviewDialog *>());
+       QVERIFY(v2UseGenerationPlan(revised, [](const PlanControls &ui) {
+           QVERIFY(!ui.start->isEnabled() && !ui.resume->isEnabled());
+       }));
+       QCOMPARE(read(other), extension);
+       QCOMPARE(QFileInfo(other).lastModified(), timestamp);
+       QCOMPARE(read(source), edited);
+   }
+
+   write(source, edited.replace("\"compute\"", "\"calculate\""));
+   MainWindow changedId(clients);
+   configure(changedId);
+   QVERIFY(v2Open(changedId, project.path(), v2GenerationFixture("trust.json")));
+   QTRY_VERIFY_WITH_TIMEOUT(changedId.isV2GenerationAvailable(), 20000);
+   changedId.findChild<QLineEdit *>("workspacePathEdit")->setText(workspace.path());
+   changedId.findChild<QAction *>("generationPlanAction")->trigger();
+   auto *warning = changedId.findChild<QMessageBox *>("generationPlanRemovedModules");
+   QVERIFY(warning && warning->text().contains("compute") && warning->text().contains("calculate"));
+   warning->close();
+   QCOMPARE(requests.size(), 3);
+   QCOMPARE(read(other), extension);
+ }
+
  void generationPlanWaitsForAcceptanceAndReviewClose() {
    QTemporaryDir project, workspace;
    QStringList requests;
@@ -2798,6 +2937,7 @@ private slots:
      if (buildError.contains(QStringLiteral("unavailable"))) QSKIP(qPrintable(buildError));
      QFAIL(qPrintable(buildError));
    }
+   verifyRepairAndRebuild(w, projectDir, workspace);
    if (QStringLiteral(RUNTIME_CMAKE_GENERATOR) == "Ninja") {
        auto *run = w.findChild<QAction *>("runGeneratedAction");
        auto *stop = w.findChild<QAction *>("stopGeneratedAction");
@@ -2838,7 +2978,7 @@ private slots:
    }
  }
  void v2SourceChangeAndForgedCompileReplyInvalidateGeneration() {
-   {
+   for (const bool duringCheck : {false, true}) {
      QTemporaryDir project;
      QVERIFY(project.isValid());
      const QString projectDir = v2GenerationProject(project);
@@ -2850,13 +2990,16 @@ private slots:
      QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 30000);
      QVERIFY(compiled.constFirst().at(0).toBool());
      QVERIFY(w.isV2GenerationAvailable());
-     write(project.filePath(QStringLiteral("blueprint.json")), read(project.filePath(QStringLiteral("blueprint.json"))) + "\n");
      QSignalSpy recompiled(&w, &MainWindow::v2CompileFinished);
-     w.recompileV2Project();
+     if (duringCheck) w.recompileV2Project();
+     write(project.filePath(QStringLiteral("blueprint.json")), read(project.filePath(QStringLiteral("blueprint.json"))) + "\n");
+     if (!duringCheck) w.recompileV2Project();
      QTRY_COMPARE_WITH_TIMEOUT(recompiled.size(), 1, 30000);
      QVERIFY(!recompiled.constFirst().at(0).toBool());
      QVERIFY(!w.isV2GenerationAvailable());
      QVERIFY2(w.v2CompileError().contains(QStringLiteral("changed")), qPrintable(w.v2CompileError()));
+     QVERIFY(w.statusBar()->currentMessage().contains(w.v2CompileError()));
+     QVERIFY(w.v2View()->operationStatus().contains(w.v2CompileError()));
      QVERIFY(!w.findChild<CandidateReviewDialog *>());
    }
    {

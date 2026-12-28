@@ -23,7 +23,7 @@ struct BuildRequest
     QStringList configureArguments;
     QStringList buildArguments;
     // Optional process-level environment prepared by BuildEnvironment
-    // (vcvarsall capture or MinGW/Ninja PATH), already stripped of credentials.
+    // (vcvarsall capture or MinGW/Ninja PATH); stripped of credentials at launch.
     std::optional<QProcessEnvironment> environment;
 };
 
@@ -38,6 +38,9 @@ struct BuildResult
     QString standardError;
     QString error;
     bool cmakeFailedToStart = false;
+    // Keep full output for callers, but diagnose only the stage that failed.
+    qsizetype buildOutputOffset = 0;
+    qsizetype buildErrorOffset = 0;
 };
 
 Q_DECLARE_METATYPE(BuildStage)

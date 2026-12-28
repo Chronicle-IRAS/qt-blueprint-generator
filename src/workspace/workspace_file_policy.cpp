@@ -6,10 +6,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include "generation/windows_path_p.h"
 #else
 #include <sys/stat.h>
 #endif
@@ -20,6 +17,10 @@ bool validatePathSpelling(const QString &path, QString *error)
     if (path.contains(QChar::Null))
         return WorkspaceIo::fail(error, QStringLiteral("Path contains a null character"));
 #ifdef Q_OS_WIN
+    // Qt removes the device prefix when converting native separators.
+    const auto raw = QString(path).replace(QChar(92), QLatin1Char('/'));
+    if (raw.startsWith("//?/") || raw.startsWith("//./"))
+        return WorkspaceIo::fail(error, QStringLiteral("Windows device paths are not allowed"));
     // Win32 strips ASCII spaces and periods from names. Other whitespace,
     // including U+3000, is part of the actual name and must be preserved.
     const auto parts = QDir::fromNativeSeparators(path).split('/', Qt::SkipEmptyParts);
@@ -66,7 +67,7 @@ bool resolve(const QString &workspace, const QString &expectedRoot, const QStrin
         const QFileInfo info(cursor);
         if (!info.exists() || info.isSymbolicLink()) return false;
 #ifdef Q_OS_WIN
-        const QString native = QDir::toNativeSeparators(cursor);
+        const QString native = WorkspaceIo::nativeAttributePath(cursor);
         const DWORD attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
         if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
 #endif
@@ -79,7 +80,7 @@ bool resolve(const QString &workspace, const QString &expectedRoot, const QStrin
 QString entryIdentity(const QString &absolute)
 {
 #ifdef Q_OS_WIN
-    const QString native = QDir::toNativeSeparators(absolute);
+    const QString native = WorkspaceIo::nativeAttributePath(absolute);
     HANDLE handle = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), FILE_READ_ATTRIBUTES,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                 OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);

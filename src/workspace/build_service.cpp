@@ -7,10 +7,7 @@
 #include <QPointer>
 #include <QProcess>
 #ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include "generation/windows_path_p.h"
 #endif
 
 namespace {
@@ -23,15 +20,28 @@ bool fail(QString *error, const QString &message)
 
 bool safeAbsolutePath(const QString &path, bool mustExist, QString *error)
 {
-    if (!QDir::isAbsolutePath(path))
+    const QString slashes = QDir::fromNativeSeparators(path);
+    if (!QDir::isAbsolutePath(slashes))
         return fail(error, QStringLiteral("Source and build paths must be absolute"));
-    const QString requested = QDir::cleanPath(path);
+    if (slashes.split(QLatin1Char('/')).contains(QStringLiteral("..")))
+        return fail(error, QStringLiteral("Build paths must not contain parent-directory traversal: ") + path);
+    const QString requested = QDir::cleanPath(slashes);
+#ifdef Q_OS_WIN
+    if (slashes.startsWith(QStringLiteral("//"))
+        || requested.startsWith(QStringLiteral("//"))
+        || requested.size() < 3
+        || requested.at(0).toUpper() < QLatin1Char('A') || requested.at(0).toUpper() > QLatin1Char('Z')
+        || requested.at(1) != QLatin1Char(':')
+        || requested.at(2) != QLatin1Char('/')
+        || requested.mid(2).contains(QLatin1Char(':')))
+        return fail(error, QStringLiteral("Unsupported Windows build path: ") + path);
+#endif
     QString cursor = requested;
     while (true) {
         const QFileInfo info(cursor);
         bool link = info.isSymbolicLink();
 #ifdef Q_OS_WIN
-        const QString native = QDir::toNativeSeparators(cursor);
+        const QString native = WorkspaceIo::nativeAttributePath(cursor);
         const DWORD attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
         link = link || (attributes != INVALID_FILE_ATTRIBUTES
                         && (attributes & FILE_ATTRIBUTE_REPARSE_POINT));
@@ -63,13 +73,15 @@ bool safeAbsolutePath(const QString &path, bool mustExist, QString *error)
 
 bool pathsOverlap(const QString &left, const QString &right)
 {
-    QString a = QDir::cleanPath(left);
-    QString b = QDir::cleanPath(right);
+    QString a = QDir::cleanPath(QDir::fromNativeSeparators(left));
+    QString b = QDir::cleanPath(QDir::fromNativeSeparators(right));
 #ifdef Q_OS_WIN
     a = a.toCaseFolded();
     b = b.toCaseFolded();
 #endif
-    return a == b || a.startsWith(b + QLatin1Char('/')) || b.startsWith(a + QLatin1Char('/'));
+    const QString aPrefix = a.endsWith(QLatin1Char('/')) ? a : a + QLatin1Char('/');
+    const QString bPrefix = b.endsWith(QLatin1Char('/')) ? b : b + QLatin1Char('/');
+    return a == b || a.startsWith(bPrefix) || b.startsWith(aPrefix);
 }
 
 bool reservedLongOption(const QString &argument, const QString &option)
@@ -116,10 +128,15 @@ BuildService::BuildService(QObject *parent)
 
 BuildService::~BuildService()
 {
-    m_process->disconnect(this);
-    if (m_process->state() != QProcess::NotRunning) {
-        m_process->kill();
-        m_process->waitForFinished(3000);
+    if (m_process) {
+        m_process->disconnect(this);
+        if (m_process->state() != QProcess::NotRunning) {
+            m_process->kill();
+            m_process->waitForFinished(3000);
+        }
+        m_process->setParent(nullptr);
+        m_process->deleteLater();
+        m_process = nullptr;
     }
 }
 
@@ -180,12 +197,13 @@ void BuildService::startStage(BuildStage stage)
         arguments.append(m_request.configureArguments);
     } else {
         m_result.buildStarted = true;
+        m_result.buildOutputOffset = m_result.standardOutput.size();
+        m_result.buildErrorOffset = m_result.standardError.size();
         arguments = {QStringLiteral("--build"), m_request.buildDirectory};
         arguments.append(m_request.buildArguments);
     }
-    const auto environment = m_request.environment
-        ? *m_request.environment
-        : AiCredentialStore::childEnvironment(QProcessEnvironment::systemEnvironment());
+    const auto environment = AiCredentialStore::childEnvironment(
+        m_request.environment ? *m_request.environment : QProcessEnvironment::systemEnvironment());
     m_process->setProcessEnvironment(environment);
     m_process->start(m_request.cmakeExecutable, arguments);
 }

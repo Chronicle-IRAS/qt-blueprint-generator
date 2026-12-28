@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QJsonObject>
+#include <QMap>
 #include <QString>
 #include <QVector>
 
@@ -69,9 +70,15 @@ public:
     };
     struct InitialInspection {
         InitialStatus status = InitialStatus::Invalid;
+        QString metadataPath;
+        QString metadataSha256; // Empty if this module has no review on disk.
         InitialRevision revision;
         std::optional<ReviewSession> session;
     };
+    // Validate every lineage in a serialized review and expose the previous
+    // source bytes embedded in it, including those absent from the latest session.
+    static std::optional<QVector<QByteArray>> reviewBaselines(const QString &nodeId,
+                                                              const QByteArray &metadata);
     // Reuse the plan's validated manifest and read the review only once. The current
     // session remains available even when starting another lineage is blocked.
     static InitialInspection inspectInitial(const QString &workspace, const QString &nodeId,
@@ -109,4 +116,12 @@ public:
                          QString *error = nullptr, const ReviewSession *expectedReview = nullptr);
     static bool isCurrentAnchor(const QString &workspace, const ReviewSession &session,
                                 const ReviewAnchor &anchor);
+private:
+    friend class GenerationService;
+    // The caller holds the node lock. For a not-yet-published batch the
+    // manifest lock is also held, and writes contains all validated candidates.
+    static std::optional<ReviewSession> stageInitial(
+        const QString &workspace, const QString &generationId, const GenerationResult &result,
+        const QString &sourceIdentity, QMap<QString, QByteArray> &writes, QMap<QString, QString> &expected,
+        const QJsonObject *stagedManifest, QString *error);
 };

@@ -12,10 +12,7 @@
 #include <memory>
 #include <vector>
 #ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include "generation/windows_path_p.h"
 #endif
 
 namespace WorkspaceIo {
@@ -49,7 +46,7 @@ bool checkPath(const QString &workspace, const QString &relative, QString *error
         const QFileInfo info(cursor);
         bool link = info.isSymbolicLink();
 #ifdef Q_OS_WIN
-        const QString native = QDir::toNativeSeparators(cursor);
+        const QString native = nativeAttributePath(cursor);
         const DWORD attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
         link = link || (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT));
 #endif
@@ -75,14 +72,18 @@ bool checkPath(const QString &workspace, const QString &relative, QString *error
     }
     return true;
 }
-bool read(const QString &workspace, const QString &relative, std::optional<QByteArray> &bytes, QString *error)
+bool read(const QString &workspace, const QString &relative, std::optional<QByteArray> &bytes,
+          QString *error, qint64 maximumBytes)
 {
     bytes.reset();
     if (!checkPath(workspace, relative, error)) return false;
     QFile f(QDir(workspace).filePath(relative));
     if (!f.exists()) return true;
     if (!QFileInfo(f).isFile() || !f.open(QIODevice::ReadOnly)) return fail(error, "Cannot read file: " + relative);
-    const QByteArray data = f.readAll();
+    if (maximumBytes >= 0 && f.size() > maximumBytes)
+        return fail(error, QCoreApplication::translate("WorkspaceIo", "This file exceeds the safe planning limit: %1").arg(relative));
+    const QByteArray data = maximumBytes < 0 ? f.readAll() : f.read(qMin(maximumBytes, f.size()));
+    if (maximumBytes >= 0 && !f.atEnd()) return fail(error, "File grew during read: " + relative);
     if (f.error() != QFileDevice::NoError) return fail(error, "Cannot read complete file: " + relative);
     bytes = data;
     return true;
@@ -123,7 +124,8 @@ bool loadManifestSnapshot(const QString &workspace, QJsonObject &manifest, QStri
     return loadManifest(workspace, manifest, error);
 }
 
-bool transaction(const QString &workspace, const QMap<QString, QByteArray> &writes, QString *error)
+bool transaction(const QString &workspace, const QMap<QString, QByteArray> &writes, QString *error,
+                 const QMap<QString, QString> &expected)
 {
     struct Entry { QString path; std::optional<QByteArray> before; std::unique_ptr<QSaveFile> file; };
     std::vector<Entry> entries;
@@ -136,6 +138,8 @@ bool transaction(const QString &workspace, const QMap<QString, QByteArray> &writ
         keys.insert(key);
         std::optional<QByteArray> before;
         if (!read(workspace, it.key(), before, error)) return false;
+        if (expected.contains(it.key()) && expected.value(it.key()) != (before ? sha256(*before) : QString()))
+            return fail(error, "Transaction input changed: " + it.key());
         entries.push_back({it.key(), before, nullptr});
     }
     for (auto &entry : entries) {
@@ -150,11 +154,22 @@ bool transaction(const QString &workspace, const QMap<QString, QByteArray> &writ
     }
     for (size_t index = 0; index < entries.size(); ++index) {
         auto &entry = entries[index];
-        if (checkPath(workspace, entry.path, error) && entry.file->commit()) continue;
+        std::optional<QByteArray> current;
+        const bool unchanged = !expected.contains(entry.path)
+            || (read(workspace, entry.path, current, error) && current == entry.before);
+        if (unchanged && checkPath(workspace, entry.path, error) && entry.file->commit()) continue;
         bool restored = true;
         for (size_t restore = 0; restore < index; ++restore) {
             auto &previous = entries[restore];
             if (!checkPath(workspace, previous.path, nullptr)) { restored = false; continue; }
+            if (!expected.isEmpty()) {
+                std::optional<QByteArray> committed;
+                if (!read(workspace, previous.path, committed, nullptr)
+                    || !committed || *committed != writes.value(previous.path)) {
+                    restored = false;
+                    continue;
+                }
+            }
             const QString path = QDir(workspace).filePath(previous.path);
             if (previous.before) {
                 QSaveFile backup(path); backup.setDirectWriteFallback(false);

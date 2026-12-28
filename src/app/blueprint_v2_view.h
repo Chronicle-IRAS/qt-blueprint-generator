@@ -27,6 +27,7 @@ class QPushButton;
 class QResizeEvent;
 class QShowEvent;
 class QSplitter;
+class QAction;
 class QToolButton;
 class QTreeWidget;
 struct BlueprintV2GroupDragState;
@@ -90,7 +91,11 @@ public:
     void setFailureDetail(const QString &text);
 
     // P2D canvas editor state & catalog contract.
+    void setSuggestionAction(QAction *action);
     void setEditorCatalog(const QJsonArray &nodes, const QString &unitId);
+    void setEditorCatalog(const QJsonArray &nodes, const QString &unitId, const QJsonObject &registry);
+    // A host may provide an isolated user library. Never read this path from project data.
+    void openTemplateLibrary(const QString &storageDirectory = {}, bool saveSelection = false);
     void setEditorState(bool editable, bool canUndo, bool canRedo, const QString &error = {});
 
     // P2E.7 layout move history contract.
@@ -202,6 +207,10 @@ private:
     QString m_singleLibraryMatch;
     QTreeWidget *m_libraryTree = nullptr;
     QPushButton *m_addNodeButton = nullptr;
+    QPushButton *m_templateButton = nullptr;
+    QJsonObject m_templateRegistry;
+    QHash<QString, QPointF> m_templateOffsets;
+    quint64 m_templateEpoch = 0;
 
     QGraphicsScene *m_scene = nullptr;
     QGraphicsView *m_view = nullptr;
@@ -223,7 +232,9 @@ private:
     QToolButton *m_zoomOut = nullptr;
     QToolButton *m_libraryToggle = nullptr;
     QLabel *m_zoomLabel = nullptr;
+    QWidget *m_emptyPanel = nullptr;
     QLabel *m_emptyGuide = nullptr;
+    QToolButton *m_emptyDraft = nullptr;
     QLabel *m_libraryGuide = nullptr;
     QToolButton *m_fitButton = nullptr;
     QWidget *m_findBar = nullptr;
