@@ -1377,6 +1377,51 @@ private slots:
    QPointer<CandidateReviewDialog> review=w.findChild<CandidateReviewDialog *>();write(invalid.filePath("blueprint.json"),"{");QSignalSpy done(&w,&MainWindow::v2LoadFinished);w.openV2Project(invalid.path());QTRY_COMPARE_WITH_TIMEOUT(done.size(),1,20000);QVERIFY(!done[0][0].toBool());QVERIFY(review);QVERIFY(review->isVisible());
    w.openV2Project(QStringLiteral(V2_FIXTURE_DIR));QTRY_COMPARE_WITH_TIMEOUT(done.size(),2,20000);QVERIFY(done[1][0].toBool());QTRY_VERIFY(!review || !review->isVisible());QCOMPARE(files(workspace.path()),before);QVERIFY(!generate->isEnabled());
  }
+ void v2HistoryShortcutCancelsOnlyTheActiveDrag() {
+   QTemporaryDir project; QVERIFY(project.isValid());
+   write(project.filePath("blueprint.json"), read(fixture("blueprint.json")));
+   MainWindow w; configure(w); w.resize(1200, 800); w.show();
+   QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+   w.openV2Project(project.path());
+   QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 20000); QVERIFY(loaded[0][0].toBool());
+   auto *view = w.v2View(); QVERIFY(view);
+   view->setGridSnapEnabled(false);
+   auto *graph = view->graphicsView(); QVERIFY(graph);
+   graph->setFocus();
+   QCoreApplication::processEvents();
+   auto *first = v2NodeForIndex(graph->scene(), 0); QVERIFY(first);
+   auto *second = v2NodeForIndex(graph->scene(), 1); QVERIFY(second);
+   const auto beginDrag = [graph](QGraphicsItem *node) {
+     graph->centerOn(node->sceneBoundingRect().center());
+     QCoreApplication::processEvents();
+     const auto from = graph->mapFromScene(node->mapToScene(80, 15));
+     QTest::mousePress(graph->viewport(), Qt::LeftButton, Qt::NoModifier, from);
+     const auto to = from + QPoint(43, 27);
+     v2SendHeldMouseMove(graph, to, Qt::LeftButton);
+     return to;
+   };
+   const auto before = first->pos(), stationary = second->pos();
+   QSignalSpy committed(view, &BlueprintV2View::layoutMoveCommitted);
+   auto end = beginDrag(first);
+   QTest::mouseRelease(graph->viewport(), Qt::LeftButton, Qt::NoModifier, end);
+   const auto moved = first->pos();
+   QVERIFY(moved != before);
+   QVERIFY(w.canUndoV2());
+
+   // Window-wide shortcuts can intercept the event before the canvas sees it.
+   for (const auto key : {Qt::Key_Z, Qt::Key_Y}) {
+     end = beginDrag(second);
+     QVERIFY(second->pos() != stationary);
+     QTest::keyClick(graph, key, Qt::ControlModifier);
+     QTest::mouseRelease(graph->viewport(), Qt::LeftButton, Qt::NoModifier, end);
+     QCOMPARE(second->pos(), stationary);
+     QCOMPARE(first->pos(), key == Qt::Key_Z ? moved : before);
+     QCOMPARE(committed.size(), 1);
+     QTest::keyClick(graph, key, Qt::ControlModifier);
+     QCOMPARE(first->pos(), key == Qt::Key_Z ? before : moved);
+     QCOMPARE(second->pos(), stationary);
+   }
+ }
  void v2LayoutDragUpdatesEdgesMidDragAndPersistsViewport() {
    QTemporaryDir project; QVERIFY(project.isValid());
    const QByteArray original = read(fixture("blueprint.json"));
@@ -1398,6 +1443,7 @@ private slots:
      if (auto *line = dynamic_cast<QGraphicsLineItem *>(item)) linesBefore.insert(line, line->line());
    QVERIFY2(!linesBefore.isEmpty(), "the fixture has resolvable edges to track");
 
+   QSignalSpy published(view, &BlueprintV2View::layoutChanged);
    const QPoint start = graphics->mapFromScene(source->sceneBoundingRect().center());
    QTest::mousePress(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, start);
    v2SendHeldMouseMove(graphics, start + QPoint(90, 60), Qt::LeftButton);
@@ -1410,8 +1456,12 @@ private slots:
      return false;
    };
    QTRY_VERIFY_WITH_TIMEOUT(edgeFollowed(), 500);
+   QVERIFY(view->isLayoutModified());
+   QVERIFY(published.isEmpty());
    QVERIFY(w.isV2LayoutModified());
    QTest::mouseRelease(graphics->viewport(), Qt::LeftButton, Qt::NoModifier, start + QPoint(90, 60));
+   QCOMPARE(published.size(), 1);
+   QVERIFY(w.isV2LayoutModified());
    const QPointF after = source->pos();
    QVERIFY(v2PointsNear(view->nodePosition(0), after));
 

@@ -762,8 +762,8 @@ MainWindow::MainWindow(GenerationController::ClientFactory factory, QWidget *par
     m_menuUndoAction->setShortcut(QKeySequence::Undo);
     m_menuRedoAction->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Y),
                                     QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z)});
-    connect(m_menuUndoAction, &QAction::triggered, this, &MainWindow::undoV2);
-    connect(m_menuRedoAction, &QAction::triggered, this, &MainWindow::redoV2);
+    connect(m_menuUndoAction, &QAction::triggered, m_v2View, &BlueprintV2View::requestUndo);
+    connect(m_menuRedoAction, &QAction::triggered, m_v2View, &BlueprintV2View::requestRedo);
 
     m_blueprintToolbar->insertActions(m_checkAction, {m_menuUndoAction, m_menuRedoAction});
     m_blueprintToolbar->insertSeparator(m_checkAction);
@@ -1777,6 +1777,11 @@ void MainWindow::finishV2Catalog(const QJsonObject &reply, const QString &error,
     if (m_v2View) m_v2View->setEditorCatalog({}, currentUnit.unitId);
     emit v2CatalogFinished(false);
 }
+bool MainWindow::isV2LayoutModified() const {
+    // The canvas publishes a single layoutChanged on release. During the drag
+    // its live state also matters when a background check refreshes the UI.
+    return m_v2Mode && (m_v2LayoutDirty || (m_v2View && m_v2View->isLayoutModified()));
+}
 bool MainWindow::canUndoV2() const {
     if (!m_v2Mode || !m_v2Operation.isEmpty() || m_v2Dialog)
         return false;
@@ -1812,6 +1817,23 @@ QString MainWindow::v2AcceptedSourceText() const {
     return m_v2Accepted.value(QStringLiteral("readResult")).toObject()
         .value(QStringLiteral("sourceText")).toString();
 }
+// Semantic snapshots and canvas moves share one undo order. Evict matching
+// markers when the snapshot cache drops old entries, then end both redo branches.
+void MainWindow::pushV2SemanticHistory(const QJsonObject &reply, const QJsonArray &edits)
+{
+    m_v2History.push(reply, edits);
+    m_v2UndoTimeline.push_back(V2UndoKind::Semantic);
+    auto semanticCount = std::count(m_v2UndoTimeline.cbegin(), m_v2UndoTimeline.cend(), V2UndoKind::Semantic);
+    while (semanticCount > m_v2History.currentIndex()) {
+        const auto oldest = m_v2UndoTimeline.indexOf(V2UndoKind::Semantic);
+        if (oldest < 0) break;
+        m_v2UndoTimeline.removeAt(oldest);
+        --semanticCount;
+    }
+    m_v2RedoTimeline.clear();
+    if (m_v2View) m_v2View->clearLayoutMoveRedo();
+}
+
 void MainWindow::applyV2HistoryState(const QJsonObject &reply, const QJsonArray &edits) {
     m_v2Accepted = reply;
     m_v2Edits = edits;
@@ -2235,17 +2257,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         m_v2PendingPreview = {};
         const bool success = error.isEmpty() && reply["result"].toObject()["status"] == "prepared";
         if (success) {
-            m_v2History.push(reply, pending.candidateEdits);
-            m_v2UndoTimeline.push_back(V2UndoKind::Semantic);
-            int semanticCount = std::count(m_v2UndoTimeline.cbegin(), m_v2UndoTimeline.cend(), V2UndoKind::Semantic);
-            while (semanticCount > m_v2History.currentIndex()) {
-                const qsizetype oldest = m_v2UndoTimeline.indexOf(V2UndoKind::Semantic);
-                if (oldest < 0) break;
-                m_v2UndoTimeline.removeAt(oldest);
-                --semanticCount;
-            }
-            m_v2RedoTimeline.clear();
-            if (m_v2View) m_v2View->clearLayoutMoveRedo();
+            pushV2SemanticHistory(reply, pending.candidateEdits);
             m_v2Accepted = reply;
             m_v2Edits = pending.candidateEdits;
             m_v2EditorError.clear();
@@ -2659,7 +2671,7 @@ void MainWindow::updateV2LayoutUi()
             break;
         }
     }
-    m_v2View->setLayoutSaveState(canSaveLayout, m_v2Mode && m_v2LayoutDirty, notice);
+    m_v2View->setLayoutSaveState(canSaveLayout, isV2LayoutModified(), notice);
 }
 void MainWindow::suggestBlueprintEdits()
 {
@@ -2697,7 +2709,7 @@ void MainWindow::suggestBlueprintEdits()
         ++m_v2InteractionEpoch;
         const auto edits = dialog->editsFromBaseline();
         const bool fromEmpty = m_v2Accepted["readResult"].toObject()["nodes"].toArray().isEmpty();
-        m_v2History.push(preview, edits);
+        pushV2SemanticHistory(preview, edits);
         applyV2HistoryState(preview, edits);
         // The empty canvas is centred on the origin. Retaining that viewport
         // would clip the first generated graph. Preserve later user pan/zoom.
@@ -2727,17 +2739,7 @@ void MainWindow::editV2Values() {
         }
         if(candidate.isEmpty()){
             const bool wasSemanticDirty = !m_v2Edits.isEmpty();
-            m_v2History.push(m_v2Baseline, {});
-            m_v2UndoTimeline.push_back(V2UndoKind::Semantic);
-            int semanticCount = std::count(m_v2UndoTimeline.cbegin(), m_v2UndoTimeline.cend(), V2UndoKind::Semantic);
-            while (semanticCount > m_v2History.currentIndex()) {
-                const qsizetype oldest = m_v2UndoTimeline.indexOf(V2UndoKind::Semantic);
-                if (oldest < 0) break;
-                m_v2UndoTimeline.removeAt(oldest);
-                --semanticCount;
-            }
-            m_v2RedoTimeline.clear();
-            if (m_v2View) m_v2View->clearLayoutMoveRedo();
+            pushV2SemanticHistory(m_v2Baseline, {});
             m_v2Accepted=m_v2Baseline;m_v2Edits={};m_v2EditorError.clear();
             if (wasSemanticDirty) {
                 invalidateV2GenerationContext({}, /*clearCompiledPlan=*/true, /*showFeedback=*/false);

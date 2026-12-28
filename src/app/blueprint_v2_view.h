@@ -100,6 +100,9 @@ public:
 
     // P2E.7 layout move history contract.
     void setExternalHistoryManaged(bool managed);
+    // Route host shortcuts through the same drag cancellation as canvas controls.
+    void requestUndo();
+    void requestRedo();
     bool canUndoLayoutMove() const;
     bool canRedoLayoutMove() const;
     bool undoLayoutMove();
@@ -150,6 +153,7 @@ private:
     void showSelection();
     void syncMissingInputVisuals();
     void syncLayoutDirtyFromRevision();
+    qsizetype lastApplicableMove(const QVector<LayoutMoveCommand> &stack) const;
     void applyLayoutPositions(const QVector<NodeMoveRecord> &moves, bool useBefore);
     void updateMissingPortWarningPosition();
     void refreshFindMatches();
@@ -165,8 +169,6 @@ private:
     void requestCreateNode(const QString &typeId, std::optional<QPointF> scenePos = {},
                            bool focusCanvasOnLand = false);
     void requestDeleteSelection();
-    void requestUndo();
-    void requestRedo();
     void requestEditPropertiesForNode(int sourceIndex);
     void requestAddEdge(const QString &fromNodeId, const QString &fromPortId,
                         const QString &toNodeId, const QString &toPortId);
