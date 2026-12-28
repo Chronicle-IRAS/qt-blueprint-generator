@@ -119,7 +119,7 @@ export async function readText(file: string, exitCode: number): Promise<string> 
   } finally { await handle.close(); }
 }
 
-function checkedJson(text: string, exitCode: number): unknown {
+export function checkedJson(text: string, exitCode: number): unknown {
   try {
     const parsed = JSON.parse(text);
     indexJsonValueSpans(text);

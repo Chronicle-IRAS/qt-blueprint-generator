@@ -1,0 +1,84 @@
+{
+  "descriptorVersion": "1.0-draft",
+  "manifest": {
+    "manifestVersion": "1.0-draft",
+    "pluginId": "org.example.demo",
+    "package": "org.example.demo",
+    "version": "1.0.0",
+    "pluginApiVersion": "1.0-draft",
+    "supportedBlueprintSchemas": [
+      2
+    ],
+    "nodeTypes": [
+      "org.example.demo/echo"
+    ],
+    "targets": [
+      "org.example.demo/application"
+    ],
+    "capabilities": [
+      "nodes.define",
+      "types.define",
+      "target.lower"
+    ],
+    "dependencies": []
+  },
+  "nodeDefinitions": [
+    {
+      "typeId": "org.example.demo/echo",
+      "nodeDefinitionVersion": "1.0.0",
+      "title": "Demo",
+      "supportedTargets": [
+        "org.example.demo/application"
+      ],
+      "propertiesSchema": {
+        "type": "object",
+        "required": [
+          "label"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "default": "Hello"
+          }
+        }
+      },
+      "portMode": "static",
+      "ports": [
+        {
+          "id": "in",
+          "name": "Input",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "org.example.demo/text"
+        },
+        {
+          "id": "out",
+          "name": "Output",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "org.example.demo/text"
+        }
+      ]
+    }
+  ],
+  "types": [
+    {
+      "typeId": "org.example.demo/text",
+      "compatibleTo": []
+    }
+  ],
+  "targets": [
+    {
+      "targetId": "org.example.demo/application",
+      "supportedNodeDefinitions": [
+        {
+          "typeId": "org.example.demo/echo",
+          "nodeDefinitionVersion": "1.0.0"
+        }
+      ]
+    }
+  ],
+  "bridges": []
+}
