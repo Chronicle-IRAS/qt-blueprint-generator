@@ -436,7 +436,17 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(window.isV2GenerationAvailable(), 30000);
         QVERIFY(EditorFixture::selectNode(window, 1));
         QVERIFY(generate->isEnabled());
-        QCOMPARE(window.findChild<QLabel *>("generationStatus")->text(), QStringLiteral("Ready to generate"));
+        auto *controller = window.findChild<GenerationController *>("generationController");
+        QVERIFY(controller);
+        QCOMPARE(controller->state(), GenerationController::State::Idle);
+        QCOMPARE(controller->phase(), GenerationController::Phase::Idle);
+        auto *status = window.findChild<QLabel *>("generationStatus");
+        QVERIFY(status);
+        const QString expectedStatus = qEnvironmentVariableIsEmpty("BLUEPRINT_AI_API_KEY")
+            ? QStringLiteral("AI not configured")
+            : QStringLiteral("1/2 modules accepted");
+        QCOMPARE(status->text(), expectedStatus);
+        QVERIFY(status->toolTip().contains(QStringLiteral("1/2 modules accepted")));
         QVERIFY(!window.findChild<QLabel *>("buildProjectSummary")->text().contains("Cancelled"));
         QCOMPARE(fileHashes(dir.path()), accepted);
     }

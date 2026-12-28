@@ -17,6 +17,10 @@ bool validatePathSpelling(const QString &path, QString *error)
     if (path.contains(QChar::Null))
         return WorkspaceIo::fail(error, QStringLiteral("Path contains a null character"));
 #ifdef Q_OS_WIN
+    // Qt removes the device prefix when converting native separators.
+    const auto raw = QString(path).replace(QChar(92), QLatin1Char('/'));
+    if (raw.startsWith("//?/") || raw.startsWith("//./"))
+        return WorkspaceIo::fail(error, QStringLiteral("Windows device paths are not allowed"));
     // Win32 strips ASCII spaces and periods from names. Other whitespace,
     // including U+3000, is part of the actual name and must be preserved.
     const auto parts = QDir::fromNativeSeparators(path).split('/', Qt::SkipEmptyParts);

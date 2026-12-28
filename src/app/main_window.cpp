@@ -4194,7 +4194,7 @@ void MainWindow::invalidateV2GenerationContext(const QString &reason, bool clear
     } else if (wasGenerating) {
         m_generationUiPhase = GenerationController::Phase::Cancelled;
         m_generationProgressDetail.clear();
-    } else if (m_generationUiPhase != GenerationController::Phase::Idle) {
+    } else {
         m_generationUiPhase = GenerationController::Phase::Idle;
         m_generationProgressDetail.clear();
         m_generationLastFromCache = false;
@@ -5081,17 +5081,10 @@ void MainWindow::generateNode(const QString &nodeId)
                 pathError = GenerationPlanDialog::initialRequestError(initial);
         }
     }
-    // Before the first generation only the blueprint belongs to this project.
-    // Leave any untracked output to the existing scaffold diagnostics.
-    QJsonObject manifest;
-    const bool existing = validPath && QFileInfo::exists(QDir(workspace).filePath("generation-manifest.json"));
-    const bool legacy = existing && WorkspaceIo::loadManifestSnapshot(workspace, manifest, nullptr)
-        && manifest.value("version") == 1;
-    if (!validPath || !pathError.isEmpty()
-        || !snapshotProject(existing && !legacy ? workspace : QString(), tr("Before generation"), &pathError)) {
+    if (!validPath || !pathError.isEmpty()) {
         m_v2LastGenerationError = pathError;
         m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = pathError;
+        m_generationProgressDetail = GenerationController::sanitizeSafeText(pathError);
         m_generationProgressDismissed = false;
         statusBar()->showMessage(pathError);
         m_v2View->setOperationStatus(pathError);
@@ -5139,6 +5132,22 @@ void MainWindow::generateNode(const QString &nodeId)
             if (!m_v2LastGenerationError.isEmpty())
                 m_generationProgressDetail = GenerationController::sanitizeSafeText(m_v2LastGenerationError);
         }
+        updateGenerationUi();
+        return;
+    }
+    // Before the first generation only the blueprint belongs to this project.
+    // Leave any untracked output to the existing scaffold diagnostics.
+    QJsonObject manifest;
+    const bool existing = QFileInfo::exists(QDir(workspace).filePath("generation-manifest.json"));
+    const bool legacy = existing && WorkspaceIo::loadManifestSnapshot(workspace, manifest, nullptr)
+        && manifest.value("version") == 1;
+    if (!snapshotProject(existing && !legacy ? workspace : QString(), tr("Before generation"), &pathError)) {
+        m_v2LastGenerationError = pathError;
+        m_generationUiPhase = GenerationController::Phase::Failed;
+        m_generationProgressDetail = GenerationController::sanitizeSafeText(pathError);
+        m_generationProgressDismissed = false;
+        statusBar()->showMessage(pathError);
+        m_v2View->setOperationStatus(pathError);
         updateGenerationUi();
         return;
     }

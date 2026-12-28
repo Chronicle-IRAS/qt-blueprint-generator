@@ -4943,7 +4943,8 @@ void BlueprintV2View::handleNodeMoved(int sourceIndex, const QPointF &position)
     const bool wasDirty = m_layoutDirty;
     m_layoutDirty = true;
     updateBannerAndButtons();
-    if (!wasDirty || (m_groupDrag && m_groupDrag->active)) {
+    // An active drag publishes its final layout when the undo command is committed.
+    if (!wasDirty && !(m_groupDrag && m_groupDrag->active)) {
         emit layoutChanged();
     }
 }

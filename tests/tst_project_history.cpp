@@ -782,7 +782,13 @@ private slots:
             auto cleanup = qScopeGuard([&] { QFile::remove(linkPath); });
 #endif
             QVERIFY(QDir().rmdir(goneTarget));
+            // Windows may report the junction itself as existing even with no target.
+            QVERIFY(!QFileInfo::exists(goneTarget));
+#ifdef Q_OS_WIN
+            QVERIFY(QFileInfo(linkPath).isJunction());
+#else
             QVERIFY(!QFileInfo::exists(linkPath));
+#endif
             QVERIFY(!f.store().list(list, &error));
             QVERIFY(!f.store().save("Dangling", {}, true, &error));
             QVERIFY(!QFileInfo::exists(goneTarget));
