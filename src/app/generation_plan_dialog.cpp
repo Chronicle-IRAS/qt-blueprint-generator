@@ -1,12 +1,15 @@
 #include "app/generation_plan_dialog.h"
 
 #include "ai/ai_provider_settings.h"
+#include "app/project_snapshot_p.h"
 #include "blueprint/blueprint_document.h"
 #include "generation/generation_service.h"
 #include "generation/workspace_io.h"
+#include "workspace/workspace_file_policy.h"
 
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -40,27 +43,44 @@ bool inspectExtensions(const QString &workspace, const QJsonObject &manifest, Mo
     const auto protectedFiles = manifest.value("protectedFiles").toObject();
     const auto tracked = manifest.value("files").toObject();
     QStringList folders{"src/modules/" + id + "/implementation", "tests/" + id};
-    const QDir project(QDir(workspace).filePath("generated-project"));
+    QString root;
+    if (!WorkspaceFilePolicy::rootPath(workspace, root)) return false;
+    // Handwritten helpers may use spaces and Unicode. Keep the stricter
+    // portable path rules for AI candidates and check all local paths in place.
+    const auto resolveLocal = [&](const QString &path, QString &absolute) {
+        if (!WorkspaceIo::safeRelative(path))
+            return WorkspaceFilePolicy::resolve(workspace, root, path, absolute);
+        absolute = QDir(root).filePath(path);
+        return WorkspaceIo::checkPath(workspace, "generated-project/" + path, nullptr);
+    };
     for (qsizetype i = 0; i < folders.size(); ++i) {
         const auto folder = folders.at(i);
-        const QDir dir(project.filePath(folder));
-        if (!dir.exists()) continue;
-        if (!WorkspaceIo::checkPath(workspace, "generated-project/" + folder, nullptr)
-            || !dir.isReadable()) return false;
+        QString directory;
+        if (!resolveLocal(folder, directory)) return false;
+        if (!QFileInfo::exists(directory)) continue;
+        const QDir dir(directory);
+        if (!dir.exists() || !dir.isReadable()) return false;
         const auto entries = dir.entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
         for (const auto &file : entries) {
             const auto path = folder + '/' + file.fileName();
+            if (file.isSymbolicLink()) return false;
             if (file.isDir()) {
                 folders.append(path);
                 continue;
             }
-            if (tracked.contains(path) || protectedFiles.contains(path) || !WorkspaceIo::ownedPath(id, path)) continue;
-            std::optional<QByteArray> content;
-            if (!file.isFile() || !WorkspaceIo::read(workspace, "generated-project/" + path, content, nullptr,
-                                                       GenerationLimits{}.maxFileBytes) || !content)
-                return false;
+            if (tracked.contains(path) || protectedFiles.contains(path)) continue;
+            const auto suffix = file.suffix().toLower();
+            if (suffix != "cpp" && suffix != "cc" && suffix != "h" && suffix != "hpp") continue;
+            QString absolute;
+            if (!resolveLocal(path, absolute) || !ProjectHistory::Snapshot::safeFile(absolute)) return false;
+            QFile input(absolute);
+            const auto limit = GenerationLimits{}.maxFileBytes;
+            if (!input.open(QIODevice::ReadOnly) || input.size() > limit) return false;
+            const auto content = input.read(limit + 1);
+            if (input.error() != QFileDevice::NoError || content.size() > limit
+                || content.size() != input.size() || !input.atEnd()) return false;
             state.local.append(path);
-            state.request.files.insert(path, WorkspaceIo::sha256(*content));
+            state.request.files.insert(path, WorkspaceIo::sha256(content));
         }
     }
     return true;

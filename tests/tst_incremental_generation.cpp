@@ -11,6 +11,7 @@
 #include <QTemporaryDir>
 #include <QTranslator>
 #include <QtTest>
+#include <filesystem>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -282,6 +283,68 @@ private slots:
         QVERIFY(GenerationPlanDialog::canRequest(dir.path(), selected.first(), "new"));
         QVERIFY(writeFile(extension, "// edited helper"));
         QVERIFY(!GenerationPlanDialog::canRequest(dir.path(), selected.first(), "new"));
+    }
+
+    void authoredNamesInGenerationPlan_data()
+    {
+        QTest::addColumn<QString>("relative");
+        QTest::newRow("space") << QStringLiteral("src/modules/probe/implementation/my helper.cpp");
+        QTest::newRow("unicode") << QStringLiteral("src/modules/probe/implementation/测量.cpp");
+        QTest::newRow("nested") << QStringLiteral("src/modules/probe/implementation/辅助 文件/helper.hpp");
+        QTest::newRow("test") << QStringLiteral("tests/probe/本地 测试/读数.cc");
+        QTest::newRow("mixed-case") << QStringLiteral("src/modules/probe/implementation/测量.CpP");
+    }
+
+    void authoredNamesInGenerationPlan()
+    {
+        QFETCH(QString, relative);
+        QTemporaryDir dir;
+        QVERIFY(seed(dir.path()));
+        const auto path = dir.filePath("generated-project/" + relative);
+        QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+        QVERIFY(writeFile(path, "// handwritten helper"));
+        QVERIFY(!WorkspaceIo::ownedPath("probe", relative)); // Still forbidden to AI candidates.
+        auto next = pipeline();
+        next.nodes[1].description = "Read the new sensor";
+        QString error;
+        const auto update = IncrementalGeneration::plan(dir.path(), next, &error);
+        QVERIFY2(update, qPrintable(error));
+        GenerationPlanDialog dialog(next, dir.path(), "new", {}, nullptr, update);
+        QVERIFY(dialog.selectedNodes().isEmpty());
+        auto *details = dialog.findChild<QPlainTextEdit *>("generationImpactDetails");
+        QVERIFY(details && details->toPlainText().contains(relative));
+        dialog.selectOnly("probe");
+        const auto selected = dialog.selectedNodes();
+        QCOMPARE(selected.size(), 1);
+        QVERIFY(GenerationPlanDialog::canRequest(dir.path(), selected.first(), "new"));
+        QVERIFY(writeFile(path, "// external edit"));
+        QVERIFY(!GenerationPlanDialog::canRequest(dir.path(), selected.first(), "new"));
+        QCOMPARE(readFile(path), QByteArray("// external edit"));
+    }
+
+    void unsafeAuthoredFilesCannotBeSelected()
+    {
+        QTemporaryDir dir;
+        QVERIFY(seed(dir.path()));
+        const auto path = dir.filePath("generated-project/src/modules/probe/implementation/辅助 文件.cpp");
+        const auto selectable = [&] {
+            GenerationPlanDialog dialog(pipeline(), dir.path(), "old", {});
+            dialog.selectOnly("probe");
+            return !dialog.selectedNodes().isEmpty();
+        };
+        QVERIFY(writeFile(path, QByteArray(GenerationLimits{}.maxFileBytes + 1, 'x')));
+        QVERIFY(!selectable());
+        QVERIFY(writeFile(path, "// small helper"));
+        QVERIFY(selectable());
+        const auto alias = dir.filePath("second.cpp");
+        std::error_code ec;
+        std::filesystem::create_hard_link(QFileInfo(path).filesystemFilePath(),
+                                          QFileInfo(alias).filesystemFilePath(), ec);
+        if (ec == std::errc::operation_not_supported || ec == std::errc::function_not_supported)
+            QSKIP("This volume does not support hard links");
+        QVERIFY2(!ec, ec.message().c_str());
+        QVERIFY(!selectable());
+        QCOMPARE(readFile(alias), QByteArray("// small helper"));
     }
 
     void addedModuleHasNoPriorReview()
