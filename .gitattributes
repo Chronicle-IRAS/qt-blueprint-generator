@@ -1,0 +1,2 @@
+# Preserve the example's raw SHA-256 digests on checkout.
+examples/qbg-plugin-demo/* text eol=lf

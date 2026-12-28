@@ -12,7 +12,8 @@ function print(reply: Envelope, json: boolean): void {
     if (!reply.diagnostics.length && reply.error) process.stderr.write(reply.error.message + "\n");
     if (reply.diagnosticCount) process.stderr.write("Showing " + reply.diagnostics.length + " of " + reply.diagnosticCount + " diagnostics.\n");
     for (const d of reply.diagnostics) process.stderr.write(
-      d.code + (d.path ? " " + d.path : "") + ": " + d.message +
+      d.code + ("file" in d && typeof d.file === "string" ? " " + d.file : "") +
+      (d.path ? " " + d.path : "") + ": " + d.message +
       ("hint" in d && typeof d.hint === "string" ? " " + d.hint : "") + "\n");
   }
   process.exitCode = reply.exitCode;

@@ -6,6 +6,8 @@ This TypeScript package validates Blueprint v2 offline. [The machine JSON Schema
 
 Run `npm run build:qbg` after `npm ci`. Use `node dist/qbg-cli.js --help` or `npm link` and `qbg --help`. The [qbg guide](../../doc/qbg.md) covers trust, project discovery, pagination, diagnostics and exit codes. Run `qbg guide` to see the workflow or `qbg mcp --root WORKSPACE` for a local stdio MCP server. The desktop Reader uses its original entry point and protocol.
 
+Run `qbg plugins create` for the interactive node template. The [plugin walkthrough](../../doc/qbg-plugins.md) shows how to run `doctor`, `validate` and `test`, then pack and verify the [example plugin](../../examples/qbg-plugin-demo/) offline. Use `qbg plugins --help` for scripting options. The CLI checks declarations in a temporary registry. A successful check grants no trust.
+
 ## Qt Target Adapter
 
 Within this package, pass the source text and an independently configured registry to the compiler. The same caller can project any validated Unit and inspect diagnostics at the step that produced them.
