@@ -90,6 +90,10 @@ bool safeText(const QString &text)
     // Credential storage and settings are outside the allowlist. Also refuse
     // credential-looking literals pasted into code, comments or metadata.
     static const QRegularExpression secret(
+        // Skip only a complete integer limit declaration in lexer code.
+        // Keep scanning the same line for secrets, including custom *Token fields.
+        R"rx((?m-i:^\h*(?:static\h+)?(?:constexpr|const)\h+(?:unsigned\h+)?int\h+)rx"
+        R"rx((?:min|max|first|last|valid|invalid)Token\h*=\h*[0-9]+\h*;)(*SKIP)(*F)|)rx"
         R"rx(\bsk-(?:proj-|ant-)?[a-z0-9_-]{6,}|gh[pousr]_[a-z0-9]{10,}|github_pat_|AKIA[A-Z0-9]{16})rx"
         R"rx(|AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bbearer\s+[a-z0-9._+/=-]{6,})rx"
         R"rx(|\beyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}|://[^\s/:]+:[^\s@/]+@)rx"
@@ -121,12 +125,12 @@ const QString formal = QStringLiteral("generated-project/");
 const QString workspacePrefix = QStringLiteral("workspace/");
 const QString receipt = QStringLiteral("incremental/module-baselines.json");
 
-bool ignored(const QString &part)
+bool ignored(const QString &part, bool moduleSource)
 {
     return part.startsWith('.') || part.compare("CMakeFiles", Qt::CaseInsensitive) == 0
         || part.compare("build", Qt::CaseInsensitive) == 0
         || part.startsWith("cmake-build-", Qt::CaseInsensitive)
-        || part.compare("external", Qt::CaseInsensitive) == 0;
+        || (!moduleSource && part.compare("external", Qt::CaseInsensitive) == 0);
 }
 
 bool sourceFile(const QString &relative)
@@ -138,8 +142,10 @@ bool sourceFile(const QString &relative)
     // actual membership before descending into an otherwise excluded tree.
     const int module = parts.first() == "tests" ? 1 : parts.value(1) == "modules" ? 2 : -1;
     if (module >= 0 && WorkspaceIo::ownedPath(parts.value(module), relative)) return true;
+    const bool validModule = module >= 0 && WorkspaceIo::safeId(parts.value(module));
+    const bool moduleSource = validModule && (module == 1 || parts.value(3) == "implementation");
     for (int i = 0; i < parts.size(); ++i)
-        if (ignored(parts[i]) && (i != module || !WorkspaceIo::safeId(parts[i]))) return false;
+        if (ignored(parts[i], moduleSource && i > module) && (i != module || !validModule)) return false;
     static const QStringList suffixes{"cpp", "cc", "cxx", "c", "h", "hh", "hpp", "hxx", "ui", "qrc"};
     return suffixes.contains(QFileInfo(relative).suffix().toLower());
 }
@@ -232,7 +238,7 @@ struct Collector {
         return true;
     }
 
-    bool sources(const QString &workspace, const QString &path, int depth = 0)
+    bool sources(const QString &workspace, const QString &path, int depth = 0, bool moduleSource = false)
     {
         if (depth > 32 || !safeInput(workspace, path)) return unsafe(error);
         const QString dir = QDir(workspace).filePath(path);
@@ -245,10 +251,15 @@ struct Collector {
             const auto info = it.nextFileInfo();
             if (++entries > MaxFiles * 4) return tooLarge(error);
             const auto relative = path + '/' + info.fileName();
-            if (ignored(info.fileName()) && !moduleRoots.contains(relative)) continue;
+            const bool moduleRoot = moduleRoots.contains(relative);
+            if (!moduleRoot && ignored(info.fileName(), moduleSource)) continue;
             if (info.isSymbolicLink()) return unsafe(error);
             if (info.isDir()) {
-                if (!sources(workspace, relative, depth + 1)) return false;
+                // src/external contains imports. An external/ subfolder inside a
+                // declared module's implementation or tests is authored source.
+                const bool childSource = moduleSource || (moduleRoot && path == formal + "tests")
+                    || (info.fileName() == "implementation" && moduleRoots.contains(path));
+                if (!sources(workspace, relative, depth + 1, childSource)) return false;
             } else if (sourceFile(relative.mid(formal.size()))
                        || relative == "generated-project/src/contracts/blueprint.json"
                        || relative == "generated-project/src/contracts/source-blueprint.json") {

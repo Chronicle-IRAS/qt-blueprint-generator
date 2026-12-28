@@ -612,6 +612,8 @@ public:
     void registerEdge(V2EdgeItem *edge) { m_edges.append(edge); }
     const QVector<V2NodeItem *> &nodes() const { return m_nodes; }
     void selectNodes();
+    void setUniqueNodeIndex(const QHash<QString, int> &index) { m_uniqueIndex = index; }
+    V2NodeItem *layoutNode(const QString &id, int sourceIndex, bool duplicateId) const;
 
     // Card captions are read-only. Share their text layout across repeated
     // roles and ports, but rebuild it with the scene on theme/language changes.
@@ -654,6 +656,7 @@ public:
     {
         m_timer.stop();
         m_nodes.clear();
+        m_uniqueIndex.clear();
         m_edges.clear();
         m_previousCards.clear();
         m_warning->hide();
@@ -666,6 +669,7 @@ private:
     QLabel *m_warning;
     std::function<void()> m_onRerouted;
     QVector<V2NodeItem *> m_nodes;
+    QHash<QString, int> m_uniqueIndex;
     QVector<V2EdgeItem *> m_edges;
     QVector<QRectF> m_previousCards;
     using Captions = QHash<QPair<QFont, QString>, std::shared_ptr<QTextDocument>>;
@@ -1491,7 +1495,10 @@ protected:
             }
         }
         QGraphicsRectItem::mousePressEvent(event);
-        if (event->button() == Qt::LeftButton && m_groupDrag && isSelected()) {
+        // Qt defers Ctrl-click selection until release. Track the gesture now
+        // so a drag on an unselected node cannot bypass layout undo.
+        if (event->button() == Qt::LeftButton && m_groupDrag
+            && (isSelected() || event->modifiers().testFlag(Qt::ControlModifier))) {
             m_groupDrag->reset();
             m_groupDrag->active = true;
             m_groupDrag->anchorSourceIndex = m_sourceIndex;
@@ -1546,26 +1553,7 @@ protected:
         }
         if (m_groupDrag && m_groupDrag->active && m_groupDrag->anchorSourceIndex == m_sourceIndex
             && (event->buttons() & Qt::LeftButton)) {
-            const QPointF rawDelta = event->scenePos() - m_groupDrag->pressScenePos;
-            QPointF anchorTarget = m_groupDrag->anchorStartPos + rawDelta;
-            if (m_gridSnapQuery && m_gridSnapQuery()) {
-                anchorTarget = snapToGrid(anchorTarget);
-            }
-            const QPointF commonDelta = anchorTarget - m_groupDrag->anchorStartPos;
-            if (rawDelta.manhattanLength() > 0.0 || commonDelta.manhattanLength() > 0.0) {
-                m_groupDrag->moved = true;
-            }
-            // Record each position, then publish one coherent layout.
-            bool changed = false;
-            m_groupDrag->movingMembers = true;
-            for (const auto &entry : std::as_const(m_groupDrag->members)) {
-                if (!entry.node) continue;
-                const auto before = entry.node->pos();
-                entry.node->setPosSuppressed(entry.startPos + commonDelta);
-                changed |= entry.node->pos() != before;
-            }
-            m_groupDrag->movingMembers = false;
-            if (changed && m_positionCallback) m_positionCallback(m_sourceIndex, pos());
+            updateGroupDrag(event);
             event->accept();
             return;
         }
@@ -1592,9 +1580,11 @@ protected:
             event->accept();
             return;
         }
-        if (scene()) static_cast<V2GraphicsScene *>(scene())->flushPendingRoutes();
-        const bool wasAnchor = m_groupDrag && m_groupDrag->active
+        const bool wasAnchor = event->button() == Qt::LeftButton && m_groupDrag && m_groupDrag->active
                                && m_groupDrag->anchorSourceIndex == m_sourceIndex;
+        // Queued mouse moves can be coalesced. The release is the final sample.
+        if (wasAnchor) updateGroupDrag(event);
+        if (scene()) static_cast<V2GraphicsScene *>(scene())->flushPendingRoutes();
         const bool wasGroupDrag = wasAnchor && m_groupDrag->moved;
         if (wasAnchor) {
             if (m_groupDragFinishCallback) {
@@ -1625,6 +1615,33 @@ protected:
     QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
 
 private:
+    void updateGroupDrag(QGraphicsSceneMouseEvent *event)
+    {
+        const auto delta = event->scenePos() - m_groupDrag->pressScenePos;
+        if (!m_groupDrag->moved) {
+            const auto travel = event->screenPos() - event->buttonDownScreenPos(Qt::LeftButton);
+            if (delta.isNull() || travel.manhattanLength() < QApplication::startDragDistance()) return;
+            m_groupDrag->moved = true;
+            if (!isSelected()) setSelected(true);
+        }
+        QPointF anchorTarget = m_groupDrag->anchorStartPos + delta;
+        if (!delta.isNull() && m_gridSnapQuery && m_gridSnapQuery())
+            anchorTarget = snapToGrid(anchorTarget);
+        if (anchorTarget == pos()) return;
+        const QPointF commonDelta = anchorTarget - m_groupDrag->anchorStartPos;
+        // Record each position, then publish one coherent layout.
+        bool changed = false;
+        m_groupDrag->movingMembers = true;
+        for (const auto &entry : std::as_const(m_groupDrag->members)) {
+            if (!entry.node) continue;
+            const auto before = entry.node->pos();
+            entry.node->setPosSuppressed(entry.startPos + commonDelta);
+            changed |= entry.node->pos() != before;
+        }
+        m_groupDrag->movingMembers = false;
+        if (changed && m_positionCallback) m_positionCallback(m_sourceIndex, pos());
+    }
+
     void updateHoveredPort(const QPointF &localPos)
     {
         const bool canDrag = m_portDragEnabledQuery && m_portDragEnabledQuery();
@@ -2107,6 +2124,15 @@ private:
     QSizeF m_labelSize;
     QRectF m_labelRect;
 };
+
+V2NodeItem *V2GraphicsScene::layoutNode(const QString &id, int sourceIndex, bool duplicateId) const
+{
+    // A deletion can leave an unrelated card at a formerly unique node's index.
+    if (!id.isEmpty() && !duplicateId)
+        return m_nodes.value(m_uniqueIndex.value(id, -1));
+    auto *node = m_nodes.value(sourceIndex);
+    return node && node->nodeId() == id && node->isDuplicateId() == duplicateId ? node : nullptr;
+}
 
 void V2GraphicsScene::selectNodes()
 {
@@ -4556,14 +4582,29 @@ void BlueprintV2View::setExternalHistoryManaged(bool managed)
     updateBannerAndButtons();
 }
 
+qsizetype BlueprintV2View::lastApplicableMove(const QVector<LayoutMoveCommand> &stack) const
+{
+    if (!m_hasDocument || m_busy)
+        return -1;
+    // A semantic undo can restore a missing node. Keep the history until a move is applied.
+    const auto *scene = static_cast<V2GraphicsScene *>(m_scene);
+    for (qsizetype i = stack.size() - 1; i >= 0; --i) {
+        for (const auto &move : stack.at(i).moves) {
+            if (scene->layoutNode(move.nodeId, move.sourceIndex, move.duplicateId))
+                return i;
+        }
+    }
+    return -1;
+}
+
 bool BlueprintV2View::canUndoLayoutMove() const
 {
-    return m_hasDocument && !m_busy && !m_layoutUndoStack.isEmpty();
+    return lastApplicableMove(m_layoutUndoStack) >= 0;
 }
 
 bool BlueprintV2View::canRedoLayoutMove() const
 {
-    return m_hasDocument && !m_busy && !m_layoutRedoStack.isEmpty();
+    return lastApplicableMove(m_layoutRedoStack) >= 0;
 }
 
 bool BlueprintV2View::canTriggerUndo() const
@@ -4571,7 +4612,7 @@ bool BlueprintV2View::canTriggerUndo() const
     if (!m_hasDocument || m_busy) {
         return false;
     }
-    return m_externalHistoryManaged ? m_canUndo : (m_canUndo || !m_layoutUndoStack.isEmpty());
+    return m_canUndo || (!m_externalHistoryManaged && canUndoLayoutMove());
 }
 
 bool BlueprintV2View::canTriggerRedo() const
@@ -4579,7 +4620,7 @@ bool BlueprintV2View::canTriggerRedo() const
     if (!m_hasDocument || m_busy) {
         return false;
     }
-    return m_externalHistoryManaged ? m_canRedo : (m_canRedo || !m_layoutRedoStack.isEmpty());
+    return m_canRedo || (!m_externalHistoryManaged && canRedoLayoutMove());
 }
 
 void BlueprintV2View::clearLayoutMoveHistory()
@@ -4615,25 +4656,10 @@ void BlueprintV2View::syncLayoutDirtyFromRevision()
 
 void BlueprintV2View::applyLayoutPositions(const QVector<NodeMoveRecord> &moves, bool useBefore)
 {
-    QHash<int, V2NodeItem *> byIndex;
-    QHash<QString, V2NodeItem *> byId;
-    for (QGraphicsItem *item : m_scene->items()) {
-        if (auto *node = dynamic_cast<V2NodeItem *>(item)) {
-            byIndex.insert(node->sourceIndex(), node);
-            if (!node->isDuplicateId() && !node->nodeId().isEmpty()) {
-                byId.insert(node->nodeId(), node);
-            }
-        }
-    }
+    const auto *scene = static_cast<V2GraphicsScene *>(m_scene);
     m_suppressLayoutNotifications = true;
     for (const NodeMoveRecord &move : moves) {
-        V2NodeItem *node = nullptr;
-        if (!move.duplicateId && !move.nodeId.isEmpty()) {
-            node = byId.value(move.nodeId, nullptr);
-        }
-        if (!node) {
-            node = byIndex.value(move.sourceIndex, nullptr);
-        }
+        auto *node = scene->layoutNode(move.nodeId, move.sourceIndex, move.duplicateId);
         if (!node) {
             continue;
         }
@@ -4650,12 +4676,15 @@ void BlueprintV2View::applyLayoutPositions(const QVector<NodeMoveRecord> &moves,
 
 bool BlueprintV2View::undoLayoutMove()
 {
-    if (m_busy || !m_hasDocument || m_layoutUndoStack.isEmpty()) {
+    const auto index = lastApplicableMove(m_layoutUndoStack);
+    if (index < 0) {
         return false;
     }
     cancelPortDrag();
     cancelActiveDrag();
-    const LayoutMoveCommand command = m_layoutUndoStack.takeLast();
+    m_layoutUndoStack.resize(index + 1);
+    auto command = m_layoutUndoStack.takeLast();
+    command.revisionAfter = m_currentLayoutRevision; // Bridge skipped moves for the saved-layout check.
     applyLayoutPositions(command.moves, /*useBefore=*/true);
     m_currentLayoutRevision = command.revisionBefore;
     m_layoutRedoStack.append(command);
@@ -4667,12 +4696,15 @@ bool BlueprintV2View::undoLayoutMove()
 
 bool BlueprintV2View::redoLayoutMove()
 {
-    if (m_busy || !m_hasDocument || m_layoutRedoStack.isEmpty()) {
+    const auto index = lastApplicableMove(m_layoutRedoStack);
+    if (index < 0) {
         return false;
     }
     cancelPortDrag();
     cancelActiveDrag();
-    const LayoutMoveCommand command = m_layoutRedoStack.takeLast();
+    m_layoutRedoStack.resize(index + 1);
+    auto command = m_layoutRedoStack.takeLast();
+    command.revisionBefore = m_currentLayoutRevision; // Bridge skipped moves for the saved-layout check.
     applyLayoutPositions(command.moves, /*useBefore=*/false);
     m_currentLayoutRevision = command.revisionAfter;
     m_layoutUndoStack.append(command);
@@ -4705,7 +4737,7 @@ void BlueprintV2View::commitDragTransaction()
         record.afterPos = after;
         command.moves.append(record);
     }
-    const bool initialDirty = m_groupDrag->initialLayoutDirty;
+    const bool stillDirty = m_groupDrag->initialLayoutDirty || m_nonMoveLayoutDirty;
     if (!command.moves.isEmpty()) {
         command.revisionAfter = ++m_nextLayoutRevision;
         m_currentLayoutRevision = command.revisionAfter;
@@ -4721,8 +4753,8 @@ void BlueprintV2View::commitDragTransaction()
         return;
     }
     m_groupDrag->reset();
-    if (m_layoutDirty != initialDirty) {
-        m_layoutDirty = initialDirty;
+    if (m_layoutDirty != stillDirty) {
+        m_layoutDirty = stillDirty;
         updateBannerAndButtons();
         emit layoutChanged();
     }
@@ -4734,7 +4766,7 @@ void BlueprintV2View::cancelActiveDrag()
         return;
     }
     const bool hadMoved = m_groupDrag->moved;
-    const bool initialDirty = m_groupDrag->initialLayoutDirty;
+    const bool stillDirty = m_groupDrag->initialLayoutDirty || m_nonMoveLayoutDirty;
     m_suppressLayoutNotifications = true;
     for (const auto &member : std::as_const(m_groupDrag->members)) {
         if (member.node) {
@@ -4745,7 +4777,7 @@ void BlueprintV2View::cancelActiveDrag()
     m_groupDrag->reset(/*keepSuppress=*/true);
     m_groupDrag->suppressUntilRelease = true;
     if (hadMoved) {
-        m_layoutDirty = initialDirty;
+        m_layoutDirty = stillDirty;
         updateBannerAndButtons();
         emit layoutChanged();
     }
@@ -5106,6 +5138,9 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
                                    bool preserveViewport,
                                    const BlueprintV2Layout *savedLayout)
 {
+    // Snapshot only committed positions. A rebuild destroys the mouse grabber
+    // and the outstanding drag would otherwise never publish its undo command.
+    cancelActiveDrag();
     QSet<int> preservedSelectionByIndex;
     QSet<QString> preservedSelectionById;
     QSet<QString> preservedSelectedEdgeIds;
@@ -5342,6 +5377,7 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
             uniqueIndex.insert(nodeId, i);
         scene->registerNode(item);
     }
+    scene->setUniqueNodeIndex(uniqueIndex);
 
     // Place library additions using the final card bounds, including port hit areas.
     // Keep explicit drops, restored positions and older cards exactly in place.

@@ -75,7 +75,7 @@ public:
     bool isV2Mode() const { return m_v2Mode; }
     bool saveV2Layout();
     bool isV2SemanticModified() const { return m_v2Mode && !m_v2Edits.isEmpty(); }
-    bool isV2LayoutModified() const { return m_v2Mode && m_v2LayoutDirty; }
+    bool isV2LayoutModified() const;
     bool isV2LayoutWritable() const { return m_v2Mode && m_v2LayoutWritable; }
     bool canUndoV2() const;
     bool canRedoV2() const;
@@ -140,6 +140,7 @@ private:
     void editV2Values();
     void suggestBlueprintEdits();
     void requestV2TopologyEdits(const QJsonArray &edits);
+    void pushV2SemanticHistory(const QJsonObject &reply, const QJsonArray &edits);
     void applyV2HistoryState(const QJsonObject &reply, const QJsonArray &edits);
     bool isEditableTextInputFocused() const;
     bool saveV2LayoutInternal(bool bumpInteractionEpoch);

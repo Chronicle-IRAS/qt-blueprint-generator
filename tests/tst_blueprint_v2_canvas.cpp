@@ -2265,6 +2265,220 @@ private slots:
         QCOMPARE(changes.size(), 1);
     }
 
+    void rebuildingDuringDragDoesNotKeepAnUncommittedPosition()
+    {
+        BlueprintV2View view;
+        view.resize(1300, 780);
+        view.show();
+        view.setGridSnapEnabled(false);
+        const auto reply = makeSampleReadResult();
+        view.openDocument(reply);
+        QCoreApplication::processEvents();
+        view.selectAllNodes();
+        auto *canvas = view.graphicsView();
+        const auto before = view.exportLayout().positions;
+        QSignalSpy committed(&view, &BlueprintV2View::layoutMoveCommitted);
+        for (bool refresh : {false, true}) {
+            auto *anchor = nodeItemForIndex(canvas->scene(), 0);
+            QVERIFY(anchor);
+            const auto start = canvas->mapFromScene(anchor->mapToScene(80, 15));
+            const auto finish = start + QPoint(36, 25);
+            QTest::mousePress(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+            sendHeldMouseMove(canvas, finish, Qt::LeftButton);
+            QVERIFY(view.exportLayout().positions != before);
+            if (refresh) view.refreshPresentation();
+            else view.setReply(reply);
+            QTest::mouseRelease(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, finish);
+            QCOMPARE(view.exportLayout().positions, before);
+            QVERIFY(!view.isLayoutModified());
+            QVERIFY(!view.canUndoLayoutMove());
+            QVERIFY(committed.isEmpty());
+        }
+    }
+
+    void nodeDragUsesTheReleasePointWithoutMovingOnClick()
+    {
+        BlueprintV2View view;
+        view.resize(1300, 780);
+        view.show();
+        view.openDocument(makeSampleReadResult());
+        QCoreApplication::processEvents();
+        auto *canvas = view.graphicsView();
+        auto *anchor = nodeItemForIndex(canvas->scene(), 0);
+        QVERIFY(anchor);
+        view.setGridSnapEnabled(false);
+        anchor->setPos(QPointF(3, 5));
+        view.setLayoutModified(false);
+        const auto start = canvas->mapFromScene(anchor->mapToScene(80, 15));
+        const auto finish = start + QPoint(76, 52);
+        const auto before = anchor->pos();
+        QSignalSpy committed(&view, &BlueprintV2View::layoutMoveCommitted);
+
+        // A click or a drag back to the press point must leave an off-grid node alone.
+        view.setGridSnapEnabled(true);
+        QTest::mouseClick(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        QCOMPARE(anchor->pos(), before);
+        QTest::mousePress(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        sendHeldMouseMove(canvas, finish, Qt::LeftButton);
+        QTest::mouseRelease(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        QCOMPARE(anchor->pos(), before);
+        QVERIFY(!view.isLayoutModified());
+        QVERIFY(committed.isEmpty());
+
+        view.setGridSnapEnabled(false);
+        for (bool intermediateMove : {true, false}) {
+            const auto expected = before + (canvas->mapToScene(finish) - canvas->mapToScene(start));
+            QTest::mousePress(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+            if (intermediateMove) sendHeldMouseMove(canvas, start + QPoint(22, 17), Qt::LeftButton);
+            QTest::mouseRelease(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, finish);
+            QVERIFY(pointsNear(anchor->pos(), expected, 0.01));
+            QCOMPARE(committed.size(), 1);
+            QVERIFY(view.undoLayoutMove());
+            QCOMPARE(anchor->pos(), before);
+            committed.clear();
+        }
+    }
+
+    void ctrlDragAddsAnUnselectedNodeToOneUndoableMove()
+    {
+        BlueprintV2View view;
+        view.resize(1300, 780);
+        view.show();
+        view.setGridSnapEnabled(false);
+        view.openDocument(makeSampleReadResult());
+        QCoreApplication::processEvents();
+        auto *canvas = view.graphicsView();
+        auto *anchor = nodeItemForIndex(canvas->scene(), 0);
+        auto *other = nodeItemForIndex(canvas->scene(), 1);
+        QVERIFY(anchor && other);
+        other->setSelected(true);
+        const auto before = view.exportLayout().positions;
+        const auto start = canvas->mapFromScene(anchor->mapToScene(80, 15));
+        const auto finish = start + QPoint(42, 32);
+        QSignalSpy committed(&view, &BlueprintV2View::layoutMoveCommitted);
+        QTest::mousePress(canvas->viewport(), Qt::LeftButton, Qt::ControlModifier, start);
+        sendHeldMouseMove(canvas, finish, Qt::LeftButton, Qt::ControlModifier);
+        QTest::mouseRelease(canvas->viewport(), Qt::LeftButton, Qt::ControlModifier, finish);
+        QCOMPARE(committed.size(), 1);
+        QCOMPARE(view.selectedSourceIndices(), QVector<int>({0, 1}));
+        const auto delta = anchor->pos() - before.value("start");
+        QVERIFY(!delta.isNull());
+        QVERIFY(pointsNear(delta, other->pos() - before.value("compute"), 0.01));
+        QVERIFY(view.undoLayoutMove());
+        QCOMPARE(view.exportLayout().positions, before);
+        QTest::mouseClick(canvas->viewport(), Qt::LeftButton, Qt::ControlModifier, start);
+        QCOMPARE(view.selectedSourceIndices(), QVector<int>({1}));
+        QVERIFY(!view.canUndoLayoutMove());
+    }
+
+    void layoutHistorySkipsDeletedNodes_data()
+    {
+        QTest::addColumn<bool>("earlierMove");
+        QTest::addColumn<bool>("groupMove");
+        QTest::newRow("only-deleted") << false << false;
+        QTest::newRow("earlier-move") << true << false;
+        QTest::newRow("partial-group") << false << true;
+    }
+
+    void layoutHistorySkipsDeletedNodes()
+    {
+        QFETCH(bool, earlierMove);
+        QFETCH(bool, groupMove);
+        BlueprintV2View view;
+        view.resize(1300, 780);
+        view.show();
+        view.setGridSnapEnabled(false);
+        auto nodes = makeSampleReadResult()["document"].toObject()["nodes"].toArray();
+        const auto reply = makeReadResult(nodes, {});
+        view.openDocument(reply);
+        QCoreApplication::processEvents();
+        auto *canvas = view.graphicsView();
+        const auto before = view.exportLayout().positions;
+        auto drag = [&](int index) {
+            const auto *item = nodeItemForIndex(canvas->scene(), index);
+            QVERIFY(item);
+            const auto start = canvas->mapFromScene(item->mapToScene(80, 15));
+            const auto end = start + QPoint(43, 27);
+            QTest::mousePress(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+            sendHeldMouseMove(canvas, end, Qt::LeftButton);
+            QTest::mouseRelease(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, end);
+        };
+        if (earlierMove) drag(0);
+        if (groupMove) {
+            nodeItemForIndex(canvas->scene(), 0)->setSelected(true);
+            nodeItemForIndex(canvas->scene(), 1)->setSelected(true);
+        }
+        drag(1);
+        QVERIFY(view.nodePosition(1) != before.value("compute"));
+        nodes.removeAt(1); // "result" now occupies "compute"'s source index.
+        const auto withoutCompute = makeReadResult(nodes, {});
+        view.setReply(withoutCompute);
+        view.setLayoutModified(false);
+        const auto saved = view.exportLayout().positions;
+        if (earlierMove || groupMove) {
+            QVERIFY(view.undoLayoutMove());
+            auto expected = before;
+            expected.remove("compute");
+            QCOMPARE(view.exportLayout().positions, expected);
+            QVERIFY(!view.canUndoLayoutMove());
+            QVERIFY(view.isLayoutModified());
+            QVERIFY(view.redoLayoutMove());
+            QCOMPARE(view.exportLayout().positions, saved);
+            QVERIFY(!view.isLayoutModified());
+        } else {
+            QSignalSpy changes(&view, &BlueprintV2View::layoutChanged);
+            QVERIFY(!view.canUndoLayoutMove());
+            QVERIFY(!view.undoLayoutMove());
+            QVERIFY(changes.isEmpty());
+            QCOMPARE(view.exportLayout().positions, saved);
+            // An unsaved deletion can still be undone by the semantic history.
+            view.setReply(reply);
+            QVERIFY(view.undoLayoutMove());
+            QCOMPARE(view.exportLayout().positions, before);
+        }
+    }
+
+    void zoomDuringCancelledDragRemainsModified_data()
+    {
+        QTest::addColumn<bool>("escape");
+        QTest::newRow("escape") << true;
+        QTest::newRow("return-to-origin") << false;
+    }
+
+    void zoomDuringCancelledDragRemainsModified()
+    {
+        QFETCH(bool, escape);
+        BlueprintV2View view;
+        view.resize(1300, 780);
+        view.show();
+        view.setGridSnapEnabled(true);
+        view.openDocument(makeSampleReadResult());
+        QCoreApplication::processEvents();
+        view.setViewportState(QPointF(120, 80), 1.0);
+        view.setLayoutModified(false);
+        auto *canvas = view.graphicsView();
+        const auto *node = nodeItemForIndex(canvas->scene(), 0);
+        QVERIFY(node);
+        const auto before = node->pos();
+        const auto anchor = node->mapToScene(80, 15);
+        const auto start = canvas->mapFromScene(anchor);
+        const auto end = start + QPoint(48, 32);
+        QTest::mousePress(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        sendHeldMouseMove(canvas, end, Qt::LeftButton);
+        QVERIFY(node->pos() != before);
+        QWheelEvent wheel(end, canvas->viewport()->mapToGlobal(end), {}, QPoint(0, 120),
+                          Qt::LeftButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(canvas->viewport(), &wheel);
+        if (escape) QTest::keyClick(canvas, Qt::Key_Escape);
+        else sendHeldMouseMove(canvas, canvas->mapFromScene(anchor), Qt::LeftButton);
+        QTest::mouseRelease(canvas->viewport(), Qt::LeftButton, Qt::NoModifier,
+                            escape ? end : canvas->mapFromScene(anchor));
+        QCOMPARE(node->pos(), before);
+        QVERIFY(!view.canUndoLayoutMove());
+        QVERIFY(view.viewportZoom() > 1.0);
+        QVERIFY(view.isLayoutModified());
+    }
+
     void longDeletionConfirmationListsEveryWireAndDefaultsToCancel()
     {
         BlueprintV2View view;

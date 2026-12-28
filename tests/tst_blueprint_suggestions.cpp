@@ -9,7 +9,9 @@
 #include <QAction>
 #include <QComboBox>
 #include <QFile>
+#include <QGraphicsItem>
 #include <QGraphicsView>
+#include <QMouseEvent>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QMessageBox>
@@ -454,6 +456,82 @@ private slots:
         QCOMPARE(bytes(p.file()), updated.toUtf8());
         QTRY_VERIFY_WITH_TIMEOUT(p.window.isV2GenerationAvailable(), 30000);
         QCOMPARE(p.provider.created, 0);
+    }
+
+    void suggestionAfterDragUsesSharedUndoHistory_data()
+    {
+        QTest::addColumn<bool>("undoMove");
+        QTest::newRow("undo-suggestion-before-move") << false;
+        QTest::newRow("new-suggestion-discards-abandoned-move") << true;
+    }
+
+    void suggestionAfterDragUsesSharedUndoHistory()
+    {
+        QFETCH(bool, undoMove);
+        Project p;
+        QVERIFY(p.create(BlueprintV2ProjectDialog::pipelineBundlePath()));
+        const auto original = bytes(p.file());
+        auto *d = p.open();
+        QVERIFY(d);
+        local(d, QStringLiteral("读入观测站列表，去重，按海拔排序，显示结果"));
+        QTRY_VERIFY2_WITH_TIMEOUT(button(d, "suggestionApply")->isEnabled(), qPrintable(status(d)), 30000);
+        QTest::mouseClick(button(d, "suggestionApply"), Qt::LeftButton);
+        const auto draft = p.window.v2AcceptedSourceText();
+        auto *view = p.window.v2View();
+        auto *graph = view->graphicsView();
+        const auto initial = view->exportLayout().positions;
+        QGraphicsItem *node = nullptr;
+        for (auto *item : graph->scene()->items()) {
+            if (item->data(0).isValid() && item->data(0).toInt() == 0) {
+                node = item;
+                break;
+            }
+        }
+        QVERIFY(node);
+        graph->centerOn(node->sceneBoundingRect().center());
+        QCoreApplication::processEvents();
+        const QPoint from = graph->mapFromScene(node->sceneBoundingRect().center());
+        const QPoint to = from + QPoint(44, 27);
+        QSignalSpy moves(view, &BlueprintV2View::layoutMoveCommitted);
+        QTest::mousePress(graph->viewport(), Qt::LeftButton, Qt::NoModifier, from);
+        QMouseEvent move(QEvent::MouseMove, QPointF(to), QPointF(graph->viewport()->mapToGlobal(to)),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(graph->viewport(), &move);
+        QTest::mouseRelease(graph->viewport(), Qt::LeftButton, Qt::NoModifier, to);
+        QTRY_COMPARE(moves.size(), 1);
+        const auto moved = view->exportLayout().positions;
+        QVERIFY(moved != initial);
+        if (undoMove) {
+            p.window.undoV2();
+            QCOMPARE(view->exportLayout().positions, initial);
+            QVERIFY(p.window.canRedoV2());
+        }
+
+        d = p.open();
+        QVERIFY(d);
+        local(d, QStringLiteral("把排序改成按名称降序"));
+        QTRY_VERIFY2_WITH_TIMEOUT(button(d, "suggestionApply")->isEnabled(), qPrintable(status(d)), 30000);
+        QTest::mouseClick(button(d, "suggestionApply"), Qt::LeftButton);
+        const auto updated = p.window.v2AcceptedSourceText();
+        QVERIFY(updated != draft);
+        QCOMPARE(view->exportLayout().positions, undoMove ? initial : moved);
+        QVERIFY(!p.window.canRedoV2());
+        QVERIFY(!view->canRedoLayoutMove());
+
+        QTest::keyClick(graph->viewport(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(p.window.v2AcceptedSourceText(), draft);
+        QCOMPARE(view->exportLayout().positions, undoMove ? initial : moved);
+        if (!undoMove) {
+            p.window.undoV2();
+            QCOMPARE(view->exportLayout().positions, initial);
+            QCOMPARE(p.window.v2AcceptedSourceText(), draft);
+            p.window.redoV2();
+            QCOMPARE(view->exportLayout().positions, moved);
+        }
+        p.window.redoV2();
+        QCOMPARE(p.window.v2AcceptedSourceText(), updated);
+        QCOMPARE(view->exportLayout().positions, undoMove ? initial : moved);
+        QCOMPARE(bytes(p.file()), original);
     }
 
     void aiCanClarifyOrProposeTypedEditsWithSeparateConsent()
