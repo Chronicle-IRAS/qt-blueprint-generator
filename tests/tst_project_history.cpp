@@ -221,6 +221,25 @@ private slots:
         QTest::addColumn<QByteArray>("sample");
         QTest::newRow("password") << QByteArray(R"(const auto password = "abc";)");
         QTest::newRow("token") << QByteArray("// token: abc123");
+        QTest::newRow("custom token") << QByteArray(R"(myToken = "opaque";)");
+        QTest::newRow("bare custom token") << QByteArray("deployToken=abc123");
+        QTest::newRow("custom token in JSON") << QByteArray(R"({"paymentToken":"opaque"})");
+        QTest::newRow("custom token after limit") << QByteArray(R"(constexpr int maxToken = 100000; myToken="opaque";)");
+        QTest::newRow("token string") << QByteArray(R"src(currentToken = QStringLiteral("opaque");)src");
+        QTest::newRow("numeric token setting") << QByteArray("maxToken=123456");
+        QTest::newRow("numeric access token") << QByteArray("constexpr int accessToken = 123456;");
+        QTest::newRow("access token") << QByteArray("const auto accessToken = \"example\";");
+        QTest::newRow("refresh token") << QByteArray("refreshToken = \"example\";");
+        QTest::newRow("prefixed token") << QByteArray("SERVICE_TOKEN=example");
+        QTest::newRow("service token") << QByteArray(R"(serviceToken = "example")");
+        QTest::newRow("bot token") << QByteArray(R"src(botToken = QStringLiteral("example");)src");
+        QTest::newRow("ID token") << QByteArray(R"({"idToken":"example"})");
+        QTest::newRow("CSRF token") << QByteArray("csrfToken = 'example';");
+        QTest::newRow("secret token") << QByteArray("secretToken=sample-value");
+        QTest::newRow("OAuth2 token") << QByteArray(R"({\"oauth2Token\":\"example\"})");
+        QTest::newRow("OAuth2 environment") << QByteArray("EXAMPLE_OAUTH2_TOKEN=sample-value");
+        QTest::newRow("token header") << QByteArray("X-CSRF-Token: sample-value");
+        QTest::newRow("explicit key in unrelated field") << QByteArray("currentToken = \"sk-example-key\";");
         QTest::newRow("token with note") << QByteArray("// token: abc123 (local dev)");
         QTest::newRow("authorization") << QByteArray("authorization = 'sample'");
         QTest::newRow("QStringLiteral") << QByteArray(R"src(QString token = QStringLiteral("abc");)src");
@@ -497,6 +516,52 @@ private slots:
         QCOMPARE(EditorFixture::read(destination.filePath("Recovered/workspace/" + file)), bytes);
     }
 
+    void handwrittenModuleDirectoriesSurviveRestore()
+    {
+        Fixture f;
+        QVERIFY(f.setup());
+        QString error;
+        QVERIFY2(ProjectScaffolder::createRuntime(plan->document, f.workspace, &error), qPrintable(error));
+        const QString impl = "generated-project/src/modules/compute/implementation/";
+        const QString header = impl + "external/helper.h";
+        const QString test = QStringLiteral("generated-project/tests/compute/external/校验 用例.cpp");
+        const QByteArray original = "#pragma once\ninline int count() { return 42; }\n";
+        QVERIFY(write(f.path(impl + "preview.cpp"), "#include \"external/helper.h\"\n"));
+        QVERIFY(write(f.path(header), original));
+        QVERIFY(write(f.path(test), "// regression\n"));
+        const QStringList excluded{
+            "generated-project/src/external/imported.h",
+            "generated-project/src/modules/other/implementation/external/unknown.h",
+            "generated-project/src/modules/compute/external/outside.h",
+            impl + "external/.private/config.h", impl + "external/build/transient.cpp",
+            impl + "external/CMakeFiles/temporary.cpp", impl + "external/cmake-build-debug/probe.cpp"
+        };
+        for (const auto &file : excluded) QVERIFY(write(f.path(file), "// excluded\n"));
+
+        const auto store = f.store();
+        QVERIFY2(store.save("Before", {}, true, &error), qPrintable(error));
+        Catalog list;
+        QVERIFY(store.list(list, &error));
+        const auto id = list.versions.first().id;
+        Preview preview;
+        QVERIFY2(store.preview(id, preview, &error), qPrintable(error));
+        QCOMPARE(preview.saved.value("workspace/" + header), original);
+        QCOMPARE(preview.saved.value("workspace/" + test), "// regression\n");
+        for (const auto &file : excluded) QVERIFY(!preview.saved.contains("workspace/" + file));
+
+        QTemporaryDir dest;
+        QString restored;
+        QVERIFY(write(f.path(header), "// changed\n"));
+        QVERIFY(!store.restore(preview, dest.path(), "Copy", restored, &error));
+        QVERIFY(!QFileInfo::exists(dest.filePath("Copy")));
+        QVERIFY(store.preview(id, preview, &error));
+        QVERIFY(preview.changed.contains("workspace/" + header));
+        QVERIFY2(store.restore(preview, dest.path(), "Copy", restored, &error), qPrintable(error));
+        QCOMPARE(EditorFixture::read(dest.filePath("Copy/workspace/" + header)), original);
+        QCOMPARE(EditorFixture::read(dest.filePath("Copy/workspace/" + test)), "// regression\n");
+        QCOMPARE(EditorFixture::read(f.path(header)), "// changed\n");
+    }
+
     void moduleNameDoesNotTurnItsWorkspaceIntoACache()
     {
         Fixture f;
@@ -551,6 +616,11 @@ private slots:
         QVERIFY(!before.saved.contains("workspace/" + formal));
         QVERIFY(before.saved.contains("workspace/generation-manifest.json"));
         dialog->reject();
+        // Lexer source can use token identifiers without holding credentials.
+        QVERIFY(write(f.path("generated-project/src/modules/compute/implementation/lexer.cpp"),
+                      "constexpr int maxToken = 100000;\n"
+                      "constexpr int validToken = 100000;\n"
+                      "const auto currentToken = lexer.next();\n"));
         QVERIFY(EditorFixture::removeEdge(window));
         QSignalSpy saved(&window, &MainWindow::v2SaveFinished);
         QVERIFY(window.saveProject());
