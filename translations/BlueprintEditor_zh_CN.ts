@@ -449,6 +449,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>windeployqt failed with exit code %1. The folder may contain partial files; choose a new folder and retry.</source><translation>windeployqt 失败，退出码为 %1。该文件夹可能包含部分文件；请选择新文件夹后重试。</translation></message>
         <message><source>windeployqt finished, but qt.conf could not be written. Choose a new folder and retry.</source><translation>windeployqt 已结束，但无法写入 qt.conf。请选择新文件夹后重试。</translation></message>
         <message><source>Could not start windeployqt: %1</source><translation>无法启动 windeployqt：%1</translation></message>
+        <message><source>CMakeCache.txt no longer matches the recorded MinGW compiler. Rebuild before deploying.</source><translation>CMakeCache.txt 与构建时记录的 MinGW 编译器不匹配。请重新构建后再部署。</translation></message>
     </context>
     <context>
         <name>BuildEnvironment</name>

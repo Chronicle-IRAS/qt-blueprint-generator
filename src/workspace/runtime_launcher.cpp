@@ -221,6 +221,7 @@ void RuntimeLauncher::invalidate()
     m_unavailableReason.clear();
     m_buildDirectory.clear();
     m_configuration.clear();
+    m_trustedMinGWCompiler.clear();
     m_qtKit.reset();
     m_environment = {};
     m_hasRuntimeEnvironment = false;
@@ -364,6 +365,8 @@ bool RuntimeLauncher::recordBuild(const BuildRequest &request, const BuildResult
     m_buildDirectory = build;
     m_configuration = hasConfiguration ? configuration : cache.buildType;
     m_fingerprint = bytes;
+    if (m_qtKit && m_qtKit->abi == ToolchainAbi::MinGW)
+        m_trustedMinGWCompiler = cache.cxxCompiler;
     return true;
 }
 

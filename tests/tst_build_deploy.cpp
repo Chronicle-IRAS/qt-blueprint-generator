@@ -1,6 +1,7 @@
 #include "workspace/build_deploy.h"
 #include "workspace/build_environment.h"
 #include "workspace/build_service.h"
+#include "workspace/runtime_launcher.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -46,6 +47,15 @@ struct DeployFixture
     QTemporaryDir root;
     DeployRequest request;
     QString target;
+
+    bool setCompiler(const QString &compiler) const
+    {
+        return writeBytes(request.buildDirectory + "/CMakeCache.txt",
+            "CMAKE_HOME_DIRECTORY:INTERNAL=" + request.sourceDirectory.toUtf8()
+            + "\nCMAKE_PROJECT_NAME:STATIC=GeneratedBlueprint\nCMAKE_GENERATOR:INTERNAL=Ninja\n"
+            + "Qt6_DIR:PATH=" + request.qtKit.qt6Dir.toUtf8()
+            + "\nCMAKE_CXX_COMPILER:FILEPATH=" + compiler.toUtf8() + "\n");
+    }
 
     bool prepare(const QString &qt6Dir, const QString &kitRoot)
     {
@@ -107,6 +117,28 @@ private slots:
         BuildDeployService service;
         QVERIFY(!service.start(f.request, &error));
         QVERIFY(error.contains("windeployqt"));
+        QVERIFY(!QFileInfo::exists(f.target));
+    }
+
+    void rejectsKitPathListSeparatorBeforeWriting()
+    {
+        DeployFixture f;
+        QVERIFY(f.root.isValid());
+        const auto kit = f.root.filePath(QStringLiteral("Qt") + QDir::listSeparator() + "kit");
+        const auto qt6Dir = kit + "/lib/cmake/Qt6";
+        QVERIFY(QDir().mkpath(qt6Dir));
+        QVERIFY(QDir().mkpath(kit + "/bin"));
+        QVERIFY(writeBytes(qt6Dir + "/Qt6Config.cmake", "set(Qt6_VERSION 6.9.3)\n"));
+        QVERIFY(writeBytes(qt6Dir + "/Qt6WidgetsConfig.cmake", {}));
+        QVERIFY(writeBytes(kit + "/bin/windeployqt.exe", minimalPe(0x8664)));
+        QVERIFY(f.prepare(qt6Dir, kit));
+        QVERIFY(f.request.qtKit.valid);
+        QCOMPARE(f.request.qtKit.binDir, kit + "/bin");
+
+        BuildDeployService service;
+        QString error;
+        QVERIFY(!service.start(f.request, &error));
+        QVERIFY2(error.contains("bin directory is not trusted"), qPrintable(error));
         QVERIFY(!QFileInfo::exists(f.target));
     }
 
@@ -484,6 +516,85 @@ private slots:
         QCOMPARE(config.readAll(), QByteArray("keep"));
 #else
         QSKIP("Windows deployment tool");
+#endif
+    }
+
+    void deploysWithRecordedMinGWOutsidePath()
+    {
+#ifdef Q_OS_WIN
+        DeployFixture f;
+        QVERIFY(f.prepare(QStringLiteral(BLUEPRINT_TEST_QT6_DIR), QStringLiteral(BLUEPRINT_TEST_QT_KIT_ROOT)));
+        if (f.request.qtKit.abi != ToolchainAbi::MinGW || f.request.qtKit.windeployqtPath.isEmpty())
+            QSKIP("Requires a MinGW Qt kit with windeployqt");
+        const auto compiler = QDir::fromNativeSeparators(QStringLiteral(BLUEPRINT_TEST_CXX));
+        QVERIFY(f.setCompiler(compiler));
+
+        BuildRequest build;
+        build.sourceDirectory = f.request.sourceDirectory;
+        build.buildDirectory = f.request.buildDirectory;
+        BuildResult result;
+        result.success = result.configureStarted = result.buildStarted = true;
+        result.configureExitCode = result.buildExitCode = 0;
+        BuildEnvironmentSnapshot trusted;
+        trusted.qtKits = {f.request.qtKit};
+        trusted.mingwToolchains = {BuildEnvironment::inspectMinGWBinDirectory(QFileInfo(compiler).absolutePath())};
+
+        const auto oldPath = qgetenv("PATH");
+        const auto restorePath = qScopeGuard([&] { qputenv("PATH", oldPath); });
+        const auto windows = qgetenv("SystemRoot");
+        QVERIFY(!windows.isEmpty());
+        QVERIFY(qputenv("PATH", windows + "\\System32;" + windows));
+
+        RuntimeLauncher launcher;
+        launcher.setTrustedEnvironment(trusted);
+        QString error;
+        QVERIFY2(launcher.recordBuild(build, result, &error), qPrintable(error));
+        QCOMPARE(launcher.trustedMinGWCompiler(), compiler);
+        f.request.trustedMinGWCompiler = launcher.trustedMinGWCompiler();
+        launcher.invalidate();
+        QVERIFY(launcher.trustedMinGWCompiler().isEmpty());
+
+        BuildDeployService service;
+        QSignalSpy done(&service, &BuildDeployService::finished);
+        QVERIFY2(service.start(f.request, &error), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 90000);
+        const auto deployed = qvariant_cast<DeployResult>(done.first().first());
+        QVERIFY2(deployed.success, qPrintable(deployed.error));
+        QVERIFY(QFileInfo::exists(f.target + "/libstdc++-6.dll"));
+        QVERIFY(QFileInfo::exists(f.target + "/libwinpthread-1.dll"));
+        QVERIFY(QFileInfo::exists(f.target + "/qt.conf"));
+        QCOMPARE(qgetenv("PATH"), windows + "\\System32;" + windows);
+#else
+        QSKIP("Windows MinGW deployment test");
+#endif
+    }
+
+    void rejectsUntrustedOrChangedMinGWCompilerBeforeWriting()
+    {
+#ifdef Q_OS_WIN
+        DeployFixture f;
+        QVERIFY(f.prepare(QStringLiteral(BLUEPRINT_TEST_QT6_DIR), QStringLiteral(BLUEPRINT_TEST_QT_KIT_ROOT)));
+        if (f.request.qtKit.abi != ToolchainAbi::MinGW || f.request.qtKit.windeployqtPath.isEmpty())
+            QSKIP("Requires a MinGW Qt kit with windeployqt");
+        const auto compiler = QStringLiteral(BLUEPRINT_TEST_CXX);
+        BuildDeployService service;
+        QString error;
+        // A valid executable in the cache cannot supply a trusted directory on its own.
+        QVERIFY(f.setCompiler(compiler));
+        QVERIFY(!service.start(f.request, &error));
+        QVERIFY2(error.contains("MinGW"), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(f.target));
+
+        f.request.trustedMinGWCompiler = compiler;
+        QVERIFY(f.setCompiler(f.request.executablePath));
+        QVERIFY(!service.start(f.request, &error));
+        QVERIFY2(error.contains("MinGW"), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(f.target));
+        QVERIFY(f.setCompiler({}));
+        QVERIFY(!service.start(f.request, &error));
+        QVERIFY(!QFileInfo::exists(f.target));
+#else
+        QSKIP("Windows MinGW deployment test");
 #endif
     }
 

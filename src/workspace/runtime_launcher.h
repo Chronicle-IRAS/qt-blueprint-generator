@@ -41,6 +41,7 @@ public:
     void stop();
 
     const std::optional<QtKitInfo> &trustedQtKit() const { return m_qtKit; }
+    QString trustedMinGWCompiler() const { return m_trustedMinGWCompiler; }
     QString buildDirectory() const { return m_buildDirectory; }
     QString buildConfiguration() const { return m_configuration; }
     bool hasRuntimeEnvironment() const { return m_hasRuntimeEnvironment; }
@@ -59,6 +60,7 @@ private:
     QString m_executable;
     QString m_buildDirectory;
     QString m_configuration;
+    QString m_trustedMinGWCompiler;
     QByteArray m_fingerprint;
     QByteArray m_digest;
     BuildIssue m_buildIssue = BuildIssue::None;

@@ -6996,6 +6996,7 @@ void MainWindow::deployApplication()
     request.buildDirectory = m_runtime->buildDirectory();
     request.targetDirectory = target;
     request.qtKit = *kit;
+    request.trustedMinGWCompiler = m_runtime->trustedMinGWCompiler();
     const QString tool = m_windeployqtEdit->text().trimmed();
     if (!tool.isEmpty())
         request.qtKit.windeployqtPath = QDir::fromNativeSeparators(tool);
