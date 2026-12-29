@@ -73,6 +73,11 @@ bool isWorkflow(const QJsonArray &nodes)
     return false;
 }
 
+bool validPrompt(const QString &prompt)
+{
+    return prompt.size() <= 4096 && !prompt.trimmed().isEmpty();
+}
+
 QString readSource(const QJsonObject &reply)
 {
     return reply["readResult"].toObject()["sourceText"].toString();
@@ -208,6 +213,8 @@ BlueprintSuggestionDialog::BlueprintSuggestionDialog(BlueprintSuggestionContext 
     m_tabs->addTab(m_details, tr("Advanced edits"));
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
+    m_restore = buttons->addButton(tr("Restore original request"), QDialogButtonBox::ActionRole);
+    m_restore->setObjectName("suggestionRestoreRequest");
     m_validate = buttons->addButton(tr("Validate edits"), QDialogButtonBox::ActionRole);
     m_validate->setObjectName("suggestionValidate");
     m_apply = buttons->addButton(tr("Apply to draft"), QDialogButtonBox::AcceptRole);
@@ -261,11 +268,26 @@ BlueprintSuggestionDialog::BlueprintSuggestionDialog(BlueprintSuggestionContext 
         connect(box, &QComboBox::activated, this, &BlueprintSuggestionDialog::updateConnection);
     connect(m_details, &QPlainTextEdit::textChanged, this, [this] {
         if (m_stage != Stage::Idle) return;
+        if (m_editsMode.isEmpty() || m_details->document()->isEmpty()) rememberEditsRequest();
         m_edge->clear();
-        m_manualEdits = true;
+        m_editsOrigin = EditOrigin::Manual;
+        m_restored = false;
         invalidate(tr("The edits changed. Validate them again before applying."));
     });
+    connect(m_restore, &QPushButton::clicked, this, [this] {
+        if (m_stage != Stage::Idle || !editsOutOfDate()) return;
+        m_restored = true;
+        m_mode->setCurrentIndex(m_mode->findData(m_editsMode));
+        if (m_prompt->toPlainText() != m_editsPrompt) {
+            m_prompt->selectAll();
+            m_prompt->insertPlainText(m_editsPrompt);
+        }
+        m_tabs->setCurrentWidget(m_details);
+        m_details->setFocus();
+    });
     connect(m_validate, &QPushButton::clicked, this, [this] {
+        if (editsOutOfDate()) return;
+        rememberEditsRequest();
         const auto edits = QJsonDocument::fromJson(m_details->toPlainText().toUtf8());
         if (!edits.isArray() || edits.array().isEmpty()) {
             invalidate(tr("Enter a non-empty JSON array of edits."));
@@ -288,6 +310,20 @@ BlueprintSuggestionDialog::BlueprintSuggestionDialog(BlueprintSuggestionContext 
 
 QString BlueprintSuggestionDialog::mode() const { return m_mode->currentData().toString(); }
 
+// The Reader checks manually supplied edits as-is, without deriving them from
+// the description. Keep the original request with the JSON until it is replaced.
+void BlueprintSuggestionDialog::rememberEditsRequest()
+{
+    m_editsPrompt = m_prompt->toPlainText();
+    m_editsMode = !m_details->document()->isEmpty() && validPrompt(m_editsPrompt) ? mode() : QString();
+}
+
+bool BlueprintSuggestionDialog::editsOutOfDate() const
+{
+    return !m_editsMode.isEmpty()
+        && (mode() != m_editsMode || m_prompt->toPlainText().trimmed() != m_editsPrompt.trimmed());
+}
+
 void BlueprintSuggestionDialog::changeMode()
 {
     if (m_stage != Stage::Idle) return;
@@ -302,8 +338,18 @@ void BlueprintSuggestionDialog::changeMode()
     m_prompt->setPlaceholderText(sample);
     // A follow-up description must not discard manual corrections.
     m_edge->clear();
-    invalidate(m_prompt->toPlainText().size() > 4096 ? tr("Keep the description within 4,096 characters.")
-        : tr("Local preview stays on this device. Applying changes only updates the unsaved draft."));
+    QString status;
+    if (m_prompt->toPlainText().size() > 4096)
+        status = tr("Keep the description within 4,096 characters.");
+    else if (editsOutOfDate())
+        status = tr("These edits belong to a different description or mode. Copy them, restore the original request, or preview the new one.");
+    else if (m_restored)
+        status = tr("Request restored. Validate these edits locally before applying.");
+    else if (m_editsOrigin == EditOrigin::Manual && !m_details->document()->isEmpty())
+        status = tr("The edits changed. Validate them again before applying.");
+    else
+        status = tr("Local preview stays on this device. Applying changes only updates the unsaved draft.");
+    invalidate(status);
     m_tabs->setCurrentIndex(0);
 }
 
@@ -311,16 +357,20 @@ void BlueprintSuggestionDialog::setStage(Stage stage, const QString &status)
 {
     m_stage = stage;
     const bool idle = stage == Stage::Idle;
-    const QString prompt = m_prompt->toPlainText();
-    const bool valid = idle && !prompt.trimmed().isEmpty() && prompt.size() <= 4096;
+    const bool valid = idle && validPrompt(m_prompt->toPlainText());
     m_mode->setEnabled(idle);
     m_prompt->setReadOnly(!idle);
     m_local->setEnabled(valid);
     // The full context check reads the baseline from disk. Only repeat it
     // around dispatch and confirmation, never on every keystroke.
     m_online->setEnabled(valid && !m_online->isHidden());
-    m_details->setReadOnly(!idle);
-    m_validate->setEnabled(valid && m_manualEdits && m_preview.isEmpty() && !m_details->document()->isEmpty());
+    const bool stale = editsOutOfDate();
+    m_details->setReadOnly(!idle || stale);
+    m_restore->setVisible(stale);
+    m_restore->setEnabled(idle && stale);
+    m_validate->setVisible(!stale);
+    const bool recheck = m_restored || m_editsOrigin == EditOrigin::Manual;
+    m_validate->setEnabled(valid && !stale && recheck && m_preview.isEmpty() && !m_details->document()->isEmpty());
     m_tabs->setTabEnabled(1, idle && !m_preview.isEmpty());
     m_tabs->setTabEnabled(2, idle && m_edge->count() > 0);
     m_apply->setEnabled(idle && !m_preview.isEmpty());
@@ -363,9 +413,17 @@ void BlueprintSuggestionDialog::requestSuggestion(const QJsonValue &edits)
         invalidate(tr("This preview is out of date. Close it and reload the project."));
         return;
     }
-    if (edits.isUndefined() || m_stage == Stage::Online) m_edge->clear();
-    const QString source = m_stage == Stage::Online ? tr("AI model · checked locally")
-        : edits.isUndefined() ? tr("Offline rules · on this device") : tr("Edited proposal · checked locally");
+    // Validating restored JSON is always local. Retain its source until a
+    // successful new preview replaces the proposal or the user edits it.
+    const bool generated = edits.isUndefined() || m_stage == Stage::Online;
+    if (generated) {
+        m_edge->clear();
+        m_restored = false;
+    }
+    m_pendingOrigin = m_stage == Stage::Online ? EditOrigin::AI
+        : edits.isUndefined() ? EditOrigin::Offline : m_editsOrigin;
+    const QString source = m_pendingOrigin == EditOrigin::AI ? tr("AI model · checked locally")
+        : m_pendingOrigin == EditOrigin::Offline ? tr("Offline rules · on this device") : tr("Edited proposal · checked locally");
     invalidate({});
     showOrigin(source);
     setStage(Stage::Suggest, tr("Checking the proposed changes…"));
@@ -453,11 +511,13 @@ void BlueprintSuggestionDialog::showPreview(const QJsonObject &reply)
             m_changes->setItem(row, column, cell);
         }
     }
-    m_manualEdits = false;
+    m_editsOrigin = m_pendingOrigin;
+    m_restored = false;
     const QSignalBlocker detailsBlock(m_details);
     const QSignalBlocker edgeBlock(m_edge);
     const auto edits = m_result["edits"].toArray();
     m_details->setPlainText(jsonText(edits));
+    rememberEditsRequest();
     m_edge->clear();
     m_from->clear();
     m_to->clear();
@@ -516,7 +576,8 @@ void BlueprintSuggestionDialog::updateConnection()
     edits.replace(index, edit);
     const QSignalBlocker block(m_details);
     m_details->setPlainText(jsonText(edits));
-    m_manualEdits = true;
+    m_editsOrigin = EditOrigin::Manual;
+    m_restored = false;
     invalidate(tr("The ports changed. Validate the new connection before applying."));
 }
 
@@ -688,6 +749,7 @@ void BlueprintSuggestionDialog::confirmProvider()
 
 void BlueprintSuggestionDialog::sendToProvider(const AiProviderSettings &provider, const QString &task)
 {
+    m_restored = false;
     m_edge->clear();
     invalidate({});
     setStage(Stage::Online, tr("Waiting for a suggestion…"));

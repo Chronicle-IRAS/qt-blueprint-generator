@@ -47,6 +47,8 @@ private:
     enum class Stage { Idle, Preflight, Confirm, Online, Suggest, Preview, Closed };
     QString mode() const;
     void changeMode();
+    void rememberEditsRequest();
+    bool editsOutOfDate() const;
     void setStage(Stage stage, const QString &status);
     void invalidate(const QString &message);
     void showOrigin(const QString &text);
@@ -71,6 +73,7 @@ private:
     QPlainTextEdit *m_prompt = nullptr;
     QPushButton *m_local = nullptr;
     QPushButton *m_online = nullptr;
+    QPushButton *m_restore = nullptr;
     QPushButton *m_validate = nullptr;
     QPushButton *m_apply = nullptr;
     QLabel *m_origin = nullptr;
@@ -80,7 +83,11 @@ private:
     QTabWidget *m_tabs = nullptr;
     QGraphicsView *m_graph = nullptr;
     qreal m_fitScale = 1.0;
-    bool m_manualEdits = false;
+    enum class EditOrigin { Offline, AI, Manual };
+    EditOrigin m_editsOrigin = EditOrigin::Manual;
+    EditOrigin m_pendingOrigin = EditOrigin::Manual;
+    bool m_restored = false;
+    QString m_editsPrompt, m_editsMode;
     BlueprintV2View *m_snapshot = nullptr;
     QComboBox *m_edge = nullptr;
     QComboBox *m_from = nullptr;

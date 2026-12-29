@@ -25,23 +25,58 @@ function link(edgeId: string, from: string, to: string, port: string): Edge {
   };
 }
 
-// A step is the only numeric part of a counter we edit. Do not replace the
-// initial value, button label, or other numbers in the user's description.
-const stepPattern = /(?:步[长長]|加|增量|\b(?:step(?: size)?|increments?|increases?|adds?)\b)\s*(?:(?:[改换变调](?:成|为|到)|设置?为|是|为|到|to|by|of|is|=|[:：])\s*)?([+-]?\d+|[一二三四五六七八九两十]|one|two|three)(?![一二三四五六七八九十百千a-z\d]|[.点][\d一二三四五六七八九零])/gi;
+// A step is the only numeric part of a counter we edit. Keep the full token
+// for edits, including a compound number such as "twenty-one" or "二十一".
+const small = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+const tens = "twenty thirty forty fifty sixty seventy eighty ninety".split(" ");
+const chineseNumerals = "零〇一二三四五六七八九十百千万亿两兩萬億";
+const numeral = "(?:[+-]?\\d+|[" + chineseNumerals + "]+|(?:" + tens.join("|") +
+  ")(?:[ -](?:" + small.slice(1, 10).join("|") + "))?|" + small.join("|") + ")";
+const stepPrefix = /(?:步[长長]|(?<!添)加|增量|\b(?:step(?: size)?|increments?|increases?|adds?)\b)\s*(?:(?:[改换变调](?:成|为|到)|设置?为|是|为|到|to|by|of|is|=|[:：])\s*)?/;
+const amount = "(" + numeral + ")(?![a-z\\d" + chineseNumerals + "])";
+const stepPattern = new RegExp(stepPrefix.source + amount, "gi");
+const plusStep = new RegExp("\\+" + amount, "gi");
+const stepRange = new RegExp("^(?:步[长長]|step(?: size)?)\\s*(?:从|from\\s+)?(" + numeral +
+  ")\\s*(?:改成|改为|变成|换成|到|to|with)\\s*(" + numeral + ")$", "i");
+
+// These are explicit requests even when the amount is missing or unsupported.
+// "Increment a counter" or "添加一个按钮" on its own supplies no step.
+const explicitStep = /步[长長]|增量|(?:每次|一次|计数|計數)(?:点击|点|按下)?(?:按钮)?\s*增?加(?!载)|加\s*[负負半点若+-]|\bstep\b|\bcounter\s+by\b|\b(?:increments?|increases?|adds?)\s+(?:by|of|to|is|half|negative)\b/i;
+const numberContinuation = new RegExp("^(?:[.点點和或到至]\\s*[\\d" + chineseNumerals + "]|[%％半/⁄∕~～–—\\p{No}-]|分之|" +
+  "(?:(?:and|to)\\s+)?(?:" + numeral + "(?![a-z])|(?:a\\s+)?(?:half|quarters?|thirds?|(?:four|fif|six|seven|eigh|nin|ten)ths?|" +
+  "point|hundred|thousand|million|billion|trillion|percent)\\b))", "iu");
+// Bare addition can describe a quantity of objects. Only accept an amount
+// that ends the clause or is followed by a counter instruction.
+const stepEnd = /^(?:[个個]?(?:$|[，。,.!！?？;；])|并|再|后|(?:and|then)\b|(?:(?:on|per|each|every)\s+)+(?:button\s+)?click\b|to\s+(?:the\s+)?count(?:er)?\b)/i;
 
 function stepValue(raw: string): number {
-  const digits = "一二三四五六七八九十";
-  if (digits.includes(raw)) return digits.indexOf(raw) + 1;
-  if (raw === "两") return 2;
-  const words = ["one", "two", "three"];
-  return words.includes(raw.toLowerCase()) ? words.indexOf(raw.toLowerCase()) + 1 : Number(raw);
+  if (/^[+-]?\d+$/.test(raw)) return Number(raw);
+  if (raw === "两" || raw === "兩") return 2;
+  const digits = "零一二三四五六七八九";
+  if (raw.length === 1 && digits.includes(raw)) return digits.indexOf(raw);
+  const chinese = /^([一二三四五六七八九]?)十([一二三四五六七八九]?)$/.exec(raw);
+  if (chinese) return 10 * digits.indexOf(chinese[1] || "一") + digits.indexOf(chinese[2] || "零");
+  const [first, last] = raw.toLowerCase().split(/[ -]/);
+  const ten = tens.indexOf(first);
+  return ten < 0 ? small.indexOf(first) : 10 * (ten + 2) + (last ? small.indexOf(last) : 0);
 }
 
 function stepMatches(text: string) {
   const parts = Array.from(text.matchAll(stepPattern));
   // An explicit "+2" also works with "counter +2" and "步长改成 +2".
-  return parts.length ? parts : Array.from(text.matchAll(/\+(\d+)(?![\da-z]|\.\d)/gi));
+  const matches = parts.length ? parts : Array.from(text.matchAll(plusStep));
+  return matches.flatMap(match => {
+    const end = match.index + match[0].length;
+    const tail = text.slice(end).trimStart();
+    // "Step 2: validate the input" is a numbered instruction.
+    if (/^step\s/i.test(match[0]) && /^[:：]/.test(tail)) return [];
+    const incomplete = numberContinuation.test(tail);
+    if (!incomplete && /^(?:加|adds?\b|increases?\b|\+)/i.test(match[0]) && !stepEnd.test(tail)) return [];
+    const value = incomplete ? NaN : stepValue(match[1]);
+    return { text: match[0], start: end - match[1].length, end, value };
+  });
 }
+const validStep = (value: number) => Number.isSafeInteger(value) && value > 0;
 const invalidStep = (zh: boolean) => ({
   code: "STEP_INVALID",
   message: zh ? "请指定一个正整数步长，例如「把步长改为 2」。" : "Specify one positive whole step, for example “Change the step to 2”.",
@@ -65,7 +100,9 @@ function draft(unitId: string, prompt: string, zh: boolean, types: ReadonlySet<s
   const node = (nodeId: string, typeId: string, name: string, description?: string): Node => ({
     kind: "add-node", nodeId, typeId, unitId, properties: description ? { name, description } : { name },
   });
-  const counter = /计数器|計數器|步长|\bcounter\b|\bincrement|(?:点击|每次|按下|按钮).*(?:计数|計數|加\s*[\d一二三四五六七八九十两]|\+)|\b(?:click|button).*?(?:\+\d|(?:add|increase)(?: by)? (?:\d|one|two|three))/i.test(prompt);
+  const counter = /计数器|計數器|步[长長]|\bcounter\b|\bincrements?\b|(?:点击|每次|按下|按钮).*(?:计数|計數|加\s*[负負半]|\+)/i.test(prompt)
+    || (/(?:点击|每次|按下|按钮|\b(?:click|button)\b)/i.test(prompt) &&
+      stepMatches(prompt).length > 0);
   if (decrement.test(prompt) && (counter || /倒计|倒計|递减|\b(?:count[ -]?down|decrement)\b/i.test(prompt)))
     return positiveCounterOnly(zh);
   if (!counter) return workflowDraft(unitId, prompt, zh, types);
@@ -77,11 +114,10 @@ function draft(unitId: string, prompt: string, zh: boolean, types: ReadonlySet<s
   }
   const action = prompt.replace(initialPattern, "");
   const matches = stepMatches(action);
-  const step = matches.length ? stepValue(matches[0][1]) : 1;
-  if (!Number.isSafeInteger(step) || step < 1 || matches.length > 1 ||
-      (!matches.length && /步[长長]|\bstep\b|加\s*[+-]?\d|by\s*[+-]?\d/i.test(action))) return invalidStep(zh);
-  const otherNumbers = (matches.length ? action.replace(matches[0][0], "") : action)
-    .replace(/1\s*次|\b1\s*click\b/gi, "");
+  const step = matches[0]?.value ?? 1;
+  const remainder = matches.length ? action.replace(matches[0].text, "") : action;
+  if (!validStep(step) || matches.length > 1 || explicitStep.test(remainder)) return invalidStep(zh);
+  const otherNumbers = remainder.replace(/1\s*次|\b1\s*click\b/gi, "");
   if (/\d/.test(otherNumbers)) return invalidStep(zh);
   const logic = zh
     ? "计数从 " + initial + " 开始。每次点击按钮，计数加 " + step + "，输出消息和当前计数。"
@@ -210,20 +246,25 @@ function modify(chart: Chart, prompt: string, zh: boolean, types: ReadonlySet<st
     return [{ kind: "node-property", sourceIndex, property: "name", valueLiteral: JSON.stringify(rename[2]) }];
   }
   if (decrement.test(prompt)) return positiveCounterOnly(zh);
-  const workflow = workflowChange(chart, prompt, zh, types);
-  if (workflow) return workflow;
-  const command = prompt.replace(/^(?:请|please\s+)?(?:把|将|(?:set|change|replace|update)\s+)?(?:the\s+)?(?:计数器的?|counter\s+)?\s*/i, "")
+  const command = prompt.replace(/^(?:请|please\s+)?(?:把|将|(?:set|change|replace|update)\s+)?(?:the\s+)?(?:计数器的?|counter\s+)?(?:每次)?\s*/i, "")
     .replace(/[。.!！]$/, "").trim();
-  const range = /^(?:步[长長]|step(?: size)?)\s*(?:从|from\s+)?(\d+)\s*(?:改成|改为|变成|换成|到|to|with)\s*(\d+)$/i.exec(command);
+  const range = stepRange.exec(command);
   const simple = stepMatches(command);
-  if (!range && !simple.length) return {
-    code: "CHANGE_UNCLEAR",
-    message: zh ? "请描述步长变化，或在编辑区指定要增删改的节点和连线。" :
-      "Describe a step change or specify the node and edge edits manually.",
-  };
-  if (!range && (simple.length !== 1 || simple[0][0] !== command)) return invalidStep(zh);
-  const step = range ? Number(range[2]) : stepValue(simple[0][1]);
-  if (!Number.isSafeInteger(step) || step < 1) return invalidStep(zh);
+  // Only a complete command such as "add four" takes priority over requests
+  // to insert a workflow stage or change a page.
+  if (!range && (simple.length !== 1 || simple[0].text !== command)) {
+    if (simple.some(match => command.startsWith(match.text) && Number.isNaN(match.value))) return invalidStep(zh);
+    const workflow = workflowChange(chart, prompt, zh, types);
+    if (workflow) return workflow;
+    if (simple.length || explicitStep.test(command)) return invalidStep(zh);
+    return {
+      code: "CHANGE_UNCLEAR",
+      message: zh ? "请描述步长变化，或在编辑区指定要增删改的节点和连线。" :
+        "Describe a step change or specify the node and edge edits manually.",
+    };
+  }
+  const step = range ? stepValue(range[2]) : simple[0].value;
+  if (!validStep(step) || (range && !validStep(stepValue(range[1])))) return invalidStep(zh);
   const edits: BlueprintWireEdit[] = [];
   for (const [sourceIndex, node] of chart.nodes.entries()) {
     if (node.typeId !== Qt.LogicModule) continue;
@@ -236,13 +277,13 @@ function modify(chart: Chart, prompt: string, zh: boolean, types: ReadonlySet<st
       code: "AMBIGUOUS_STEP",
       message: zh ? "找到多个步长，请在编辑区指定要修改的节点和属性。" : "Several steps match. Specify the node and property in the edits.",
     };
-    if (range && stepValue(old[0][1]) !== Number(range[1])) return {
+    if (!validStep(old[0].value)) return invalidStep(zh);
+    if (range && old[0].value !== stepValue(range[1])) return {
       code: "STEP_MISMATCH", message: zh ? "原步长与描述不符，请核对后重试。" :
         "The original step does not match the description. Check the current step and retry.",
     };
-    const pos = old[0].index + old[0][0].length - old[0][1].length;
-    const revised = step === stepValue(old[0][1])
-      ? description : description.slice(0, pos) + step + description.slice(pos + old[0][1].length);
+    const { start, end, value } = old[0];
+    const revised = step === value ? description : description.slice(0, start) + step + description.slice(end);
     edits.push({ kind: "node-property", sourceIndex, property: "description", valueLiteral: JSON.stringify(revised) });
   }
   if (edits.length) return edits;

@@ -1706,6 +1706,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Validate edits</source><translation>重新校验</translation></message>
         <message><source>Apply to draft</source><translation>应用到草稿</translation></message>
         <message><source>The edits changed. Validate them again before applying.</source><translation>编辑内容已更改。应用前请重新校验。</translation></message>
+        <message><source>These edits belong to a different description or mode. Copy them, restore the original request, or preview the new one.</source><translation>这些编辑对应之前的描述或模式。你可以复制内容，切回原来的描述和模式继续编辑，或重新预览当前请求。</translation></message>
         <message><source>Enter a non-empty JSON array of edits.</source><translation>请输入包含至少一项编辑操作的 JSON 数组。</translation></message>
         <message><source>This preview is out of date. Close it and reload the project.</source><translation>此预览已过期。请关闭窗口并重新加载工程。</translation></message>
         <message><source>Create a button counter that increments by 1 per click</source><translation>做一个按钮计数器，每点击一次加一</translation></message>
@@ -1732,5 +1733,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>The request timed out. Retry or use local preview.</source><translation>请求超时。请重试或使用本地预览。</translation></message>
         <message><source>The provider could not return a suggestion. Retry or use local preview.</source><translation>服务未能返回建议。请重试或使用本地预览。</translation></message>
         <message><source>The provider returned an invalid edit list. Nothing was applied.</source><translation>服务返回的编辑列表无效，未应用任何改动。</translation></message>
+        <message><source>Restore original request</source><translation>恢复原请求</translation></message>
+        <message><source>Request restored. Validate these edits locally before applying.</source><translation>已恢复原请求。应用前请在本地重新校验这些编辑。</translation></message>
     </context>
 </TS>
