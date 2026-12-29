@@ -3311,6 +3311,22 @@ QStringList BlueprintV2View::selectedEdgeIds() const
     return ids;
 }
 
+QSet<QString> BlueprintV2View::movedBeforeDeletion(QSet<QString> deleted) const
+{
+    // A first layout has no saved coordinates to compare. Check each node's
+    // earliest committed drag against its position when it left the scene.
+    QSet<QString> moved;
+    for (const auto &command : m_layoutUndoStack) {
+        if (deleted.isEmpty()) break;
+        for (const auto &move : command.moves) {
+            if (!move.duplicateId && deleted.remove(move.nodeId)
+                && m_sessionPositionsById.value(move.nodeId, move.beforePos) != move.beforePos)
+                moved.insert(move.nodeId);
+        }
+    }
+    return moved;
+}
+
 BlueprintV2Layout BlueprintV2View::exportLayout() const
 {
     BlueprintV2Layout layout;

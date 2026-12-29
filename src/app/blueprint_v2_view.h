@@ -66,7 +66,9 @@ public:
     QStringList selectedEdgeIds() const;
 
     // Layout and viewport inspection / controls.
+    void cancelActiveDrag();
     BlueprintV2Layout exportLayout() const;
+    QSet<QString> movedBeforeDeletion(QSet<QString> deleted) const;
     QPointF nodePosition(int sourceIndex) const;
     QPointF viewportCenter() const;
     double viewportZoom() const;
@@ -179,7 +181,6 @@ private:
     void finishPortDrag(const QPointF &scenePos);
     void cancelPortDrag();
     void commitDragTransaction();
-    void cancelActiveDrag();
     void updateDropGhost(const QString &typeId, const QPointF &scenePos);
     void clearDropGhost();
     void showPendingCreatePlaceholder(const QString &typeId, const QPointF &scenePos);

@@ -1849,6 +1849,152 @@ private slots:
         QVERIFY(QLineF(restored.center, expected.center).length() < 3.0);
     }
 
+    void mixedSaveKeepsDeletedLayoutUntilVerified_data()
+    {
+        QTest::addColumn<QString>("followUp");
+        QTest::newRow("retry") << QStringLiteral("retry");
+        QTest::newRow("save-as") << QStringLiteral("save-as");
+        QTest::newRow("layout-conflict") << QStringLiteral("layout-conflict");
+        QTest::newRow("undo-same") << QStringLiteral("undo-same");
+        QTest::newRow("undo-moved") << QStringLiteral("undo-moved");
+        QTest::newRow("undo-first-moved") << QStringLiteral("undo-first-moved");
+        QTest::newRow("undo-first-same") << QStringLiteral("undo-first-same");
+        QTest::newRow("undo-first-returned") << QStringLiteral("undo-first-returned");
+    }
+
+    void mixedSaveKeepsDeletedLayoutUntilVerified()
+    {
+        QFETCH(QString, followUp);
+        QTemporaryDir project, target;
+        QVERIFY(project.isValid() && target.isValid());
+        copyQtProject(project);
+        const auto file = project.filePath("blueprint.json");
+        const auto original = readBytes(file);
+        const auto layoutFile = BlueprintV2LayoutStore::pathForBlueprint(file);
+        MainWindow w;
+        configure(w);
+        w.resize(1100, 700);
+        w.show();
+        QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
+        w.openV2Project(project.path(), editorTrustPath());
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
+        QVERIFY(loaded.first().first().toBool());
+        const bool firstSave = followUp.startsWith("undo-first-");
+        if (firstSave) {
+            QVERIFY(!QFileInfo::exists(layoutFile));
+            w.v2View()->setViewportState(QPointF(250, 280), 1.0);
+        } else {
+            QVERIFY(dragNode(w, 1, QPoint(70, 50)));
+            QVERIFY(w.isV2LayoutModified());
+            QVERIFY(w.saveV2Layout());
+        }
+        const auto compute = w.v2View()->nodePosition(1);
+        const bool undoDeletion = followUp.startsWith("undo-");
+        const bool movedAgain = followUp.endsWith("-moved");
+        const bool returned = followUp == "undo-first-returned";
+        if (movedAgain || returned) {
+            QVERIFY(dragNode(w, 1, QPoint(60, 45)));
+            QVERIFY(w.v2View()->nodePosition(1) != compute);
+        }
+        if (returned)
+            QVERIFY(dragNode(w, 1, QPoint(-60, -45)));
+        const auto beforeDeletion = w.v2View()->nodePosition(1);
+        QCOMPARE(beforeDeletion != compute, movedAgain);
+
+        QVERIFY(applyTopology(w, {QJsonObject{{"kind", "remove-node"}, {"nodeId", "compute"},
+            {"edgeIds", QJsonArray{"flow-start", "flow-result", "data-message", "data-count"}}}}));
+        if (undoDeletion)
+            w.v2View()->setViewportState(QPointF(250, 280), 1.25);
+        else
+            QVERIFY(dragNode(w, 0, QPoint(50, 40)));
+        QVERIFY(w.isV2LayoutModified());
+        const auto start = w.v2View()->nodePosition(0);
+        writeBytes(file, original + "\n");
+        QSignalSpy saved(&w, &MainWindow::v2SaveFinished);
+        {
+            PromptDriver save({QMessageBox::AcceptRole});
+            QVERIFY(!w.close());
+            QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 30000);
+        }
+        QVERIFY(!saved.first().first().toBool());
+        QVERIFY(w.isV2SemanticModified());
+        QVERIFY(!w.isV2LayoutModified());
+        QCOMPARE(readBytes(file), original + "\n");
+        BlueprintV2LayoutStore store;
+        BlueprintV2Layout layout;
+        QString error;
+        bool found = false;
+        QVERIFY(store.open(file, layout, found, error) && found);
+        QCOMPARE(layout.positions.value("start"), start);
+        QCOMPARE(layout.positions.contains("compute"), !firstSave);
+        if (!firstSave)
+            QCOMPARE(layout.positions.value("compute"), compute);
+
+        if (undoDeletion) {
+            w.undoV2();
+            QVERIFY(!w.isV2SemanticModified());
+            QCOMPARE(w.v2View()->nodePosition(1), beforeDeletion);
+            QCOMPARE(w.isV2LayoutModified(), movedAgain);
+            if (movedAgain) {
+                PromptDriver cancel({QMessageBox::RejectRole});
+                QVERIFY(!w.close());
+                QCOMPARE(cancel.seen, 1);
+                QVERIFY(w.saveV2Layout());
+                QVERIFY(!w.isV2LayoutModified());
+                QVERIFY(store.open(file, layout, found, error) && found);
+                QCOMPARE(layout.positions.value("compute"), beforeDeletion);
+            }
+            return;
+        }
+
+        const auto firstLayout = readBytes(layoutFile);
+        if (followUp == "save-as") {
+            QVERIFY(w.saveProjectAs(target.path()));
+        } else {
+            writeBytes(file, original);
+            PromptDriver save({QMessageBox::AcceptRole});
+            QVERIFY(!w.close());
+            if (followUp == "layout-conflict")
+                writeBytes(layoutFile, firstLayout + "\n");
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 30000);
+        QVERIFY(saved.last().first().toBool());
+        QVERIFY(!w.isV2SemanticModified());
+        const auto destination = followUp == "save-as" ? target.filePath("blueprint.json") : file;
+        QCOMPARE(QJsonDocument::fromJson(readBytes(destination)).object()["nodes"].toArray().size(), 3);
+        if (followUp == "layout-conflict") {
+            QCOMPARE(readBytes(layoutFile), firstLayout + "\n");
+            QVERIFY(w.isVisible());
+            QVERIFY(w.isV2LayoutModified());
+            QVERIFY(!w.isV2LayoutWritable());
+            QVERIFY(w.v2View()->operationStatus().contains("layout changed on disk"));
+            QVERIFY(dragNode(w, 0, QPoint(45, 35)));
+            QVERIFY(w.v2View()->nodePosition(0) != start);
+            w.undoV2();
+            QCOMPARE(w.v2View()->nodePosition(0), start);
+            QVERIFY(w.isV2LayoutModified());
+            PromptDriver cancel({QMessageBox::RejectRole});
+            QVERIFY(!w.close());
+            QCOMPARE(cancel.seen, 1);
+            QCOMPARE(readBytes(layoutFile), firstLayout + "\n");
+            return;
+        }
+        if (followUp == "save-as")
+            QCOMPARE(readBytes(layoutFile), firstLayout);
+        else
+            QVERIFY(!w.isVisible());
+        QVERIFY(store.open(destination, layout, found, error) && found);
+        QCOMPARE(layout.positions.value("start"), start);
+        QVERIFY(!layout.positions.contains("compute"));
+    }
+
+    void saveAsPreservesLatestLayoutMovedDuringInFlightWriteAndRestoresOnReopen_data()
+    {
+        QTest::addColumn<bool>("holdNextDrag");
+        QTest::newRow("completed") << false;
+        QTest::newRow("still-dragging") << true;
+    }
+
     void saveAsPreservesLatestLayoutMovedDuringInFlightWriteAndRestoresOnReopen()
     {
         QTemporaryDir projectDir, targetDir;
@@ -1862,11 +2008,17 @@ private slots:
         w.show();
         QCoreApplication::processEvents();
 
+        QFETCH(bool, holdNextDrag);
+        QSignalSpy catalog(&w, &MainWindow::v2CatalogFinished);
+        QSignalSpy compiled(&w, &MainWindow::v2CompileFinished);
         QSignalSpy loaded(&w, &MainWindow::v2LoadFinished);
         w.openV2Project(projectDir.path(), editorTrustPath());
         QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 25000);
         QVERIFY(loaded.constFirst().at(0).toBool());
 
+        // Do not let a pending catalog or compile refresh cancel an unfinished drag.
+        if (holdNextDrag)
+            QTRY_VERIFY_WITH_TIMEOUT(!catalog.isEmpty() && !compiled.isEmpty(), 25000);
         QGraphicsView *graphics = w.v2View()->graphicsView();
         QGraphicsItem *item = nodeItemForIndex(graphics->scene(), 0);
         QVERIFY(item);
@@ -1897,7 +2049,22 @@ private slots:
         const QPointF movedPos = w.v2View()->nodePosition(0);
         QVERIFY(qAbs(movedPos.x() - beforePos.x()) > 1.0 || qAbs(movedPos.y() - beforePos.y()) > 1.0);
 
+        if (holdNextDrag) {
+            QMouseEvent secondPress(QEvent::MouseButtonPress, QPointF(end),
+                                    QPointF(graphics->viewport()->mapToGlobal(end)),
+                                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(graphics->viewport(), &secondPress);
+            QCOMPARE(graphics->scene()->mouseGrabberItem(), item);
+            const auto next = end + QPoint(40, 20);
+            QMouseEvent secondMove(QEvent::MouseMove, QPointF(next),
+                                   QPointF(graphics->viewport()->mapToGlobal(next)),
+                                   Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(graphics->viewport(), &secondMove);
+            QVERIFY(w.v2View()->nodePosition(0) != movedPos);
+        }
         QTRY_COMPARE_WITH_TIMEOUT(savedAs.size(), 1, 25000);
+        if (holdNextDrag)
+            QApplication::sendEvent(graphics->viewport(), &release);
         QVERIFY(savedAs.constFirst().at(0).toBool());
         QCOMPARE(w.projectDirectory(), QDir::cleanPath(QDir::fromNativeSeparators(targetDir.path())));
         QVERIFY(!w.isV2LayoutModified());

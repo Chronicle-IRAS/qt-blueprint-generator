@@ -89,6 +89,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 #ifdef Q_OS_WIN
@@ -1657,6 +1658,21 @@ QString v2FailureDetail(const QJsonObject &reply, const QString &error, bool tec
         text += "\n" + MainWindow::tr("Cleanup failed; inspect retained staging file: %1").arg(result["retainedTempPath"].toString());
     return text.trimmed();
 }
+QSet<QString> deletedLayoutNodes(const QJsonObject &baseline, const QJsonObject &draft)
+{
+    // A missing exported position can also mean an ambiguous ID. Check both
+    // documents, and only protect unique baseline IDs absent from the draft.
+    QHash<QString, int> counts;
+    for (const auto &node : baseline["readResult"].toObject()["nodes"].toArray())
+        ++counts[node.toObject()["nodeId"].toString()];
+    for (const auto &node : draft["readResult"].toObject()["nodes"].toArray())
+        counts.remove(node.toObject()["nodeId"].toString());
+    QSet<QString> deleted;
+    for (auto it = counts.cbegin(); it != counts.cend(); ++it)
+        if (!it.key().isEmpty() && it.value() == 1) deleted.insert(it.key());
+    return deleted;
+}
+
 struct SingleV2UnitInfo {
     QString unitId;
     QString targetId;
@@ -1840,6 +1856,13 @@ void MainWindow::applyV2HistoryState(const QJsonObject &reply, const QJsonArray 
         const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
         if (m_v2View) {
             m_v2View->setReply(reply.value(QStringLiteral("readResult")).toObject());
+            // Undo can restore the last drag, while the saved layout still
+            // holds the position from before that drag.
+            if (m_v2LayoutStore->hasRetainedPositions()
+                && m_v2LayoutStore->restoredPositionChanged(m_v2View->exportLayout())) {
+                m_v2LayoutDirty = true;
+                m_v2View->setLayoutModified(true);
+            }
             m_v2View->setOperationStatus({});
         }
     }
@@ -2289,11 +2312,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         const QString targetDir = m_pendingV2SaveAsDirectory;
         const QString expectedSource = m_pendingV2SaveAsSourceText;
         const QString expectedSha = m_pendingV2SaveAsExpectedSha256;
-        // Busy-state UI changes can resize the viewport without a user edit.
-        // Use the original view for a clean layout, but keep in-flight moves.
-        const BlueprintV2Layout capturedLayout = m_v2LayoutDirty
-            ? m_v2View->exportLayout() : m_pendingV2SaveAsLayout;
-        m_pendingV2SaveAsLayout = {};
+        const auto originalLayout = std::exchange(m_pendingV2SaveAsLayout, {});
         m_pendingV2SaveAsDirectory.clear();
         m_pendingV2SaveAsSourceText.clear();
         m_pendingV2SaveAsExpectedSha256.clear();
@@ -2314,6 +2333,10 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             && returnedResultSha == expectedSha;
         const bool success = transportOk && payloadMatches;
         if (success) {
+            // The scene rebuild cancels any unfinished drag. Copy the same
+            // committed positions, keeping moves released during the write.
+            m_v2View->cancelActiveDrag();
+            const auto capturedLayout = m_v2LayoutDirty ? m_v2View->exportLayout() : originalLayout;
             resetProjectGenerationContext();
             cancelV2Catalog();
             ++m_v2InteractionEpoch;
@@ -2430,6 +2453,18 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         auto resume = std::move(m_v2Resume);
         clearV2Resume();
         if (success) {
+            QString savedMessage = tr("Blueprint saved and verified.");
+            if (m_v2LayoutWritable && m_v2LayoutStore->hasRetainedPositions()
+                && !m_v2LayoutStore->commitDeletions(deletedLayoutNodes(m_v2Baseline, reply), m_v2LayoutErrorDetail)) {
+                // The blueprint is verified, but a competing layout writer
+                // must not be overwritten or silently dismissed on close.
+                m_v2LayoutWritable = false;
+                m_v2LayoutDirty = true;
+                // Undoing a later move cannot resolve this disk conflict.
+                m_v2View->setLayoutModified(true);
+                m_v2LayoutNotice = V2LayoutNotice::SaveFailed;
+                savedMessage += QLatin1Char(' ') + tr("Blueprint layout save failed: %1").arg(m_v2LayoutErrorDetail);
+            }
             m_v2Baseline = reply;
             m_v2Baseline["writable"] = true;
             m_v2Accepted = m_v2Baseline;
@@ -2446,7 +2481,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
                 const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
                 m_v2View->setReply(reply["readResult"].toObject());
             }
-            statusBar()->showMessage(tr("Blueprint saved and verified."));
+            statusBar()->showMessage(savedMessage);
         } else {
             const bool digestMismatch = transportVerified && !payloadMatches;
             m_v2Uncertain = outcome == BlueprintV2TransportOutcome::Unknown
@@ -2620,7 +2655,10 @@ bool MainWindow::saveV2LayoutInternal(bool bumpInteractionEpoch)
     }
     const BlueprintV2Layout layout = m_v2View->exportLayout();
     QString error;
-    if (!m_v2LayoutStore->save(layout, error)) {
+    const auto pendingDeletions = isV2SemanticModified()
+        ? deletedLayoutNodes(m_v2Baseline, m_v2Accepted) : QSet<QString>{};
+    if (!m_v2LayoutStore->save(layout, error, pendingDeletions,
+                               m_v2View->movedBeforeDeletion(pendingDeletions))) {
         m_v2LayoutWritable = false;
         m_v2LayoutDirty = true;
         m_v2LayoutNotice = V2LayoutNotice::SaveFailed;
@@ -3724,6 +3762,7 @@ bool MainWindow::saveProjectAs(const QString &directory)
     m_pendingV2SaveAsDirectory = normalizedProjectDirectory(directory);
     m_pendingV2SaveAsSourceText = acceptedSource;
     m_pendingV2SaveAsExpectedSha256 = WorkspaceIo::sha256(acceptedSource.toUtf8());
+    m_v2View->cancelActiveDrag();
     m_pendingV2SaveAsLayout = m_v2View->exportLayout();
     m_v2Operation = QStringLiteral("save-as");
     updateModePermissions();

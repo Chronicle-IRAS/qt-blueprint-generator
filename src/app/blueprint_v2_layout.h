@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QPointF>
+#include <QSet>
 #include <QString>
 
 // P1.2E — Blueprint v2 view-layout persistence.
@@ -59,7 +60,12 @@ public:
     // on-disk state must still match the open() baseline (compare-and-swap) and
     // a cooperating writer lock must be obtainable; any external create/edit/
     // delete since open() or any write failure closes the store again.
-    bool save(const BlueprintV2Layout &layout, QString &error);
+    // Until a draft deletion is committed, keep that node's last saved position.
+    bool save(BlueprintV2Layout layout, QString &error, const QSet<QString> &pendingDeletions = {},
+              const QSet<QString> &movedBeforeDeletion = {});
+    bool hasRetainedPositions() const { return !m_retainedPositions.isEmpty(); }
+    bool restoredPositionChanged(const BlueprintV2Layout &visible) const;
+    bool commitDeletions(const QSet<QString> &deleted, QString &error);
 
 private:
     QString m_layoutPath;
@@ -68,4 +74,5 @@ private:
     bool m_opened = false;
     bool m_baselineExists = false;
     QByteArray m_baseline;
+    QSet<QString> m_retainedPositions;
 };
