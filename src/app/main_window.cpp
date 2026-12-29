@@ -5013,6 +5013,34 @@ void MainWindow::startGeneration()
     generateNode(selectedV2NodeId());
 }
 
+void MainWindow::failGenerationPreflight(const QString &nodeId, const QString &message, bool clearCompiledPlan)
+{
+    // Local checks did not dispatch a request or open a cached review. Only
+    // a confirmed plan can carry its queue and retry target into this attempt.
+    m_generationNodeId = nodeId;
+    m_generationLastFromCache = false;
+    m_generationLastDispatched = false;
+    m_generationCompletedCount = m_plan ? m_plan->total - int(m_plan->remaining.size()) : 0;
+    m_generationTotalCount = m_plan ? m_plan->total : 1;
+    if (!m_plan) {
+        m_retryContext.reset();
+        m_generationActiveModel.clear();
+        m_generationActiveOrigin.clear();
+    }
+    m_generationProgress->setState({}); // Clear the previous request's elapsed time and transfer trace.
+    if (clearCompiledPlan) {
+        invalidateV2GenerationContext(message, /*clearCompiledPlan=*/true, /*showFeedback=*/true);
+        return;
+    }
+    m_v2LastGenerationError = message;
+    m_generationUiPhase = GenerationController::Phase::Failed;
+    m_generationProgressDetail = GenerationController::sanitizeSafeText(message);
+    m_generationProgressDismissed = false;
+    statusBar()->showMessage(message);
+    if (m_v2View) m_v2View->setOperationStatus(message);
+    updateGenerationUi();
+}
+
 void MainWindow::generateNode(const QString &nodeId)
 {
     if (!m_v2Mode || isOfflineContext(m_workspacePathEdit->text()))
@@ -5022,43 +5050,25 @@ void MainWindow::generateNode(const QString &nodeId)
         return;
     if (m_v2Uncertain) {
         const QString message = tr("Save outcome unknown. Inspect the file and explicitly reload before generating.");
-        m_v2LastGenerationError = message;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = message;
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(message);
-        m_v2View->setOperationStatus(message);
-        updateGenerationUi();
+        failGenerationPreflight(nodeId, message);
         return;
     }
     if (isV2SemanticModified()) {
         const QString message = tr("Save Blueprint semantic changes before generating.");
-        m_v2LastGenerationError = message;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = message;
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(message);
-        m_v2View->setOperationStatus(message);
-        updateGenerationUi();
+        failGenerationPreflight(nodeId, message);
         return;
     }
     if (!canUseV2BuildExport()) {
         const QString message = m_v2CompileError.isEmpty()
             ? tr("Blueprint cannot generate until compilation succeeds.")
             : tr("Blueprint cannot generate: %1").arg(compileHint());
-        m_v2LastGenerationError = message;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = message;
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(message);
-        m_v2View->setOperationStatus(message);
-        updateGenerationUi();
+        failGenerationPreflight(nodeId, message);
         return;
     }
     const auto compiled = *m_v2CompileContext;
     QString diskError;
     if (!verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText, compiled.sourceSha256, &diskError)) {
-        invalidateV2GenerationContext(diskError, /*clearCompiledPlan=*/true, /*showFeedback=*/true);
+        failGenerationPreflight(nodeId, diskError, /*clearCompiledPlan=*/true);
         return;
     }
     if (nodeId.isEmpty())
@@ -5133,13 +5143,7 @@ void MainWindow::generateNode(const QString &nodeId)
         }
     }
     if (!validPath || !pathError.isEmpty()) {
-        m_v2LastGenerationError = pathError;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = GenerationController::sanitizeSafeText(pathError);
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(pathError);
-        m_v2View->setOperationStatus(pathError);
-        updateGenerationUi();
+        failGenerationPreflight(nodeId, pathError);
         return;
     }
     QString reuseDetail;
@@ -5147,43 +5151,18 @@ void MainWindow::generateNode(const QString &nodeId)
     if (pendingReuse == PendingReviewReuse::Damaged) {
         const QString message = tr("Existing review record for %1 is incomplete (%2). Resume review or reject it before generating.")
                                     .arg(nodeId, reuseDetail);
-        m_v2LastGenerationError = message;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = GenerationController::sanitizeSafeText(message);
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(message);
-        m_v2View->setOperationStatus(message);
-        updateGenerationUi();
+        failGenerationPreflight(nodeId, message);
         return;
     }
     if (pendingReuse == PendingReviewReuse::Reusable) {
-        // Reuse the persisted review record: no provider request and no new charge.
-        const auto provider = m_plan ? m_plan->provider : AiProviderSettings::load(QSettings());
-        m_v2LastGenerationError.clear();
-        m_v2View->setOperationStatus({});
-        m_generationNodeId = nodeId;
-        m_generationProgressDismissed = false;
-        m_generationProgressDetail = tr("Reused existing review record for %1 (no provider request sent).").arg(nodeId);
-        m_generationCompletedCount = m_plan ? m_plan->total - int(m_plan->remaining.size()) : 0;
-        m_generationTotalCount = m_plan ? m_plan->total : 1;
-        m_generationActiveModel = provider.model;
-        m_generationActiveOrigin = provider.displayOrigin();
-        m_generationLastFromCache = true;
-        m_generationLastDispatched = false;
-        m_generationUiPhase = GenerationController::Phase::Reviewing;
-        if (!m_plan) {
-            m_retryContext = RetryContext{QStringList{nodeId}, workspace, identity, provider,
-                                          compiled.projectEpoch, compiled.documentEpoch, compiled.semanticEpoch,
-                                          0, 1, false};
-        }
-        resumeReview(nodeId, /*example=*/false, provider);
-        if (!m_reviewDialog) {
-            m_generationLastFromCache = false;
-            m_generationUiPhase = GenerationController::Phase::Failed;
-            if (!m_v2LastGenerationError.isEmpty())
-                m_generationProgressDetail = GenerationController::sanitizeSafeText(m_v2LastGenerationError);
-        }
-        updateGenerationUi();
+        // Only the plan dialog showed the provider. A direct cache hit must
+        // still confirm the destination before sending review feedback.
+        resumeReview(nodeId, /*example=*/false, m_plan ? std::optional{m_plan->provider} : std::nullopt);
+        return;
+    }
+    const auto provider = m_plan ? m_plan->provider : AiProviderSettings::load(QSettings());
+    if (!provider.validate()) {
+        failGenerationPreflight(nodeId, tr("AI provider settings are invalid."));
         return;
     }
     // Before the first generation only the blueprint belongs to this project.
@@ -5193,13 +5172,7 @@ void MainWindow::generateNode(const QString &nodeId)
     const bool legacy = existing && WorkspaceIo::loadManifestSnapshot(workspace, manifest, nullptr)
         && manifest.value("version") == 1;
     if (!snapshotProject(existing && !legacy ? workspace : QString(), tr("Before generation"), &pathError)) {
-        m_v2LastGenerationError = pathError;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = GenerationController::sanitizeSafeText(pathError);
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(pathError);
-        m_v2View->setOperationStatus(pathError);
-        updateGenerationUi();
+        failGenerationPreflight(nodeId, pathError);
         return;
     }
     m_v2LastGenerationError.clear();
@@ -5223,7 +5196,7 @@ void MainWindow::generateNode(const QString &nodeId)
     session.unitIrSha256 = compiled.unitIrSha256;
     session.workspace = normalizedProjectDirectory(workspace);
     session.nodeId = nodeId;
-    session.provider = m_plan ? m_plan->provider : AiProviderSettings::load(QSettings());
+    session.provider = provider;
     m_v2ActiveGeneration = session;
     updateV2BlueprintWatcher();
 
@@ -5410,15 +5383,14 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
         m_generationNodeId = v2Session.nodeId;
         m_generationActiveModel = v2Session.provider.model;
         m_generationActiveOrigin = v2Session.provider.displayOrigin();
-        if (!m_plan && m_generationTotalCount <= 0) {
+        // A standalone review owns its retry target, even after a different request was cancelled.
+        // Only an active plan can carry progress and remaining modules across reviews.
+        if (!m_plan) {
             m_generationTotalCount = 1;
             m_generationCompletedCount = 0;
-        }
-        if (!m_retryContext) {
             m_retryContext = RetryContext{QStringList{v2Session.nodeId}, workspace, reviewIdentity,
                                           v2Session.provider, v2Session.projectEpoch,
-                                          v2Session.documentEpoch, v2Session.semanticEpoch,
-                                          m_generationCompletedCount, qMax(1, m_generationTotalCount), false};
+                                          v2Session.documentEpoch, v2Session.semanticEpoch, 0, 1, false};
         }
     }
     auto reviewGuard = [owner, activeV2 = v2Session](QString *error) -> bool {
@@ -5500,40 +5472,29 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
         || m_generationController->state() == GenerationController::State::Generating) {
         return;
     }
-    const auto failV2 = [this](const QString &message) {
-        m_v2LastGenerationError = message;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = GenerationController::sanitizeSafeText(message);
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(message);
-        if (m_v2View) {
-            m_v2View->setOperationStatus(message);
-        }
-        updateGenerationUi();
-    };
+    const QString nodeId = requestedNode.isEmpty() ? selectedV2NodeId() : requestedNode;
     if (m_v2Uncertain) {
-        failV2(tr("Save outcome unknown. Inspect the file and explicitly reload before resuming review."));
+        failGenerationPreflight(nodeId, tr("Save outcome unknown. Inspect the file and explicitly reload before resuming review."));
         return;
     }
     if (isV2SemanticModified()) {
-        failV2(tr("Save Blueprint semantic changes before resuming review."));
+        failGenerationPreflight(nodeId, tr("Save Blueprint semantic changes before resuming review."));
         return;
     }
     if (!canUseV2BuildExport()) {
         const QString message = m_v2CompileError.isEmpty()
             ? tr("Blueprint cannot resume review until compilation succeeds.")
             : tr("Blueprint cannot resume review: %1").arg(compileHint());
-        failV2(message);
+        failGenerationPreflight(nodeId, message);
         return;
     }
     const auto compiled = *m_v2CompileContext;
     QString diskError;
     if (!verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText,
                                         compiled.sourceSha256, &diskError)) {
-        invalidateV2GenerationContext(diskError, /*clearCompiledPlan=*/true, /*showFeedback=*/true);
+        failGenerationPreflight(nodeId, diskError, /*clearCompiledPlan=*/true);
         return;
     }
-    const QString nodeId = requestedNode.isEmpty() ? selectedV2NodeId() : requestedNode;
     if (nodeId.isEmpty() || (example &&
         (m_exampleWorkspace.isEmpty() || QDir(m_workspacePathEdit->text()) != QDir(m_exampleWorkspace)
          || !EditorExample::matchesSourceDigest(compiled.sourceSha256)))) {
@@ -5543,18 +5504,18 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
     QString pathError;
     if (!validateWorkspacePath(workspace, /*mustExist=*/true, compiled.directory,
                               compiled.canonicalDirectory, &pathError)) {
-        failV2(pathError);
+        failGenerationPreflight(nodeId, pathError);
         return;
     }
     QString workspaceError;
     if (!verifyV2GeneratedWorkspace(workspace, compiled.document, &workspaceError)) {
-        failV2(workspaceError);
+        failGenerationPreflight(nodeId, workspaceError);
         return;
     }
     QString loadError;
     auto loaded = ReviewStore::loadLatest(workspace, nodeId, &loadError);
     if (!loaded) {
-        failV2(loadError.isEmpty()
+        failGenerationPreflight(nodeId, loadError.isEmpty()
                    ? tr("No saved review found for the selected node in this workspace.")
                    : tr("Cannot open saved review: %1").arg(loadError));
         return;
@@ -5564,7 +5525,7 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
         compiled.coreIrSha256, compiled.unitIrSha256);
     if (loaded->versions.isEmpty() || loaded->sourceIdentity != expectedIdentity
         || (example && loaded->versions.last().generationId != QStringLiteral("example_") + nodeId)) {
-        failV2(tr("Saved review does not match the current Blueprint source."));
+        failGenerationPreflight(nodeId, tr("Saved review does not match the current Blueprint source."));
         return;
     }
     V2GenerationSession session;
@@ -5593,6 +5554,7 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
     }
     m_generationNodeId = nodeId;
     m_generationSnapshot = compiled.document;
+    m_generationProgressDetail = tr("Reused existing review record for %1 (no provider request sent).").arg(nodeId);
     m_generationLastFromCache = true;
     m_generationLastDispatched = false;
     openReviewDialog(m_generationSnapshot, workspace, ProjectScaffolder::Mode::LinearRuntime,
@@ -6022,11 +5984,13 @@ void MainWindow::updateGenerationUi()
             if (!m_v2LastGenerationError.isEmpty() && state != GenerationController::State::Generating) {
                 status = tr("Failed: %1").arg(m_v2LastGenerationError);
                 tooltip = m_v2LastGenerationError;
-            } else if (!offline && state == GenerationController::State::Failed) {
+            } else if (!offline && state == GenerationController::State::Failed
+                       && m_generationUiPhase == GenerationController::Phase::Failed) {
                 status = tr("Failed: %1").arg(m_generationController->errorMessage());
                 if (!m_generationNodeId.isEmpty())
                     status = tr("%1: %2").arg(m_generationNodeId, status);
-            } else if (!offline && state == GenerationController::State::Cancelled) {
+            } else if (!offline && state == GenerationController::State::Cancelled
+                       && m_generationUiPhase == GenerationController::Phase::Cancelled) {
                 status = tr("Cancelled");
                 if (!m_generationNodeId.isEmpty())
                     status = tr("%1: %2").arg(m_generationNodeId, status);

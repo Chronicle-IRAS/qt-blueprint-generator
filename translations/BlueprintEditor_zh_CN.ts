@@ -665,6 +665,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Updated review session could not be loaded.</source><translation>无法加载更新后的审阅会话。</translation></message>
         <message><source>Close candidate review</source><translation>关闭候选审核</translation></message>
         <message><source>Reject all remaining candidates and close? Accepted files will be retained.</source><translation>拒绝所有剩余候选并关闭吗？已经接受的文件会保留。</translation></message>
+        <message><source>Select a single range of consecutive candidate lines to add a comment.</source><translation>请选择一段连续的候选代码行再添加批注。</translation></message>
     </context>
     <context>
         <name>EditorExample</name>

@@ -12,6 +12,7 @@
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDir>
@@ -552,6 +553,139 @@ private slots:
         QCOMPARE(table->item(0, 0)->text(), QStringLiteral("1"));
         widget.setDiff({}, {});
         QVERIFY(!table->isColumnHidden(0) && !table->isColumnHidden(1));
+    }
+
+    void invalidDiffSelectionDoesNotReuseACommentRange()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto doc = makeSchema1Blueprint();
+        QVERIFY(ProjectScaffolder::create(doc, dir.path()));
+        auto candidate = makeV1Candidate();
+        candidate.files[0].content = QStringLiteral("one\ntwo\nthree\nfour\n");
+        QVERIFY(writeBytes(dir.filePath("generated-project/" + kWorkerPath), "one\nremoved\ntwo\nthree\nfour\n"));
+        QVERIFY(GenerationService::persistCandidate(dir.path(), "current", candidate, "fake", "prompt"));
+        auto session = ReviewStore::openInitial(dir.path(), "current", candidate, "identity");
+        QVERIFY(session);
+        CandidateReviewDialog::ReviewIntegration integration;
+        integration.session = *session;
+        CandidateReviewDialog dialog(doc, dir.path(), std::move(integration));
+        dialog.show();
+
+        auto *diff = dialog.findChild<ReviewDiffWidget *>("reviewDiffView");
+        auto *table = dialog.findChild<QTableWidget *>("reviewDiffTable");
+        auto *input = dialog.findChild<QPlainTextEdit *>("commentTextEdit");
+        auto *add = dialog.findChild<QPushButton *>("addCommentButton");
+        auto *start = dialog.findChild<QSpinBox *>("commentStartLineSpin");
+        auto *end = dialog.findChild<QSpinBox *>("commentEndLineSpin");
+        auto *anchor = dialog.findChild<QLabel *>("reviewAnchorLabel");
+        auto *refresh = dialog.findChild<QPushButton *>("refreshPreviewButton");
+        QVERIFY(diff && table && input && add && start && end && anchor && refresh);
+        QCOMPARE(table->rowCount(), 5);
+        auto click = [&](int row, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+            table->scrollToItem(table->item(row, 1));
+            QTest::mouseClick(table->viewport(), Qt::LeftButton, modifiers,
+                              table->visualItemRect(table->item(row, 1)).center());
+        };
+
+        // A removal can also be the very first click, before a valid selection.
+        click(1);
+        QCOMPARE(diff->selectedCandidateLines(), std::make_pair(0, 0));
+        QVERIFY(input->isReadOnly() && !add->isEnabled());
+        click(4);
+        QCOMPARE(start->value(), 4);
+        click(1);
+        QVERIFY(input->isReadOnly() && !add->isEnabled());
+        QVERIFY(!anchor->text().contains("L4"));
+        answerNextMessageBox(QMessageBox::Yes);
+        refresh->click();
+        QVERIFY(input->isReadOnly() && !add->isEnabled());
+        QCOMPARE(start->value(), 0);
+        QCOMPARE(end->value(), 0);
+        QTest::keyClicks(input, "not on line four");
+        QVERIFY(input->toPlainText().isEmpty());
+
+        // A single stored range must not include unselected candidate lines.
+        click(0);
+        click(4, Qt::ControlModifier);
+        QCOMPARE(table->selectionModel()->selectedRows().size(), 2);
+        QCOMPARE(diff->selectedCandidateLines(), std::make_pair(0, 0));
+        QVERIFY(input->isReadOnly() && !add->isEnabled());
+        end->setValue(2);
+        QCOMPARE(diff->selectedCandidateLines(), std::make_pair(2, 2));
+        QVERIFY(!input->isReadOnly() && add->isEnabled());
+
+        // The removed row between candidate lines 1 and 2 is not a gap.
+        click(0);
+        click(2, Qt::ControlModifier);
+        QCOMPARE(diff->selectedCandidateLines(), std::make_pair(1, 2));
+        QTest::keyClicks(input, "keep this range");
+        click(1);
+        QVERIFY(!input->isReadOnly() && add->isEnabled());
+        add->click();
+        QVERIFY(input->isReadOnly() && !add->isEnabled());
+        QVERIFY(dialog.close());
+        const auto saved = ReviewStore::loadLatest(dir.path(), "logic");
+        QVERIFY(saved);
+        QCOMPARE(saved->comments.size(), 1);
+        QCOMPARE(saved->comments.first().anchor.firstLine, 1);
+        QCOMPARE(saved->comments.first().anchor.lastLine, 2);
+        QCOMPARE(saved->comments.first().text, QStringLiteral("keep this range"));
+    }
+
+    void cancellingCommentEditCannotConfirmRegeneration()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto doc = makeSchema1Blueprint();
+        const auto candidate = makeV1Candidate();
+        QVERIFY(ProjectScaffolder::create(doc, dir.path()));
+        QVERIFY(GenerationService::persistCandidate(dir.path(), "current", candidate, "fake", "prompt"));
+        auto session = ReviewStore::openInitial(dir.path(), "current", candidate, "identity");
+        QVERIFY(session);
+        int requests = 0;
+        CandidateReviewDialog::ReviewIntegration integration;
+        integration.session = *session;
+        integration.requireProviderConfirmation = true;
+        integration.providerModel = "example";
+        integration.providerOrigin = "https://example.invalid";
+        integration.regenerate = [&](const ReviewSession &, QString *) { ++requests; return true; };
+        integration.cancelRegenerate = [] {};
+        CandidateReviewDialog dialog(doc, dir.path(), std::move(integration));
+        dialog.show();
+        auto *input = dialog.findChild<QPlainTextEdit *>("commentTextEdit");
+        auto *comments = dialog.findChild<QListWidget *>("reviewCommentsList");
+        auto *add = dialog.findChild<QPushButton *>("addCommentButton");
+        auto *edit = dialog.findChild<QPushButton *>("editCommentButton");
+        auto *cancel = dialog.findChild<QPushButton *>("cancelCommentEditButton");
+        auto *confirm = dialog.findChild<QCheckBox *>("reviewProviderConfirmation");
+        auto *submit = dialog.findChild<QPushButton *>("submitReviewButton");
+        QVERIFY(input && comments && add && edit && cancel && confirm && submit);
+        QVERIFY(!confirm->isVisible());
+        input->setPlainText("Please review this line");
+        add->click();
+        comments->setCurrentRow(0);
+        edit->click();
+        QCoreApplication::processEvents();
+        QVERIFY(cancel->isVisible() && cancel->isEnabled());
+        QVERIFY(!confirm->isVisible() || !confirm->isEnabled());
+        QSignalSpy toggles(confirm, &QCheckBox::toggled);
+        const QRect cancelArea(cancel->mapToGlobal(QPoint()), cancel->size());
+        const QPoint position = cancelArea.center();
+        QTest::mouseClick(cancel, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QVERIFY(confirm->isVisible() && confirm->isEnabled());
+        if (auto *target = dialog.childAt(dialog.mapFromGlobal(position)))
+            QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier, target->mapFromGlobal(position));
+        QCOMPARE(toggles.size(), 0);
+        QVERIFY(!cancelArea.intersects(QRect(confirm->mapToGlobal(QPoint()), confirm->size())));
+        QVERIFY(!confirm->isChecked() && !submit->isEnabled());
+        QCOMPARE(requests, 0);
+
+        confirm->click();
+        QVERIFY(submit->isEnabled());
+        submit->click();
+        QCOMPARE(requests, 1);
     }
 
     void unsavedCommentKeepsAnchorAndSurvivesFailedClose()

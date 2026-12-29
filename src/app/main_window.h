@@ -340,6 +340,7 @@ private:
     void appendBuildLog(const QString &text);
     void startGeneration();
     void generateNode(const QString &nodeId);
+    void failGenerationPreflight(const QString &nodeId, const QString &message, bool clearCompiledPlan = false);
     void resumeReview(const QString &requestedNode = {}, bool example = false,
                       std::optional<AiProviderSettings> plannedProvider = {});
     void openReviewDialog(const BlueprintDocument &snapshot,
