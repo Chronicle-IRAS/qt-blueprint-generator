@@ -631,6 +631,59 @@ private slots:
         QCOMPARE(step1.value(QStringLiteral("edgeIds")).toArray(), QJsonArray{});
     }
 
+    void findShortcutsRespectInputMethodComposition()
+    {
+        const auto left = makeNodeData("left", "main", "org.blueprint.qt/logic-module", {}, {{"name", "温度上限"}});
+        const auto right = makeNodeData("right", "main", "org.blueprint.qt/logic-module", {}, {{"name", "温度下限"}});
+        BlueprintV2View view;
+        view.resize(960, 640);
+        view.show();
+        view.activateWindow();
+        view.openDocument(makeReadResult({left, right}, {}), nullptr);
+        auto *query = view.findChild<QLineEdit *>("v2FindNodeEdit");
+        QVERIFY(query);
+        auto *canvas = view.graphicsView();
+        canvas->setFocus();
+        QTRY_VERIFY(canvas->hasFocus());
+        QTest::keyClick(canvas, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(query->hasFocus());
+        query->setText(QStringLiteral("温"));
+        QCOMPARE(view.selectedSourceIndex(), 0);
+
+        const auto compose = [query] {
+            QInputMethodEvent composing("du", {});
+            QApplication::sendEvent(query, &composing);
+        };
+        compose();
+        QTest::keyClick(query, Qt::Key_Return);
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        QTest::keyClick(query, Qt::Key_Enter, Qt::ShiftModifier | Qt::KeypadModifier);
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        QTest::keyClick(query, Qt::Key_Escape);
+        QVERIFY(query->isVisible() && query->hasFocus());
+
+        QInputMethodEvent commit;
+        commit.setCommitString(QStringLiteral("度"));
+        QApplication::sendEvent(query, &commit);
+        QCOMPARE(query->text(), QStringLiteral("温度"));
+        QTest::keyClick(query, Qt::Key_Return);
+        QCOMPARE(view.selectedSourceIndex(), 1);
+
+        compose();
+        QInputMethodEvent cancel;
+        QApplication::sendEvent(query, &cancel);
+        QTest::keyClick(query, Qt::Key_Return, Qt::ShiftModifier);
+        QCOMPARE(view.selectedSourceIndex(), 0);
+
+        compose();
+        canvas->setFocus();
+        QVERIFY(canvas->hasFocus());
+        query->setFocus();
+        QTest::keyClick(query, Qt::Key_Escape);
+        QVERIFY(!query->isVisible() && canvas->hasFocus());
+        QVERIFY(!view.isLayoutModified());
+    }
+
     void findCanvasNodesByNameIdAndTypeWithoutEditing()
     {
         const auto first = makeNodeData("left", "main", "org.blueprint.qt/logic-module", {}, {{"name", "Producer"}});
@@ -1037,6 +1090,72 @@ private slots:
                  QStringLiteral("org.blueprint.qt/ui-page"));
     }
 
+    void pendingAddRespectsSearchFocus_data()
+    {
+        QTest::addColumn<QString>("field");
+        QTest::newRow("normal-add") << QString();
+        QTest::newRow("library-search") << QStringLiteral("v2NodeLibrarySearchEdit");
+        QTest::newRow("canvas-find") << QStringLiteral("v2FindNodeEdit");
+    }
+
+    void pendingAddRespectsSearchFocus()
+    {
+        QFETCH(QString, field);
+        BlueprintV2View view;
+        view.resize(1200, 760);
+        view.show();
+        view.activateWindow();
+        view.openDocument(makeReadResult({}, {}));
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditState(true, false);
+        view.setEditorState(true, false, false);
+        auto *library = view.findChild<QLineEdit *>("v2NodeLibrarySearchEdit");
+        auto *add = view.findChild<QPushButton *>("v2AddNodeButton");
+        QVERIFY(library && add);
+        library->setFocus();
+        QTRY_VERIFY(library->hasFocus());
+        QTest::keyClicks(library, "logic");
+        QSignalSpy edits(&view, &BlueprintV2View::topologyRequested);
+        QTest::mouseClick(add, Qt::LeftButton);
+        QCOMPARE(edits.size(), 1);
+        const auto edit = edits.takeFirst().first().toJsonArray().first().toObject();
+        auto node = makeSampleReadResult()["document"].toObject()["nodes"].toArray().at(1).toObject();
+        node["id"] = edit["nodeId"];
+
+        view.setEditState(true, true);
+        view.setEditorState(false, false, false);
+        QLineEdit *search = nullptr;
+        if (!field.isEmpty()) {
+            search = view.findChild<QLineEdit *>(field);
+            QVERIFY(search);
+            if (search != library) {
+                auto *find = view.findChild<QToolButton *>("v2FindNodeButton");
+                QVERIFY(find);
+                QTest::mouseClick(find, Qt::LeftButton);
+            }
+            QTest::mouseClick(search, Qt::LeftButton);
+            QTRY_VERIFY(search->hasFocus());
+            search->selectAll();
+            QTest::keyClicks(search, "next");
+        }
+        view.setReply(makeReadResult({node}, {}));
+        view.setEditState(true, false);
+        view.setEditorState(true, true, false);
+        QCoreApplication::processEvents();
+        QCOMPARE(view.selectedSourceIndex(), 0);
+        if (!search) {
+            QVERIFY(view.graphicsView()->hasFocus());
+            return;
+        }
+
+        // Route the key to the widget that would actually receive it after the reply.
+        QVERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Backspace);
+        QVERIFY(edits.isEmpty());
+        QVERIFY(search->hasFocus());
+        QCOMPARE(search->text(), QStringLiteral("nex"));
+    }
+
     void longCardTextStaysInsideCardAndKeepsPortLabels()
     {
         BlueprintV2View view;
@@ -1425,6 +1544,59 @@ private slots:
         QVERIFY(portDragPreviewItem(gv->scene()) == nullptr);
         QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, outVp);
         QCOMPARE(topoSpy.size(), 2);
+    }
+
+    void portDragRespectsOverlappingCards()
+    {
+        BlueprintV2View view;
+        view.resize(1200, 760);
+        view.show();
+        const auto nodes = makeSampleReadResult()["document"].toObject()["nodes"].toArray();
+        BlueprintV2Layout layout;
+        layout.positions = {{"start", {0, 0}}, {"compute", {540, 0}}, {"result", {420, 0}}};
+        layout.center = QPointF(380, 130);
+        layout.zoom = 1.0;
+        view.openDocument(makeReadResult({nodes.at(0), nodes.at(1), nodes.at(2)}, {}), &layout);
+        view.setEditorState(true, false, false);
+        QCoreApplication::processEvents();
+        auto *gv = view.graphicsView();
+        auto *start = nodeItemForIndex(gv->scene(), 0);
+        auto *back = nodeItemForIndex(gv->scene(), 1);
+        auto *front = nodeItemForIndex(gv->scene(), 2);
+        QVERIFY(start && back && front);
+        const auto output = gv->mapFromScene(start->mapToScene(start->rect().width(), expectedPortY(0)));
+        const auto input = gv->mapFromScene(back->mapToScene(0, expectedPortY(0)));
+        const auto outer = gv->mapFromScene(front->mapToScene(-13, expectedPortY(0)));
+        QVERIFY(gv->viewport()->rect().contains(output));
+        QVERIFY(gv->viewport()->rect().contains(input));
+        auto *hit = gv->itemAt(input);
+        while (hit && hit->parentItem()) hit = hit->parentItem();
+        QCOMPARE(hit, front);
+
+        QSignalSpy edits(&view, &BlueprintV2View::topologyRequested);
+        const auto drag = [&](QPoint target, Qt::PenStyle style) {
+            QTest::mousePress(gv->viewport(), Qt::LeftButton, Qt::NoModifier, output);
+            sendHeldMouseMove(gv, target, Qt::LeftButton);
+            auto *preview = portDragPreviewItem(gv->scene());
+            QVERIFY(preview);
+            const auto pen = preview->pen().style();
+            QTest::mouseRelease(gv->viewport(), Qt::LeftButton, Qt::NoModifier, target);
+            QCOMPARE(pen, style);
+            QVERIFY(!portDragPreviewItem(gv->scene()));
+        };
+        drag(input, Qt::DashLine);
+        QVERIFY(edits.isEmpty());
+        drag(outer, Qt::SolidLine);
+        QCOMPARE(edits.size(), 1);
+        const auto target = edits.takeFirst().first().toJsonArray().first().toObject()["to"].toObject();
+        QCOMPARE(target["nodeId"].toString(), QStringLiteral("result"));
+
+        // The transparent margin of the front card must not block the exposed input.
+        front->setPos(back->pos() + QPointF(8, 36));
+        drag(input, Qt::SolidLine);
+        QCOMPARE(edits.size(), 1);
+        const auto exposed = edits.first().first().toJsonArray().first().toObject()["to"].toObject();
+        QCOMPARE(exposed["nodeId"].toString(), QStringLiteral("compute"));
     }
 
     void portSuggestionsHighlightFreeMatchesAndExplainOtherPorts()
@@ -2728,6 +2900,64 @@ private slots:
         QCOMPARE(viewport->cursor().shape(), Qt::OpenHandCursor);
         QTest::keyRelease(gv, Qt::Key_Space);
         QCOMPARE(viewport->cursor().shape(), idle);
+    }
+
+    void keyboardContextMenuUsesSelectionInsteadOfPointer()
+    {
+        BlueprintV2View view;
+        view.resize(1200, 760);
+        view.show();
+        view.activateWindow();
+        view.openDocument(makeSampleReadResult());
+        view.setEditorCatalog(makeSampleCatalog(), "main");
+        view.setEditorState(true, false, false);
+        auto *gv = view.graphicsView();
+        gv->setFocus();
+        QTRY_VERIFY(gv->hasFocus());
+        auto *start = nodeItemForIndex(gv->scene(), 0);
+        auto *isolated = nodeItemForIndex(gv->scene(), 3);
+        auto *edge = edgeItemForId(gv->scene(), "e-start-compute");
+        QVERIFY(start && isolated && edge);
+        const auto invoke = [gv](const QString &action, const QPoint &pos) {
+            bool triggered = false;
+            PopupMenuDriver driver(action, triggered);
+            QContextMenuEvent event(QContextMenuEvent::Keyboard, pos, gv->viewport()->mapToGlobal(pos));
+            QApplication::sendEvent(gv->viewport(), &event);
+            return triggered;
+        };
+        QSignalSpy properties(&view, &BlueprintV2View::editPropertiesRequested);
+        QSignalSpy topology(&view, &BlueprintV2View::topologyRequested);
+        const QPoint overStart = gv->mapFromScene(start->sceneBoundingRect().center());
+        isolated->setSelected(true);
+        QVERIFY(invoke("v2EditPropertiesAction", overStart));
+        QCOMPARE(properties.size(), 1);
+        QCOMPARE(view.selectedSourceIndex(), 3);
+        QVERIFY(invoke("v2DeleteSelectionAction", overStart));
+        QCOMPARE(topology.size(), 1);
+        QCOMPARE(topology.takeFirst().first().toJsonArray().first().toObject()["nodeId"].toString(), "isolated");
+
+        edge->setSelected(true);
+        QVERIFY(!invoke("v2EditPropertiesAction", overStart));
+        QCOMPARE(view.selectedSourceIndex(), 3);
+        QCOMPARE(view.selectedEdgeIds(), QStringList{"e-start-compute"});
+        isolated->setSelected(false);
+        QVERIFY(!invoke("v2EditPropertiesAction", overStart));
+        QVERIFY(invoke("v2DeleteSelectionAction", overStart));
+        QCOMPARE(topology.size(), 1);
+        QCOMPARE(topology.takeFirst().first().toJsonArray().first().toObject()["edgeId"].toString(), "e-start-compute");
+
+        gv->scene()->clearSelection();
+        QVERIFY(!invoke("v2DeleteSelectionAction", overStart));
+        QVERIFY(!invoke("v2EditPropertiesAction", overStart));
+        QVERIFY(topology.isEmpty());
+
+        // The selected item can be outside the viewport after panning.
+        isolated->setSelected(true);
+        view.setViewportState(QPointF(8000, 8000), 1.0);
+        QVERIFY(!gv->viewport()->rect().contains(gv->mapFromScene(isolated->sceneBoundingRect().center())));
+        QVERIFY(invoke("v2EditPropertiesAction", gv->viewport()->rect().center()));
+        QCOMPARE(properties.size(), 2);
+        QCOMPARE(view.selectedSourceIndex(), 3);
     }
 
     void undoRedoShortcutsButtonsContextMenuAndPropertiesSignal()

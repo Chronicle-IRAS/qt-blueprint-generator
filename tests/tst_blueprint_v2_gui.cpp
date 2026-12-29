@@ -720,6 +720,53 @@ private slots:
    dialog.setPending(true);
    QVERIFY(!enabled->isEnabled() && !noteType->isEnabled() && !text->isEnabled());
  }
+ void rejectedPropertyPreviewKeepsDraftAndKeyboardFocus() {
+   const QJsonObject port{{"portIndex", 0}, {"portId", "out"}, {"value", "Output"}};
+   const QJsonObject node{{"sourceIndex", 0}, {"ports", QJsonArray{port}}};
+   const QJsonObject targets{{"projectName", "Demo"}, {"nodes", QJsonArray{node}}};
+   BlueprintV2EditDialog dialog(targets, 0, targets, {});
+   auto *field = dialog.findChild<QLineEdit *>("v2Port_0");
+   auto *apply = dialog.findChild<QPushButton *>("v2ApplyPreviewButton");
+   auto *buttons = dialog.findChild<QDialogButtonBox *>();
+   QVERIFY(field && apply && buttons);
+   QAbstractButton *cancel = nullptr;
+   for (auto *button : buttons->buttons())
+       if (buttons->buttonRole(button) == QDialogButtonBox::RejectRole) cancel = button;
+   QVERIFY(cancel);
+   QSignalSpy previews(&dialog, &BlueprintV2EditDialog::previewRequested);
+   connect(&dialog, &BlueprintV2EditDialog::previewRequested, &dialog, [&] { dialog.setPending(true); });
+   dialog.show();
+   dialog.activateWindow();
+   field->setText("Draft output");
+   const auto draft = dialog.deltaEdits();
+   QCOMPARE(draft.size(), 1);
+
+   // Disabling a focused Apply used to make Cancel the next default button.
+   apply->setFocus();
+   QTRY_VERIFY(apply->hasFocus());
+   QTest::mouseClick(apply, Qt::LeftButton);
+   QCOMPARE(previews.size(), 1);
+   QTest::keyClick(&dialog, Qt::Key_Escape);
+   QVERIFY(dialog.isVisible());
+   dialog.showError("Preview rejected");
+   QCOMPARE(dialog.deltaEdits(), draft);
+   QVERIFY(apply->hasFocus() && apply->isDefault());
+   QTest::keyClick(dialog.focusWidget(), Qt::Key_Return);
+   QCOMPARE(previews.size(), 2);
+   QVERIFY(dialog.isVisible() && !cancel->isEnabled());
+   dialog.showError("Preview rejected again");
+
+   // A keyboard submission from an editor should resume in the same editor.
+   field->setFocus();
+   QTest::keyClick(field, Qt::Key_Return);
+   QCOMPARE(previews.size(), 3);
+   dialog.showError("Preview rejected");
+   QVERIFY(field->hasFocus());
+   QCOMPARE(dialog.deltaEdits(), draft);
+   QVERIFY(cancel->isEnabled());
+   QTest::keyClick(field, Qt::Key_Escape);
+   QVERIFY(!dialog.isVisible());
+ }
  void unchangedTypedFieldsKeepPendingOperationsAndResetToOriginal() {
    const auto targets = [](const QString &literal) {
        const QJsonObject prop{{"property", "name"}, {"valueLiteral", literal}};
