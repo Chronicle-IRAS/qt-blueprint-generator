@@ -2,6 +2,7 @@
 #include "app/editor_example.h"
 #include "workspace/runtime_launcher.h"
 #include "app/blueprint_v2_reader.h"
+#include "app/blueprint_v2_project_dialog.h"
 #include "app/blueprint_v2_edit_dialog.h"
 #include "app/blueprint_v2_layout.h"
 #include "app/blueprint_v2_view.h"
@@ -155,12 +156,10 @@ QString v2GenerationProject(QTemporaryDir &project) {
     write(project.filePath(QStringLiteral("blueprint.json")), source);
     return project.path();
 }
-QJsonObject builtInLibraryRegistry() {
-    return QJsonDocument::fromJson(read(QStringLiteral(":/qt-editor-catalog/trust.json"))).object();
-}
-QByteArray builtInQtProjectSource() {
+QByteArray builtInQtProjectSource(const QString &bundlePath = BlueprintV2ProjectDialog::builtInBundlePath()) {
+    const auto registry = QJsonDocument::fromJson(read(bundlePath)).object();
     auto document = QJsonDocument::fromJson(read(v2GenerationFixture(QStringLiteral("blueprint.json")))).object();
-    document.insert(QStringLiteral("pluginLocks"), builtInLibraryRegistry().value(QStringLiteral("trustedLocks")));
+    document.insert(QStringLiteral("pluginLocks"), registry.value(QStringLiteral("trustedLocks")));
     return QJsonDocument(document).toJson();
 }
 void v2SelectSourceIndex(MainWindow &w, int sourceIndex) {
@@ -3174,13 +3173,21 @@ private slots:
    QVERIFY(!QFileInfo::exists(workspace.filePath(QStringLiteral("candidates"))));
    QVERIFY(w.isV2GenerationAvailable());
  }
+ void restoresBuiltInLibraryAcrossOpenSaveAsAndMove_data() {
+   QTest::addColumn<QString>("bundlePath");
+   QTest::addColumn<int>("nodeCount");
+   QTest::newRow("original") << BlueprintV2ProjectDialog::builtInBundlePath() << 4;
+   QTest::newRow("typed") << BlueprintV2ProjectDialog::pipelineBundlePath() << 17;
+ }
  void restoresBuiltInLibraryAcrossOpenSaveAsAndMove() {
+   QFETCH(QString, bundlePath);
+   QFETCH(int, nodeCount);
    QTemporaryDir parent, target, moved;
    QVERIFY(parent.isValid() && target.isValid() && moved.isValid());
    const QString projectDir = parent.filePath(QStringLiteral("Project"));
    QVERIFY(QDir().mkpath(projectDir));
    const QString blueprintPath = QDir(projectDir).filePath(QStringLiteral("blueprint.json"));
-   write(blueprintPath, builtInQtProjectSource());
+   write(blueprintPath, builtInQtProjectSource(bundlePath));
    // A project-referenced external path and a neighbouring JSON file must never be trusted.
    const QString wrongLibrary = parent.filePath(QStringLiteral("trust.json"));
    write(wrongLibrary, "not a trusted declaration");
@@ -3197,7 +3204,7 @@ private slots:
      w.openV2Project(projectDir);
      QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
      QVERIFY(loaded[0][0].toBool());
-     QTRY_VERIFY_WITH_TIMEOUT(w.v2CatalogNodes().size() == 4, 30000);
+     QTRY_VERIFY_WITH_TIMEOUT(w.v2CatalogNodes().size() == nodeCount, 30000);
      QVERIFY(w.findChild<QPushButton *>("v2EditValuesButton")->isEnabled());
      QVERIFY(!w.windowTitle().contains(QStringLiteral("read-only")));
      QVERIFY(!w.findChild<QAction *>("relocateNodeLibraryAction")->isVisible());
@@ -3225,7 +3232,7 @@ private slots:
      w.findChild<QAction *>("openV2ProjectAction")->trigger();
      QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
      QVERIFY(loaded[0][0].toBool());
-     QTRY_VERIFY_WITH_TIMEOUT(w.v2CatalogNodes().size() == 4, 30000);
+     QTRY_VERIFY_WITH_TIMEOUT(w.v2CatalogNodes().size() == nodeCount, 30000);
      QVERIFY(w.findChild<QPushButton *>("v2EditValuesButton")->isEnabled());
    }
    // Recent projects restore without reopening the library chooser.
@@ -3279,11 +3286,112 @@ private slots:
    reopened.openV2Project(movedDir);
    QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
    QVERIFY(loaded[0][0].toBool());
-   QTRY_VERIFY_WITH_TIMEOUT(reopened.v2CatalogNodes().size() == 4, 30000);
+   QTRY_VERIFY_WITH_TIMEOUT(reopened.v2CatalogNodes().size() == nodeCount, 30000);
    QVERIFY(reopened.findChild<QPushButton *>("v2EditValuesButton")->isEnabled());
    QVERIFY(reopened.v2AcceptedSourceText().contains(QStringLiteral("Restored project")));
    QVERIFY(reopened.v2AcceptedSourceText().contains(QStringLiteral("\"opaque\"")));
    QCOMPARE(read(blueprintPath), source);
+ }
+ void builtInDetectionRequiresEveryPluginLock() {
+   QTemporaryDir project, altered;
+   QVERIFY(project.isValid() && altered.isValid());
+   const auto source = builtInQtProjectSource(BlueprintV2ProjectDialog::pipelineBundlePath());
+   write(project.filePath("blueprint.json"), source);
+   auto document = QJsonDocument::fromJson(source).object();
+   const auto locks = document["pluginLocks"].toArray();
+   QCOMPARE(locks.size(), 2);
+   // Keep the real Qt pin in every case. It cannot stand in for the entire library.
+   const int core = locks[0].toObject()["pluginId"] == "org.blueprint.core" ? 0 : 1;
+   auto forged = locks[core].toObject();
+   QCOMPARE(forged["pluginId"].toString(), QStringLiteral("org.blueprint.core"));
+   forged["sha256"] = QString(64, '0');
+   auto extra = forged;
+   extra["pluginId"] = "org.example.extra";
+   const auto qt = locks[1 - core].toObject();
+
+   MainWindow w; configure(w); w.show();
+   QTimer::singleShot(0, &w, [&] {
+     auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+     QVERIFY(dialog);
+     auto dismiss = qScopeGuard([&] { dialog->reject(); });
+     auto *directory = dialog->findChild<QLineEdit *>("v2ProjectDirectoryEdit");
+     auto *builtIn = dialog->findChild<QCheckBox *>("useBuiltInLibrary");
+     auto *bundle = dialog->findChild<QLineEdit *>("v2TrustedBundleEdit");
+     QVERIFY(directory && builtIn && bundle);
+     for (const auto &other : {QJsonArray{qt, forged}, QJsonArray{qt}, QJsonArray{qt, qt},
+                               QJsonArray{qt, locks[core], extra}}) {
+       directory->setText(project.path());
+       QVERIFY(builtIn->isChecked());
+       document["pluginLocks"] = other;
+       write(altered.filePath("blueprint.json"), QJsonDocument(document).toJson());
+       directory->setText(altered.path());
+       QVERIFY(!builtIn->isChecked());
+       QVERIFY(bundle->isEnabled());
+     }
+     auto *status = dialog->findChild<QLabel *>("openProjectLibraryStatus");
+     QVERIFY(status);
+     document["pluginLocks"] = QStringLiteral("invalid");
+     write(altered.filePath("blueprint.json"), QJsonDocument(document).toJson());
+     for (const auto &invalid : {QString(), altered.filePath("missing"), altered.path()}) {
+       directory->setText(project.path());
+       QVERIFY(builtIn->isChecked());
+       directory->setText(invalid);
+       QVERIFY(!builtIn->isChecked());
+       QVERIFY(bundle->isEnabled());
+       QVERIFY(status->text().isEmpty());
+     }
+     // A manual choice supersedes the automatic check, even on the same project.
+     directory->setText(project.path());
+     builtIn->click();
+     builtIn->click();
+     directory->clear();
+     QVERIFY(builtIn->isChecked());
+     QVERIFY(!bundle->isEnabled());
+   });
+   w.findChild<QAction *>("openV2ProjectAction")->trigger();
+ }
+ void readOnlyOpenExplainsUnloadedBuiltInLibrary_data() {
+   QTest::addColumn<QString>("bundlePath");
+   QTest::newRow("typed") << BlueprintV2ProjectDialog::pipelineBundlePath();
+   QTest::newRow("original") << BlueprintV2ProjectDialog::builtInBundlePath();
+   QTest::newRow("external") << QString();
+ }
+ void readOnlyOpenExplainsUnloadedBuiltInLibrary() {
+   QFETCH(QString, bundlePath);
+   QTemporaryDir project;
+   QVERIFY(project.isValid());
+   const auto source = bundlePath.isEmpty() ? read(v2GenerationFixture("blueprint.json"))
+                                            : builtInQtProjectSource(bundlePath);
+   const auto path = project.filePath("blueprint.json");
+   write(path, source);
+   MainWindow w; configure(w); w.show();
+   QString onLoad;
+   connect(&w, &MainWindow::v2LoadFinished, &w, [&] { onLoad = w.v2View()->operationStatus(); });
+   QSignalSpy checked(&w, &MainWindow::v2CompileFinished);
+   QTimer::singleShot(0, &w, [&] {
+     auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+     QVERIFY(dialog);
+     auto dismiss = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
+     auto *directory = dialog->findChild<QLineEdit *>("v2ProjectDirectoryEdit");
+     auto *open = dialog->findChild<QPushButton *>("openReadOnlyProjectButton");
+     QVERIFY(directory && open);
+     directory->setText(project.path());
+     open->click();
+   });
+   w.findChild<QAction *>("openV2ProjectAction")->trigger();
+   QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 30000);
+   QVERIFY(!checked.first().first().toBool());
+   QVERIFY(w.windowTitle().contains("(read-only)"));
+   QVERIFY(!w.findChild<QPushButton *>("v2EditValuesButton")->isEnabled());
+   QVERIFY(!w.saveProject());
+   QVERIFY(w.v2CatalogNodes().isEmpty());
+   const auto expected = bundlePath.isEmpty() ? QStringLiteral("does not match")
+                                              : QStringLiteral("without loading the built-in node library");
+   const auto afterCheck = w.v2View()->operationStatus();
+   QVERIFY2(afterCheck.contains(expected), qPrintable(afterCheck));
+   QVERIFY2(onLoad.contains(expected), qPrintable(onLoad));
+   QVERIFY(w.findChild<QLabel *>("v2ReadOnlyBanner")->text().contains(expected));
+   QCOMPARE(read(path), source);
  }
  void missingOrMismatchedExternalLibraryOpensReadOnlyAndRelocates() {
    QTemporaryDir parent;

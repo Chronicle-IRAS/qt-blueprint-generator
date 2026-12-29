@@ -1412,6 +1412,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Blueprint updated. Check the canvas and save before generating code.</source><translation>蓝图已更新。请检查画布并保存，然后再生成代码。</translation></message>
         <message><source>Preview a draft, connections or local edits. No key is needed for local preview.</source><translation>预览草案、连线或局部改动。本地预览无需密钥。</translation></message>
         <message><source>Open a writable single-unit project and finish any pending operation first.</source><translation>请先打开一个可写的单单元工程，等待当前操作完成。</translation></message>
+        <message><source>Opened read-only without loading the built-in node library. Reopen the project with the built-in library to edit.</source><translation>工程已只读打开，未加载内置节点库。如需编辑，请使用内置节点库重新打开工程。</translation></message>
     </context>
     <context>
         <name>ProjectExporter</name>

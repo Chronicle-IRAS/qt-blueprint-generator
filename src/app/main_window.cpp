@@ -115,11 +115,8 @@ public:
     }
 };
 
-bool strictV2LockMatch(const QJsonArray &projectLocks, const QJsonArray &trustedLocks);
-QJsonObject builtInTrustedRegistry();
-bool readProjectPluginLocks(const QString &directory, QJsonArray &locks);
-bool projectMatchesBuiltInLibrary(const QString &directory);
 bool loadedContentMatchesRegistry(const QJsonObject &reply, const QJsonObject &registry);
+QString libraryReadOnlyHint(const QJsonObject &baseline, const QJsonObject &registry, const QString &fallback);
 
 QString normalizedProjectDirectory(const QString &directory)
 {
@@ -1964,7 +1961,9 @@ QString MainWindow::compileHint() const
 {
     if (m_v2CompileErrorCode.isEmpty() || m_v2CompileErrorCode == "SOURCE_CHANGED")
         return m_v2CompileError;
-    return projectHint(m_v2CompileErrorCode);
+    const auto hint = projectHint(m_v2CompileErrorCode);
+    return m_v2CompileErrorCode == "PLUGIN_UNTRUSTED"
+        ? libraryReadOnlyHint(m_v2Baseline, m_v2Registry, hint) : hint;
 }
 
 void MainWindow::showCheckStatus(const QString &message, bool guidance)
@@ -2561,14 +2560,15 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
         m_v2View->openDocument(reply["readResult"].toObject(),
                                (layoutOpened && layoutFound) ? &loadedLayout : nullptr);
     }
+    const QString libraryNotice = m_v2Baseline.value(QStringLiteral("libraryMismatch")).toBool()
+        ? libraryReadOnlyHint(m_v2Baseline, registry,
+              tr("Node library does not match this project. The project opened read-only; use Relocate node library to choose the matching trusted declaration file."))
+        : QString();
     if (!workspaceWarning.isEmpty()) {
-        const QString libraryNotice = m_v2Baseline.value(QStringLiteral("libraryMismatch")).toBool()
-            ? tr("Node library does not match this project. The project opened read-only; use Relocate node library to choose the matching trusted declaration file.")
-            : QString();
         m_v2View->setOperationStatus(libraryNotice.isEmpty()
             ? workspaceWarning : workspaceWarning + QLatin1Char('\n') + libraryNotice);
-    } else if (m_v2Baseline.value(QStringLiteral("libraryMismatch")).toBool()) {
-        m_v2View->setOperationStatus(tr("Node library does not match this project. The project opened read-only; use Relocate node library to choose the matching trusted declaration file."));
+    } else if (!libraryNotice.isEmpty()) {
+        m_v2View->setOperationStatus(libraryNotice);
     } else if (!m_exampleWorkspace.isEmpty()) {
         // Restored reviews need the identity from this load's successful compile.
         connect(this, &MainWindow::v2CompileFinished, this, [this, epoch = m_v2DocumentEpoch](bool ok) {
@@ -3199,19 +3199,36 @@ bool strictV2LockMatch(const QJsonArray &projectLocks, const QJsonArray &trusted
     return true;
 }
 
-QJsonObject builtInTrustedRegistry()
+QJsonObject matchingBuiltInRegistry(const QJsonArray &locks)
 {
-    static const QJsonObject registry = [] {
-        QFile file(BlueprintV2ProjectDialog::builtInBundlePath());
-        if (!file.open(QIODevice::ReadOnly)) return QJsonObject{};
-        const auto document = QJsonDocument::fromJson(file.readAll());
-        if (!document.isObject()) return QJsonObject{};
-        const auto object = document.object();
-        if (!object.value(QStringLiteral("descriptors")).isArray()
-            || !object.value(QStringLiteral("trustedLocks")).isArray()) return QJsonObject{};
-        return object;
+    if (locks.isEmpty()) return {};
+    // Auto-restore only an exact, complete match against an embedded catalog.
+    // A single matching Qt pin is insufficient, even for the default library.
+    static const QList<QJsonObject> registries = [] {
+        QList<QJsonObject> result;
+        for (const auto &path : {BlueprintV2ProjectDialog::pipelineBundlePath(),
+                                 BlueprintV2ProjectDialog::builtInBundlePath()}) {
+            QJsonObject registry;
+            if (readProjectRegistry(path, registry).isEmpty()) result.append(registry);
+        }
+        return result;
     }();
-    return registry;
+    for (const auto &registry : registries) {
+        if (strictV2LockMatch(locks, registry.value(QStringLiteral("trustedLocks")).toArray()))
+            return registry;
+    }
+    return {};
+}
+
+QString libraryReadOnlyHint(const QJsonObject &baseline, const QJsonObject &registry, const QString &fallback)
+{
+    // Read-only open intentionally skips the library. Use the loaded locks for
+    // guidance only, without changing the empty registry or granting edits.
+    if (!baseline["libraryMismatch"].toBool() || !registry["trustedLocks"].toArray().isEmpty()
+        || !registry["descriptors"].toArray().isEmpty()) return fallback;
+    const auto locks = baseline["readResult"].toObject()["document"].toObject()["pluginLocks"].toArray();
+    if (matchingBuiltInRegistry(locks).isEmpty()) return fallback;
+    return MainWindow::tr("Opened read-only without loading the built-in node library. Reopen the project with the built-in library to edit.");
 }
 
 bool readProjectPluginLocks(const QString &directory, QJsonArray &locks)
@@ -3241,13 +3258,11 @@ bool readProjectPluginLocks(const QString &directory, QJsonArray &locks)
     return true;
 }
 
-bool projectMatchesBuiltInLibrary(const QString &directory)
+QJsonObject projectBuiltInRegistry(const QString &directory)
 {
     QJsonArray locks;
-    if (!readProjectPluginLocks(directory, locks)) return false;
-    const auto builtIn = builtInTrustedRegistry();
-    return !builtIn.isEmpty()
-        && strictV2LockMatch(locks, builtIn.value(QStringLiteral("trustedLocks")).toArray());
+    if (!readProjectPluginLocks(directory, locks)) return {};
+    return matchingBuiltInRegistry(locks);
 }
 
 // Verify the content the reader actually loaded, not only the earlier directory scan.
@@ -3285,13 +3300,8 @@ void MainWindow::openV2Project(const QString &input, const QString &bundlePath) 
     if (!sourceIssue.isEmpty()) { failed(sourceIssue); return; }
     bool strictLibrary = false;
     if (bundlePath.isEmpty()) {
-        if (projectMatchesBuiltInLibrary(directory)) {
-            const auto builtIn = builtInTrustedRegistry();
-            if (!builtIn.isEmpty()) {
-                registry = builtIn;
-                strictLibrary = true;
-            }
-        }
+        registry = projectBuiltInRegistry(directory);
+        strictLibrary = !registry.isEmpty();
         if (registry.isEmpty())
             registry = QJsonObject{{"descriptors", QJsonArray()}, {"trustedLocks", QJsonArray()}};
     } else {
@@ -3307,7 +3317,7 @@ void MainWindow::openRecentV2Project(const QString &directory) {
     const auto located = ProjectPaths::locate(directory);
     const auto project = located.isEmpty() ? directory : located;
     if (!project.isEmpty() && projectSourceIssue(project).isEmpty()
-        && projectMatchesBuiltInLibrary(project)) {
+        && !projectBuiltInRegistry(project).isEmpty()) {
         openV2Project(project);
         return;
     }
@@ -3455,21 +3465,15 @@ void MainWindow::chooseOpenV2Project(const QString &suggestedDirectory) {
     const auto refreshLibraryState = [&] {
         const auto project = BlueprintWelcomePanel::projectDirectoryForPath(directory->text());
         QJsonArray locks;
-        if (project.isEmpty() || !projectSourceIssue(project).isEmpty()
-            || !readProjectPluginLocks(project, locks)) {
-            libraryStatus->clear();
-            return;
-        }
-        const auto builtInRegistry = builtInTrustedRegistry();
-        const bool matchesBuiltIn = !builtInRegistry.isEmpty()
-            && strictV2LockMatch(locks, builtInRegistry.value(QStringLiteral("trustedLocks")).toArray());
-        if (matchesBuiltIn) {
+        const bool locksKnown = !project.isEmpty() && projectSourceIssue(project).isEmpty()
+            && readProjectPluginLocks(project, locks);
+        if (locksKnown && !matchingBuiltInRegistry(locks).isEmpty()) {
             if (!builtIn->isChecked()) {
                 const QSignalBlocker blocked(builtIn);
                 builtIn->setChecked(true);
+                autoCheckedBuiltIn = true;
             }
             bundleRow->setDisabled(true);
-            autoCheckedBuiltIn = true;
             libraryStatus->setText(tr("The built-in Qt Widgets node library matches all plugin locks in this project and will be restored automatically."));
         } else {
             if (autoCheckedBuiltIn && builtIn->isChecked()) {
@@ -3478,7 +3482,9 @@ void MainWindow::chooseOpenV2Project(const QString &suggestedDirectory) {
                 bundleRow->setDisabled(false);
             }
             autoCheckedBuiltIn = false;
-            if (locks.isEmpty())
+            if (!locksKnown)
+                libraryStatus->clear();
+            else if (locks.isEmpty())
                 libraryStatus->setText(tr("This project has no plugin locks. It opens without plugins."));
             else
                 libraryStatus->setText(tr("This project requires an external node library. Choose the matching trusted declaration JSON file to relocate it, or open read-only."));
@@ -3491,7 +3497,10 @@ void MainWindow::chooseOpenV2Project(const QString &suggestedDirectory) {
         refreshLibraryState();
     });
     connect(bundle, &QLineEdit::textChanged, issue, &QLabel::hide);
-    connect(builtIn, &QCheckBox::toggled, issue, &QLabel::hide);
+    connect(builtIn, &QCheckBox::toggled, &dialog, [issue, &autoCheckedBuiltIn] {
+        autoCheckedBuiltIn = false;
+        issue->hide();
+    });
     QString selectedDirectory;
     QJsonObject selectedRegistry;
     bool selectedReadOnly = false;
@@ -3595,7 +3604,8 @@ void MainWindow::updateModePermissions() {
     m_v2View->setEditState(editable, busy, m_v2Uncertain
         ? tr("Save outcome unknown; explicit reload required")
         : libraryMismatch
-            ? tr("Node library does not match this project; relocate the matching trusted library to edit")
+            ? libraryReadOnlyHint(m_v2Baseline, m_v2Registry,
+                  tr("Node library does not match this project; relocate the matching trusted library to edit"))
             : policy.isEmpty() ? QString() : tr("Directory protection prevents editing (%1)").arg(policy));
     if (m_relocateLibraryAction) {
         m_relocateLibraryAction->setVisible(libraryMismatch);
