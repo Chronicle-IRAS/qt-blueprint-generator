@@ -1652,6 +1652,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Versions</source><translation>历史版本</translation></message>
         <message><source>Versions preserve the saved blueprint and workspace across restarts. Undo affects the current canvas only.</source><translation>工程历史保留已保存的蓝图和工作区，重启后仍可查看。撤销仅影响当前画布。</translation></message>
         <message><source>Workspace  %1</source><translation>工作区  %1</translation></message>
+        <message><source>The selected version is no longer available. Select another version to continue.</source><translation>所选版本已不存在。请选择其他版本后继续。</translation></message>
     </context>
     <context>
         <name>ProjectPaths</name>

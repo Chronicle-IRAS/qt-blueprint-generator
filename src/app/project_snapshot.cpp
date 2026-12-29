@@ -97,6 +97,15 @@ bool safeText(const QString &text)
         R"rx(\bsk-(?:proj-|ant-)?[a-z0-9_-]{6,}|gh[pousr]_[a-z0-9]{10,}|github_pat_|AKIA[A-Z0-9]{16})rx"
         R"rx(|AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bbearer\s+[a-z0-9._+/=-]{6,})rx"
         R"rx(|\beyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}|://[^\s/:]+:[^\s@/]+@)rx"
+        // C/C++ macros and character arrays can hold quoted credentials
+        // without a plain assignment. Stay on one line and require a string
+        // literal so flags, references and numeric limits remain valid.
+        R"rx(|(?mx:
+            (?: ^\h*\#\h*define\h+ | \bchar\h+ )
+            [a-z0-9_]* (?:api_?key|access_?key|authorization|password|passwd|passphrase|secret|token)
+            (?: \h+ | \h*\[\h*[a-z0-9_]*\h*\]\h*=\h* )
+            (?:u8|[uUL])?R?\\*"
+        ))rx"
         // Common names also identify widgets and variables. Require a quoted
         // literal (including escaped JSON and Qt strings) or a complete bare
         // value, excluding names immediately followed by a call or template.
@@ -133,7 +142,7 @@ bool ignored(const QString &part, bool moduleSource)
         || (!moduleSource && part.compare("external", Qt::CaseInsensitive) == 0);
 }
 
-bool sourceFile(const QString &relative)
+bool sourceFile(const QString &relative, bool allowModuleIncludes = true)
 {
     const auto parts = relative.split('/');
     if (parts.first() != "src" && parts.first() != "tests") return false;
@@ -147,7 +156,13 @@ bool sourceFile(const QString &relative)
     for (int i = 0; i < parts.size(); ++i)
         if (ignored(parts[i], moduleSource && i > module) && (i != module || !validModule)) return false;
     static const QStringList suffixes{"cpp", "cc", "cxx", "c", "h", "hh", "hpp", "hxx", "ui", "qrc"};
-    return suffixes.contains(QFileInfo(relative).suffix().toLower());
+    // Inline and template implementations belong to authored module trees.
+    // Archive path checks validate the shape here. Collection, including the
+    // read-back before publishing a restored copy, checks manifest membership.
+    static const QStringList includes{"inl", "ipp", "tpp", "inc"};
+    const auto suffix = QFileInfo(relative).suffix().toLower();
+    return suffixes.contains(suffix)
+        || (allowModuleIncludes && moduleSource && includes.contains(suffix));
 }
 
 // Authored source files use the editor's path rules (including non-ASCII
@@ -260,7 +275,7 @@ struct Collector {
                 const bool childSource = moduleSource || (moduleRoot && path == formal + "tests")
                     || (info.fileName() == "implementation" && moduleRoots.contains(path));
                 if (!sources(workspace, relative, depth + 1, childSource)) return false;
-            } else if (sourceFile(relative.mid(formal.size()))
+            } else if (sourceFile(relative.mid(formal.size()), moduleSource)
                        || relative == "generated-project/src/contracts/blueprint.json"
                        || relative == "generated-project/src/contracts/source-blueprint.json") {
                 if (!add(workspace, relative, workspacePrefix + relative, false, &directory)) return false;
