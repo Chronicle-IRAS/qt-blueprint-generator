@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 #ifdef Q_OS_WIN
@@ -339,6 +340,7 @@ bool BlueprintV2LayoutStore::open(const QString &blueprintFile, BlueprintV2Layou
     m_opened = false;
     m_baselineExists = false;
     m_baseline.clear();
+    m_retainedPositions.clear();
     m_layoutPath.clear();
     m_layoutDir.clear();
     m_canonicalBlueprint.clear();
@@ -378,11 +380,62 @@ bool BlueprintV2LayoutStore::open(const QString &blueprintFile, BlueprintV2Layou
     return true;
 }
 
-bool BlueprintV2LayoutStore::save(const BlueprintV2Layout &layout, QString &error)
+bool BlueprintV2LayoutStore::restoredPositionChanged(const BlueprintV2Layout &visible) const
+{
+    BlueprintV2Layout saved;
+    QString error;
+    if (!parse(m_baseline, saved, error))
+        return true;
+    for (const auto &id : m_retainedPositions) {
+        const auto it = visible.positions.constFind(id);
+        if (it != visible.positions.cend()
+            && (!saved.positions.contains(id) || it.value() != saved.positions.value(id)))
+            return true;
+    }
+    return false;
+}
+
+bool BlueprintV2LayoutStore::commitDeletions(const QSet<QString> &deleted, QString &error)
+{
+    // A failed save may have been followed by an undo. Prune only IDs still
+    // deleted, using the saved snapshot (not newer moves in the live view).
+    m_retainedPositions.intersect(deleted);
+    if (m_retainedPositions.isEmpty())
+        return true;
+    BlueprintV2Layout persisted;
+    if (!parse(m_baseline, persisted, error))
+        return false;
+    const auto before = persisted.positions.size();
+    for (const auto &id : std::as_const(m_retainedPositions))
+        persisted.positions.remove(id);
+    if (persisted.positions.size() == before) {
+        m_retainedPositions.clear();
+        return true;
+    }
+    return save(persisted, error);
+}
+
+bool BlueprintV2LayoutStore::save(BlueprintV2Layout layout, QString &error,
+                                  const QSet<QString> &pendingDeletions,
+                                  const QSet<QString> &movedBeforeDeletion)
 {
     error.clear();
     if (!m_opened)
         return fail(error, QStringLiteral("Blueprint v2 layout saving is disabled; reopen the blueprint layout first"));
+    // A moved node with no prior position needs an undo reminder in memory,
+    // but must not gain an invented coordinate in the layout file.
+    QSet<QString> retained = movedBeforeDeletion & pendingDeletions;
+    if (m_baselineExists && !pendingDeletions.isEmpty()) {
+        BlueprintV2Layout previous;
+        if (!parse(m_baseline, previous, error))
+            return false;
+        for (const auto &id : pendingDeletions) {
+            if (!layout.positions.contains(id) && previous.positions.contains(id)) {
+                layout.positions.insert(id, previous.positions.value(id));
+                retained.insert(id);
+            }
+        }
+    }
     if (!validateLayout(layout, error))
         return false; // The identity/baseline is intact; the caller may retry with a valid layout.
     if (m_layoutPath.isEmpty())
@@ -441,5 +494,6 @@ bool BlueprintV2LayoutStore::save(const BlueprintV2Layout &layout, QString &erro
     lock.unlock();
     m_baseline = bytes;
     m_baselineExists = true;
+    m_retainedPositions = std::move(retained);
     return true;
 }

@@ -268,6 +268,130 @@ private slots:
         QCOMPARE(bytes(p.file()), expected.toUtf8());
     }
 
+    void editedProposalBelongsToItsOriginalRequest()
+    {
+        Project p;
+        QVERIFY(p.window.setLanguage("en"));
+        QVERIFY(p.create());
+        auto *d = p.open();
+        QVERIFY(d);
+        auto *prompt = text(d, "suggestionPrompt");
+        auto *details = text(d, "suggestionDetails");
+        auto *apply = button(d, "suggestionApply");
+        auto *validate = button(d, "suggestionValidate");
+        auto *tabs = d->findChild<QTabWidget *>("suggestionTabs");
+        local(d, "Button counter, increment by 1");
+        QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(d)), 30000);
+        const auto original = prompt->toPlainText();
+        const auto edited = details->toPlainText().replace("Counter view", "Handmade view");
+        QVERIFY(edited.contains("Handmade view"));
+        details->setPlainText(edited);
+        QVERIFY(validate->isEnabled());
+
+        prompt->setPlainText("Button counter, increment by 5");
+        QVERIFY(!validate->isEnabled());
+        QVERIFY(!apply->isEnabled());
+        QVERIFY(details->isReadOnly());
+        QCOMPARE(details->toPlainText(), edited);
+        QVERIFY(status(d).contains("different description"));
+        auto *restore = button(d, "suggestionRestoreRequest");
+        QVERIFY(restore && restore->isVisible() && !restore->isDefault());
+        validate->click();
+        QVERIFY(!prompt->isReadOnly());
+        QVERIFY(!p.window.canUndoV2());
+
+        // Even an invalid request or a failed preview must leave the old work recoverable.
+        prompt->clear();
+        QVERIFY(restore->isVisible());
+        local(d, "Button counter, step 0");
+        QTRY_VERIFY_WITH_TIMEOUT(!prompt->isReadOnly(), 30000);
+        QCOMPARE(details->toPlainText(), edited);
+        QVERIFY(!validate->isEnabled());
+        QVERIFY(restore->isVisible());
+        restore->click();
+        QCOMPARE(prompt->toPlainText(), original);
+        QCOMPARE(tabs->currentWidget(), details);
+        QCOMPARE(details->toPlainText(), edited);
+        QVERIFY(!details->isReadOnly());
+        QVERIFY(!restore->isVisible());
+        QVERIFY(validate->isEnabled());
+        QVERIFY(status(d).contains("Validate"));
+        QVERIFY(!apply->isEnabled());
+        QVERIFY(!p.window.canUndoV2());
+        validate->click();
+        QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(d)), 30000);
+        QVERIFY(details->toPlainText().contains("Handmade view"));
+
+        // A validated manual edit should still be recoverable without changing the JSON again.
+        prompt->setPlainText("Button counter, increment by 5");
+        QVERIFY(details->isReadOnly());
+        QVERIFY(!validate->isEnabled());
+        QVERIFY(!apply->isEnabled());
+        restore->click();
+        QVERIFY(validate->isEnabled());
+        QVERIFY(!apply->isEnabled());
+        QVERIFY(details->toPlainText().contains("Handmade view"));
+
+        local(d, "Button counter, increment by 5");
+        QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(d)), 30000);
+        QVERIFY(!restore->isVisible());
+        QVERIFY(!details->isReadOnly());
+        apply->click();
+        const auto accepted = p.window.v2AcceptedSourceText();
+        QVERIFY(accepted.contains("increment by 5"));
+        QVERIFY(!accepted.contains("Handmade view"));
+        QCOMPARE(p.provider.requests, 0);
+    }
+
+    void switchingModeRequiresTheOriginalRequestForManualEdits()
+    {
+        Project p;
+        QVERIFY(p.window.setLanguage("zh_CN"));
+        QVERIFY(p.create());
+        auto *d = p.open();
+        QVERIFY(d);
+        local(d, "Button counter");
+        QTRY_VERIFY_WITH_TIMEOUT(button(d, "suggestionApply")->isEnabled(), 30000);
+        button(d, "suggestionApply")->click();
+        const auto before = p.window.v2AcceptedSourceText();
+        d = p.open();
+        QVERIFY(d);
+        auto *mode = d->findChild<QComboBox *>("suggestionMode");
+        auto *details = text(d, "suggestionDetails");
+        auto *validate = button(d, "suggestionValidate");
+        auto *apply = button(d, "suggestionApply");
+        local(d, "Change the step to 2");
+        QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(d)), 30000);
+        details->appendPlainText(" ");
+        const auto edited = details->toPlainText();
+        QVERIFY(validate->isEnabled());
+        mode->setCurrentIndex(mode->findData("connect"));
+        QVERIFY(!validate->isEnabled());
+        QVERIFY(!apply->isEnabled());
+        QCOMPARE(details->toPlainText(), edited);
+        auto *restore = button(d, "suggestionRestoreRequest");
+        QVERIFY(restore && restore->isVisible());
+        d->resize(640, 480);
+        QTRY_VERIFY(d->rect().contains(QRect(restore->mapTo(d, QPoint()), restore->size())));
+        QVERIFY(!validate->isVisible());
+        QVERIFY(!restore->isDefault());
+        mode->setCurrentIndex(mode->findData("modify"));
+        QVERIFY(!restore->isVisible());
+        QVERIFY(validate->isEnabled());
+        QVERIFY(!apply->isEnabled());
+        mode->setCurrentIndex(mode->findData("connect"));
+        text(d, "suggestionPrompt")->setPlainText("Connect all compatible ports");
+        restore->click();
+        QCOMPARE(mode->currentData().toString(), "modify");
+        QCOMPARE(text(d, "suggestionPrompt")->toPlainText(), "Change the step to 2");
+        QCOMPARE(details->toPlainText(), edited);
+        QVERIFY(validate->isEnabled());
+        QVERIFY(!apply->isEnabled());
+        QCOMPARE(p.window.v2AcceptedSourceText(), before);
+        QCOMPARE(p.provider.requests, 0);
+        d->reject();
+    }
+
     void cancelledInvalidAndStalePreviewsDoNotCommit()
     {
         Project p;
@@ -568,6 +692,26 @@ private slots:
         QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(d)), 30000);
         QCOMPARE(p.provider.requests, 3);
         QVERIFY(source->text().contains("AI model"));
+
+        // Restoring unchanged AI edits should allow a local check, never another send.
+        auto *prompt = text(d, "suggestionPrompt");
+        const auto original = prompt->toPlainText();
+        const auto proposed = text(d, "suggestionDetails")->toPlainText();
+        prompt->setPlainText("Read a list of files and display them");
+        auto *restore = button(d, "suggestionRestoreRequest");
+        QVERIFY(restore && restore->isVisible());
+        restore->click();
+        QCOMPARE(prompt->toPlainText(), original);
+        QCOMPARE(text(d, "suggestionDetails")->toPlainText(), proposed);
+        QVERIFY(!apply->isEnabled());
+        QVERIFY(button(d, "suggestionValidate")->isEnabled());
+        QVERIFY(!p.window.canUndoV2());
+        QCOMPARE(p.provider.requests, 3);
+        button(d, "suggestionValidate")->click();
+        QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(d)), 30000);
+        QVERIFY(source->text().contains("AI model"));
+        QCOMPARE(p.provider.requests, 3);
+
         text(d, "suggestionDetails")->appendPlainText(" ");
         button(d, "suggestionValidate")->click();
         QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(d)), 30000);

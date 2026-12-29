@@ -2271,7 +2271,7 @@ public:
     V2GraphicsView(QGraphicsScene *scene,
                    std::function<void(const QPointF &, double)> prepareZoomCallback,
                    std::function<void()> viewportChangedCallback,
-                   std::function<void(const QPoint &, const QPoint &)> contextMenuCallback,
+                   std::function<void(const QContextMenuEvent &)> contextMenuCallback,
                    std::function<void()> selectAllCallback,
                    std::function<void()> resetViewCallback,
                    std::function<void()> deleteSelectionCallback,
@@ -2608,7 +2608,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent *event) override
     {
         if (m_contextMenuCallback) {
-            m_contextMenuCallback(event->globalPos(), event->pos());
+            m_contextMenuCallback(*event);
             event->accept();
             return;
         }
@@ -2678,7 +2678,7 @@ private:
     bool m_spaceHeld = false;
     std::function<void(const QPointF &, double)> m_prepareZoomCallback;
     std::function<void()> m_viewportChangedCallback;
-    std::function<void(const QPoint &, const QPoint &)> m_contextMenuCallback;
+    std::function<void(const QContextMenuEvent &)> m_contextMenuCallback;
     std::function<void()> m_selectAllCallback;
     std::function<void()> m_resetViewCallback;
     std::function<void()> m_deleteSelectionCallback;
@@ -2740,6 +2740,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_findEdit = new QLineEdit(m_findBar);
     m_findEdit->setObjectName(QStringLiteral("v2FindNodeEdit"));
     m_findEdit->setClearButtonEnabled(true);
+    m_findEdit->installEventFilter(this);
     findRow->addWidget(m_findEdit, 1);
     m_findStatus = new QLabel(m_findBar);
     m_findStatus->setObjectName(QStringLiteral("v2FindNodeStatus"));
@@ -2950,9 +2951,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
             expandSceneRect(&anchor, targetZoom);
         },
         [this] { handleUserViewportChanged(); },
-        [this](const QPoint &globalPos, const QPoint &viewportPos) {
-            showCanvasContextMenu(globalPos, viewportPos);
-        },
+        [this](const QContextMenuEvent &event) { showCanvasContextMenu(event); },
         [this] { selectAllNodes(); },
         [this] { resetView(); },
         [this] { requestDeleteSelection(); },
@@ -3312,6 +3311,22 @@ QStringList BlueprintV2View::selectedEdgeIds() const
     return ids;
 }
 
+QSet<QString> BlueprintV2View::movedBeforeDeletion(QSet<QString> deleted) const
+{
+    // A first layout has no saved coordinates to compare. Check each node's
+    // earliest committed drag against its position when it left the scene.
+    QSet<QString> moved;
+    for (const auto &command : m_layoutUndoStack) {
+        if (deleted.isEmpty()) break;
+        for (const auto &move : command.moves) {
+            if (!move.duplicateId && deleted.remove(move.nodeId)
+                && m_sessionPositionsById.value(move.nodeId, move.beforePos) != move.beforePos)
+                moved.insert(move.nodeId);
+        }
+    }
+    return moved;
+}
+
 BlueprintV2Layout BlueprintV2View::exportLayout() const
 {
     BlueprintV2Layout layout;
@@ -3535,12 +3550,23 @@ void BlueprintV2View::setEditorState(bool editable, bool canUndo, bool canRedo, 
 
 bool BlueprintV2View::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == m_librarySearchEdit) {
+    if (watched == m_librarySearchEdit || watched == m_findEdit) {
+        const bool finding = watched == m_findEdit;
+        bool &composing = finding ? m_findComposing : m_librarySearchComposing;
         if (event->type() == QEvent::InputMethod) {
-            m_librarySearchComposing = !static_cast<QInputMethodEvent *>(event)->preeditString().isEmpty();
+            composing = !static_cast<QInputMethodEvent *>(event)->preeditString().isEmpty();
         } else if (event->type() == QEvent::FocusOut) {
-            m_librarySearchComposing = false;
-        } else if (event->type() == QEvent::KeyPress && !m_librarySearchComposing
+            composing = false;
+        } else if (finding && composing
+                   && (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)) {
+            // Shift+Enter and Esc are shortcuts, while Enter emits returnPressed.
+            // Neither path should navigate or close Find during IME composition.
+            const int key = static_cast<QKeyEvent *>(event)->key();
+            if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Escape) {
+                event->accept();
+                return true;
+            }
+        } else if (!finding && event->type() == QEvent::KeyPress && !composing
                    && !m_singleLibraryMatch.isEmpty() && isLibraryActivation(static_cast<QKeyEvent *>(event))
                    && m_addNodeButton->isEnabled()) {
             requestCreateNode(m_singleLibraryMatch);
@@ -4430,20 +4456,24 @@ void BlueprintV2View::updatePortDrag(const QPointF &scenePos)
     V2NodeItem *targetNode = nullptr;
     int targetPortIndex = -1;
     bool overAnotherOutput = false;
-    for (QGraphicsItem *item : m_scene->items()) {
-        if (auto *node = dynamic_cast<V2NodeItem *>(item)) {
-            const auto position = node->mapFromScene(scenePos);
-            const int hitPort = node->inputPortAt(position);
-            if (hitPort >= 0) {
-                targetNode = node;
-                targetPortIndex = hitPort;
-                break;
-            }
+    // Inspect cards under the pointer in stacking order, skipping the preview
+    // and transparent margins. A card body obscures any ports underneath it.
+    for (QGraphicsItem *item : m_scene->items(scenePos, Qt::IntersectsItemBoundingRect)) {
+        auto *node = dynamic_cast<V2NodeItem *>(item);
+        if (!node) continue;
+        const auto position = node->mapFromScene(scenePos);
+        if (!node->rect().contains(position) && node->hoverPortAt(position) < 0) continue;
+
+        const int hitPort = node->inputPortAt(position);
+        if (hitPort >= 0) {
+            targetNode = node;
+            targetPortIndex = hitPort;
+        } else {
             const int output = node->outputPortAt(position);
-            if (output >= 0 && (node != m_portDrag->sourceNode || output != m_portDrag->sourcePortIndex)) {
-                overAnotherOutput = true;
-            }
+            overAnotherOutput = output >= 0
+                && (node != m_portDrag->sourceNode || output != m_portDrag->sourcePortIndex);
         }
+        break;
     }
 
     if (m_portDrag->hoveredTargetNode != targetNode
@@ -4995,11 +5025,25 @@ void BlueprintV2View::handleUserViewportChanged()
     emit layoutChanged();
 }
 
-void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoint &viewportPos)
+void BlueprintV2View::showCanvasContextMenu(const QContextMenuEvent &event)
 {
     if (!m_hasDocument) return;
+    const bool keyboard = event.reason() == QContextMenuEvent::Keyboard;
+    const auto selectedCount = selectedSourceIndices().size() + selectedEdgeIds().size();
+    QPoint viewportPos = event.pos();
+    QGraphicsItem *hit = nullptr;
+    if (keyboard) {
+        // A keyboard event's coordinates can fall on an unrelated node.
+        if (selectedCount == 1)
+            hit = m_scene->selectedItems().value(0);
+        const QRect viewport = m_view->viewport()->rect();
+        const QRect visible = hit ? m_view->mapFromScene(hit->sceneBoundingRect()).boundingRect().intersected(viewport)
+                                  : QRect();
+        viewportPos = visible.isEmpty() ? viewport.center() : visible.center();
+    }
     const QPointF scenePos = m_view->mapToScene(viewportPos);
-    QGraphicsItem *hit = m_scene->itemAt(scenePos, m_view->transform());
+    if (!keyboard)
+        hit = m_scene->itemAt(scenePos, m_view->transform());
     V2NodeItem *hitNode = nodeItemFrom(hit);
     V2EdgeItem *hitEdge = hitNode ? nullptr : selectableEdgeItemFrom(hit);
 
@@ -5007,7 +5051,6 @@ void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoin
     menu.setObjectName(QStringLiteral("v2CanvasContextMenu"));
 
     const bool editable = isTopologyEditable();
-    const bool hasSelection = !selectedSourceIndices().isEmpty() || !selectedEdgeIds().isEmpty();
 
     QAction *editPropsAction = nullptr;
     QAction *deleteAction = nullptr;
@@ -5019,15 +5062,10 @@ void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoin
         editPropsAction = menu.addAction(tr("Edit properties…"));
         editPropsAction->setObjectName(QStringLiteral("v2EditPropertiesAction"));
         editPropsAction->setEnabled(canEditProperties());
-
-        const int selectedCount = selectedSourceIndices().size() + selectedEdgeIds().size();
-        deleteAction = menu.addAction(selectedCount > 1 ? tr("Delete Selected") : tr("Delete Node"));
-        deleteAction->setObjectName(QStringLiteral("v2DeleteSelectionAction"));
-        deleteAction->setEnabled(editable);
-        menu.addSeparator();
-    } else if (hitEdge) {
-        const int selectedCount = selectedSourceIndices().size() + selectedEdgeIds().size();
-        deleteAction = menu.addAction(selectedCount > 1 ? tr("Delete Selected") : tr("Delete Edge"));
+    }
+    if (hitNode || hitEdge || (keyboard && selectedCount > 1)) {
+        deleteAction = menu.addAction(selectedCount > 1 ? tr("Delete Selected")
+                                                       : hitNode ? tr("Delete Node") : tr("Delete Edge"));
         deleteAction->setObjectName(QStringLiteral("v2DeleteSelectionAction"));
         deleteAction->setEnabled(editable);
         menu.addSeparator();
@@ -5055,7 +5093,7 @@ void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoin
         }
         if (editable && m_emptyDraft->defaultAction())
             menu.addAction(m_emptyDraft->defaultAction());
-        if (editable && hasSelection) {
+        if (editable && selectedCount > 0) {
             deleteAction = menu.addAction(tr("Delete Selected"));
             deleteAction->setObjectName(QStringLiteral("v2DeleteSelectionAction"));
         }
@@ -5100,7 +5138,7 @@ void BlueprintV2View::showCanvasContextMenu(const QPoint &globalPos, const QPoin
     saveLayout->setObjectName(QStringLiteral("v2SaveLayoutAction"));
     saveLayout->setEnabled(m_layoutSaveEnabled && !m_busy);
 
-    QAction *chosen = menu.exec(globalPos);
+    QAction *chosen = menu.exec(keyboard ? m_view->viewport()->mapToGlobal(viewportPos) : event.globalPos());
     if (!chosen) {
         return;
     }
@@ -5574,7 +5612,8 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
     if (pendingSelectionMatched) {
         const bool focusCanvas = m_pendingFocusCanvas;
         m_pendingFocusCanvas = false;
-        if (focusCanvas && m_view) {
+        // The user may have started typing while the add preview was pending.
+        if (focusCanvas && m_view && !isTextInputWidget(window()->focusWidget())) {
             m_view->setFocus(Qt::OtherFocusReason);
         }
     }

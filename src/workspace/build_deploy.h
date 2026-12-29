@@ -21,6 +21,7 @@ struct DeployRequest
     QString licenseNotice;    // Optional text written beside the deployed files.
     QString workspaceDirectory; // Optional workspace root containing generated-project.
     QString blueprintDirectory; // Optional blueprint project directory that must not overlap target.
+    QString trustedMinGWCompiler; // Validated by RuntimeLauncher when this build was recorded.
 };
 
 struct DeployResult

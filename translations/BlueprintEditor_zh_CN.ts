@@ -449,6 +449,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>windeployqt failed with exit code %1. The folder may contain partial files; choose a new folder and retry.</source><translation>windeployqt 失败，退出码为 %1。该文件夹可能包含部分文件；请选择新文件夹后重试。</translation></message>
         <message><source>windeployqt finished, but qt.conf could not be written. Choose a new folder and retry.</source><translation>windeployqt 已结束，但无法写入 qt.conf。请选择新文件夹后重试。</translation></message>
         <message><source>Could not start windeployqt: %1</source><translation>无法启动 windeployqt：%1</translation></message>
+        <message><source>CMakeCache.txt no longer matches the recorded MinGW compiler. Rebuild before deploying.</source><translation>CMakeCache.txt 与构建时记录的 MinGW 编译器不匹配。请重新构建后再部署。</translation></message>
     </context>
     <context>
         <name>BuildEnvironment</name>
@@ -665,6 +666,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Updated review session could not be loaded.</source><translation>无法加载更新后的审阅会话。</translation></message>
         <message><source>Close candidate review</source><translation>关闭候选审核</translation></message>
         <message><source>Reject all remaining candidates and close? Accepted files will be retained.</source><translation>拒绝所有剩余候选并关闭吗？已经接受的文件会保留。</translation></message>
+        <message><source>Select a single range of consecutive candidate lines to add a comment.</source><translation>请选择一段连续的候选代码行再添加批注。</translation></message>
     </context>
     <context>
         <name>EditorExample</name>
@@ -1412,6 +1414,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Blueprint updated. Check the canvas and save before generating code.</source><translation>蓝图已更新。请检查画布并保存，然后再生成代码。</translation></message>
         <message><source>Preview a draft, connections or local edits. No key is needed for local preview.</source><translation>预览草案、连线或局部改动。本地预览无需密钥。</translation></message>
         <message><source>Open a writable single-unit project and finish any pending operation first.</source><translation>请先打开一个可写的单单元工程，等待当前操作完成。</translation></message>
+        <message><source>Opened read-only without loading the built-in node library. Reopen the project with the built-in library to edit.</source><translation>工程已只读打开，未加载内置节点库。如需编辑，请使用内置节点库重新打开工程。</translation></message>
     </context>
     <context>
         <name>ProjectExporter</name>
@@ -1650,6 +1653,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Versions</source><translation>历史版本</translation></message>
         <message><source>Versions preserve the saved blueprint and workspace across restarts. Undo affects the current canvas only.</source><translation>工程历史保留已保存的蓝图和工作区，重启后仍可查看。撤销仅影响当前画布。</translation></message>
         <message><source>Workspace  %1</source><translation>工作区  %1</translation></message>
+        <message><source>The selected version is no longer available. Select another version to continue.</source><translation>所选版本已不存在。请选择其他版本后继续。</translation></message>
     </context>
     <context>
         <name>ProjectPaths</name>
@@ -1705,6 +1709,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Validate edits</source><translation>重新校验</translation></message>
         <message><source>Apply to draft</source><translation>应用到草稿</translation></message>
         <message><source>The edits changed. Validate them again before applying.</source><translation>编辑内容已更改。应用前请重新校验。</translation></message>
+        <message><source>These edits belong to a different description or mode. Copy them, restore the original request, or preview the new one.</source><translation>这些编辑对应之前的描述或模式。你可以复制内容，切回原来的描述和模式继续编辑，或重新预览当前请求。</translation></message>
         <message><source>Enter a non-empty JSON array of edits.</source><translation>请输入包含至少一项编辑操作的 JSON 数组。</translation></message>
         <message><source>This preview is out of date. Close it and reload the project.</source><translation>此预览已过期。请关闭窗口并重新加载工程。</translation></message>
         <message><source>Create a button counter that increments by 1 per click</source><translation>做一个按钮计数器，每点击一次加一</translation></message>
@@ -1731,5 +1736,7 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>The request timed out. Retry or use local preview.</source><translation>请求超时。请重试或使用本地预览。</translation></message>
         <message><source>The provider could not return a suggestion. Retry or use local preview.</source><translation>服务未能返回建议。请重试或使用本地预览。</translation></message>
         <message><source>The provider returned an invalid edit list. Nothing was applied.</source><translation>服务返回的编辑列表无效，未应用任何改动。</translation></message>
+        <message><source>Restore original request</source><translation>恢复原请求</translation></message>
+        <message><source>Request restored. Validate these edits locally before applying.</source><translation>已恢复原请求。应用前请在本地重新校验这些编辑。</translation></message>
     </context>
 </TS>

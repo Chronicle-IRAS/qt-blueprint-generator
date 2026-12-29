@@ -1,6 +1,5 @@
 #include "workspace/build_deploy.h"
 
-#include "ai/ai_credential_store.h"
 #include "workspace/workspace_file_policy.h"
 
 #include <QCoreApplication>
@@ -10,7 +9,6 @@
 #include <QFileInfo>
 #include <QPointer>
 #include <QProcess>
-#include <QSet>
 #include <filesystem>
 
 #ifdef Q_OS_WIN
@@ -173,45 +171,6 @@ bool targetConflictsWithBlueprint(const QString &target)
     }
 }
 
-QString pathEnvKey(const QProcessEnvironment &env)
-{
-    for (const QString &key : env.keys()) {
-        if (key.compare(QStringLiteral("PATH"), Qt::CaseInsensitive) == 0)
-            return key;
-    }
-    return QStringLiteral("PATH");
-}
-
-QProcessEnvironment environmentWithPathPrefix(const QString &directory, const QProcessEnvironment &base)
-{
-    QProcessEnvironment env = AiCredentialStore::childEnvironment(base);
-    const QString key = pathEnvKey(env);
-    QStringList entries;
-    QSet<QString> seen;
-    const QString cleanDir = normalizedPath(directory);
-#ifdef Q_OS_WIN
-    const QString dirKey = cleanDir.toCaseFolded();
-#else
-    const QString dirKey = cleanDir;
-#endif
-    entries.append(QDir::toNativeSeparators(cleanDir));
-    seen.insert(dirKey);
-    for (const QString &entry : env.value(key).split(QDir::listSeparator(), Qt::SkipEmptyParts)) {
-        const QString cleanEntry = normalizedPath(entry);
-#ifdef Q_OS_WIN
-        const QString entryKey = cleanEntry.toCaseFolded();
-#else
-        const QString entryKey = cleanEntry;
-#endif
-        if (cleanEntry.isEmpty() || seen.contains(entryKey))
-            continue;
-        seen.insert(entryKey);
-        entries.append(entry);
-    }
-    env.insert(key, entries.join(QDir::listSeparator()));
-    return AiCredentialStore::childEnvironment(env);
-}
-
 bool verifiedExecutable(const DeployRequest &request, QString *error)
 {
     QString err;
@@ -267,7 +226,8 @@ bool verifiedKit(const DeployRequest &request, QString *error)
         return fail(error, err);
     if (!safeAbsolute(kit.binDir, true, false, &err))
         return fail(error, err);
-    if (!sameNormalizedPath(kit.binDir, kit.rootDir + QStringLiteral("/bin")))
+    if (kit.binDir.contains(QDir::listSeparator())
+        || !sameNormalizedPath(kit.binDir, kit.rootDir + QStringLiteral("/bin")))
         return fail(error, QCoreApplication::translate("BuildDeployService", "The matched Qt6 kit bin directory is not trusted for deployment."));
     if (kit.windeployqtPath.trimmed().isEmpty())
         return fail(error, QCoreApplication::translate("BuildDeployService", "windeployqt was not found for the matched Qt6 kit. Install the Qt deployment tool or select the matching Qt installation in Advanced settings."));
@@ -304,6 +264,15 @@ bool verifiedCache(const DeployRequest &request, QString *error)
     const QString kitQt = QFileInfo(request.qtKit.qt6Dir).canonicalFilePath();
     if (cacheQt.isEmpty() || kitQt.isEmpty() || cacheQt.compare(kitQt, pathCase) != 0)
         return fail(error, QCoreApplication::translate("BuildDeployService", "CMakeCache.txt Qt6_DIR does not match the selected Qt6 kit."));
+    // The cache can confirm a recorded compiler, never select a new PATH entry.
+    const auto &compiler = request.trustedMinGWCompiler;
+    if (request.qtKit.abi == ToolchainAbi::MinGW
+        && (!compiler.isEmpty() || !cache.cxxCompiler.isEmpty())) {
+        if (!sameNormalizedPath(compiler, cache.cxxCompiler) || compiler.contains(QDir::listSeparator()))
+            return fail(error, QCoreApplication::translate("BuildDeployService", "CMakeCache.txt no longer matches the recorded MinGW compiler. Rebuild before deploying."));
+        if (!safeAbsolute(compiler, false, true, error))
+            return false;
+    }
     return true;
 }
 
@@ -404,6 +373,18 @@ bool BuildDeployService::start(const DeployRequest &request, QString *error)
     if (!validate(request, error))
         return false;
 
+    // Use the same checked runtime directories as Run, without overriding
+    // windeployqt's own plugin search path or changing the editor environment.
+    auto kit = request.qtKit;
+    kit.pluginsDir.clear();
+    QStringList trustedDirs;
+    if (kit.abi == ToolchainAbi::MinGW && !request.trustedMinGWCompiler.isEmpty())
+        trustedDirs.append(QFileInfo(request.trustedMinGWCompiler).absolutePath());
+    const auto environment = BuildEnvironment::buildRuntimeEnvironment(
+        kit, request.trustedMinGWCompiler, QProcessEnvironment::systemEnvironment(), error, trustedDirs);
+    if (environment.isEmpty())
+        return false;
+
     const QString target = normalizedPath(request.targetDirectory);
     const QString sourceExecutable = normalizedPath(request.executablePath);
     const QByteArray expectedDigest = request.expectedDigest;
@@ -459,8 +440,7 @@ bool BuildDeployService::start(const DeployRequest &request, QString *error)
     m_process = new QProcess(this);
     m_process->setProcessChannelMode(QProcess::SeparateChannels);
     m_process->setWorkingDirectory(target);
-    m_process->setProcessEnvironment(
-        environmentWithPathPrefix(request.qtKit.binDir, QProcessEnvironment::systemEnvironment()));
+    m_process->setProcessEnvironment(environment);
     connect(m_process, &QProcess::readyReadStandardOutput, this, &BuildDeployService::collectOutput);
     connect(m_process, &QProcess::readyReadStandardError, this, &BuildDeployService::collectOutput);
     connect(m_process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,

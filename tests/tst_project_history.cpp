@@ -15,6 +15,9 @@
 #include "generation/review_store.h"
 #include "generation/workspace_io.h"
 #include "app/project_history.h"
+#include "app/project_history_dialog.h"
+#include <QLabel>
+#include <QMessageBox>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -232,6 +235,9 @@ private slots:
         QTest::newRow("refresh token") << QByteArray("refreshToken = \"example\";");
         QTest::newRow("prefixed token") << QByteArray("SERVICE_TOKEN=example");
         QTest::newRow("service token") << QByteArray(R"(serviceToken = "example")");
+        QTest::newRow("macro key") << QByteArray(R"(#define API_KEY "example123")");
+        QTest::newRow("macro token") << QByteArray(R"(  # define SERVICE_TOKEN "sample-only")");
+        QTest::newRow("char array") << QByteArray(R"(static constexpr char apiKey[] = "example123";)");
         QTest::newRow("bot token") << QByteArray(R"src(botToken = QStringLiteral("example");)src");
         QTest::newRow("ID token") << QByteArray(R"({"idToken":"example"})");
         QTest::newRow("CSRF token") << QByteArray("csrfToken = 'example';");
@@ -562,6 +568,93 @@ private slots:
         QCOMPARE(EditorFixture::read(f.path(header)), "// changed\n");
     }
 
+    void moduleIncludeFilesSurviveRestore()
+    {
+        Fixture f;
+        QVERIFY(f.setup());
+        QString error;
+        QVERIFY2(ProjectScaffolder::createRuntime(plan->document, f.workspace, &error), qPrintable(error));
+        const QString impl = "generated-project/src/modules/compute/implementation/";
+        const QString test = "generated-project/tests/compute/";
+        const QString inl = impl + "detail/value.inl";
+        const Files files{
+            {impl + "compute.cpp", "#include \"detail/value.inl\"\nstatic_assert(value() == 42);\n"},
+            {inl, "#include \"value.ipp\"\r\nconstexpr int value() { return twice(21); }\r\n"},
+            {impl + "detail/value.ipp", "#include \"twice.tpp\"\n"},
+            {impl + "detail/twice.tpp", "template<class T> constexpr T twice(T n) { return n + n; }\n"},
+            {test + "check.cpp", "#include \"external/expected.inc\"\nint main() { return expected != 42; }\n"},
+            {test + "external/expected.inc", "constexpr int expected = 42;\n"},
+            {test + QStringLiteral("夹具/额外 数据.INC"),
+             "#define API_KEY\n#define SERVICE_TOKEN TOKEN_FROM_ENV\n#define API_KEY_SIZE 64\n"
+             "constexpr int maxToken = 100000;\nchar apiKey[API_KEY_SIZE] = {};\n"}
+        };
+        for (auto it = files.cbegin(); it != files.cend(); ++it)
+            QVERIFY(write(f.path(it.key()), it.value()));
+        const QStringList excluded{
+            "generated-project/src/external/imported.inc", "generated-project/src/other.inl",
+            "generated-project/src/modules/other/implementation/x.ipp",
+            "generated-project/src/modules/compute/other.tpp", "generated-project/tests/other/x.inc",
+            impl + ".cache/hidden.inl", impl + "build/tmp.ipp", test + "CMakeFiles/tmp.tpp",
+            test + "cmake-build-debug/tmp.inc"
+        };
+        for (const auto &path : excluded) QVERIFY(write(f.path(path), "// omitted\n"));
+
+        const auto store = f.store();
+        QVERIFY2(store.save("Includes", {}, true, &error), qPrintable(error));
+        Catalog list;
+        QVERIFY2(store.list(list, &error), qPrintable(error));
+        QCOMPARE(list.versions.size(), 1);
+        QVERIFY(write(f.path(inl), "// later edit\n"));
+        Preview preview;
+        QVERIFY2(store.preview(list.versions.first().id, preview, &error), qPrintable(error));
+        QVERIFY(preview.changed.contains("workspace/" + inl));
+        QTemporaryDir destination;
+        QString restored;
+        QVERIFY2(store.restore(preview, destination.path(), "Copy", restored, &error), qPrintable(error));
+        for (auto it = files.cbegin(); it != files.cend(); ++it) {
+            QCOMPARE(preview.saved.value("workspace/" + it.key()), it.value());
+            QCOMPARE(EditorFixture::read(destination.filePath("Copy/workspace/" + it.key())), it.value());
+        }
+        for (const auto &path : excluded) {
+            QVERIFY(!preview.saved.contains("workspace/" + path));
+            QVERIFY(!QFileInfo::exists(destination.filePath("Copy/workspace/" + path)));
+        }
+        QCOMPARE(EditorFixture::read(f.path(inl)), "// later edit\n");
+    }
+
+    void unsafeModuleIncludesPreventSaving()
+    {
+        Fixture f;
+        QVERIFY(f.setup());
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, f.workspace));
+        const auto include = f.path("generated-project/src/modules/compute/implementation/detail.inc");
+        QString error;
+        QVERIFY(write(include, "#define SERVICE_TOKEN \"sample-only\"\n"));
+        QVERIFY(!f.store().save("Macro", {}, false, &error));
+        QVERIFY(!error.contains("sample-only"));
+        QVERIFY(write(include, "const char apiKey[32] = \"example123\";\n"));
+        QVERIFY(!f.store().save("Array", {}, false, &error));
+        QVERIFY(!error.contains("example123"));
+        QVERIFY(write(include, "// token: abc123"));
+        QVERIFY(!f.store().save("Sensitive", {}, false, &error));
+        QVERIFY(!error.contains("abc123"));
+        QVERIFY(write(include, QByteArray("x\0y", 3)));
+        QVERIFY(!f.store().save("Binary", {}, false, &error));
+        QVERIFY(QFile::remove(include));
+        const auto other = f.root.filePath("outside");
+        QVERIFY(write(other, "// unrelated"));
+#ifdef Q_OS_WIN
+        QVERIFY(CreateHardLinkW(reinterpret_cast<LPCWSTR>(include.utf16()),
+                                reinterpret_cast<LPCWSTR>(other.utf16()), nullptr));
+#else
+        QVERIFY(::link(QFile::encodeName(other), QFile::encodeName(include)) == 0);
+#endif
+        QVERIFY(!f.store().save("Linked", {}, false, &error));
+        Catalog catalog;
+        QVERIFY(f.store().list(catalog, &error));
+        QVERIFY(catalog.versions.isEmpty());
+    }
+
     void moduleNameDoesNotTurnItsWorkspaceIntoACache()
     {
         Fixture f;
@@ -631,6 +724,113 @@ private slots:
         QVERIFY(f.store().preview(list.versions.first().id, before, &error));
         QCOMPARE(before.saved.value("blueprint/blueprint.json"), EditorFixture::read(EditorFixture::path("blueprint.json")));
         QCOMPARE(before.saved.value("workspace/" + formal), "// accepted");
+    }
+
+    void refreshPreservesSelectionUntilTheUserChoosesAnotherVersion()
+    {
+        Fixture f;
+        QVERIFY(f.setup());
+        QVERIFY(ProjectScaffolder::createRuntime(plan->document, f.workspace));
+        const auto store = f.store();
+        QString error;
+        QVERIFY(store.save("Earlier", {}, true, &error));
+        QVERIFY(store.save("Later", {}, true, &error));
+        Catalog list;
+        QVERIFY(store.list(list, &error));
+        QCOMPARE(list.versions.size(), 2);
+        const auto earlier = list.versions.last().id;
+        ProjectHistoryDialog history(f.project, f.workspace, {}, [] { return true; }, nullptr);
+        auto *versions = history.findChild<QListWidget *>("historyVersions");
+        auto *refresh = history.findChild<QPushButton *>("refreshHistoryButton");
+        auto *restore = history.findChild<QPushButton *>("restoreVersionButton");
+        auto *remove = history.findChild<QPushButton *>("deleteVersionButton");
+        auto *note = history.findChild<QLabel *>("versionNote");
+        auto *status = history.findChild<QLabel *>("historyStatus");
+        QVERIFY(versions && refresh && restore && remove && note && status);
+        QCOMPARE(note->text(), "Later");
+        versions->setCurrentRow(1);
+        QCOMPARE(note->text(), "Earlier");
+
+        // A failed preview loses its data, but the selected record still exists.
+        const auto main = f.path("generated-project/src/main.cpp");
+        QVERIFY(QFile::rename(main, main + ".bak"));
+        refresh->click();
+        QVERIFY(!restore->isEnabled());
+        QVERIFY(QFile::rename(main + ".bak", main));
+        QVERIFY(store.save("Newest", {}, true, &error));
+        refresh->click();
+        QCOMPARE(versions->currentRow(), 2);
+        QCOMPARE(note->text(), "Earlier");
+        QVERIFY(restore->isEnabled());
+
+        // A second window deletes the selected version. Do not silently select
+        // a different target, even if the user tries Refresh a second time.
+        QVERIFY(store.remove(earlier, &error));
+        for (int i = 0; i < 2; ++i) {
+            refresh->click();
+            QCOMPARE(versions->count(), 2);
+            QCOMPARE(versions->currentRow(), -1);
+            QVERIFY(note->text().isEmpty());
+            QVERIFY(!restore->isEnabled());
+            QVERIFY(!remove->isEnabled());
+            QVERIFY(!status->text().isEmpty());
+        }
+        versions->setCurrentRow(1);
+        QCOMPARE(note->text(), "Later");
+        QVERIFY(restore->isEnabled());
+        QVERIFY(remove->isEnabled());
+    }
+
+    void refreshClearsActionsForAnExternallyRemovedSelection()
+    {
+        Fixture f;
+        QVERIFY(f.setup());
+        QString error;
+        const auto store = f.store();
+        QVERIFY(store.save("Earlier", {}, true, &error));
+        QVERIFY(store.save("Later", {}, true, &error));
+        Catalog list;
+        QVERIFY(store.list(list, &error));
+        QCOMPARE(list.versions.size(), 2);
+        ProjectHistoryDialog history(f.project, f.workspace, {}, [] { return true; }, nullptr);
+        auto *versions = history.findChild<QListWidget *>("historyVersions");
+        auto *refresh = history.findChild<QPushButton *>("refreshHistoryButton");
+        auto *remove = history.findChild<QPushButton *>("deleteVersionButton");
+        auto *save = history.findChild<QPushButton *>("saveVersionButton");
+        auto *note = history.findChild<QLabel *>("versionNote");
+        QVERIFY(versions && refresh && remove && save && note);
+        QVERIFY(store.remove(list.versions.first().id, &error));
+        refresh->click();
+        QCOMPARE(versions->currentRow(), -1);
+        QVERIFY(!remove->isEnabled());
+
+        QTimer::singleShot(0, &history, [&] {
+            auto *form = history.findChild<QDialog *>("newVersionDialog");
+            QVERIFY(form);
+            form->findChild<QLineEdit *>("versionName")->setText("New");
+            QTimer::singleShot(2000, form, &QDialog::reject);
+            form->accept();
+        });
+        save->click();
+        QCOMPARE(versions->count(), 2);
+        QCOMPARE(note->text(), "New");
+        versions->setCurrentRow(1);
+        QTimer::singleShot(0, &history, [&] {
+            auto *question = history.findChild<QMessageBox *>("deleteVersionDialog");
+            QVERIFY(question);
+            for (auto *button : question->buttons()) {
+                if (question->buttonRole(button) == QMessageBox::DestructiveRole) {
+                    button->click();
+                    return;
+                }
+            }
+            question->reject();
+            QFAIL("Missing delete action");
+        });
+        remove->click();
+        QCOMPARE(versions->count(), 1);
+        QCOMPARE(versions->currentRow(), 0);
+        QCOMPARE(note->text(), "New");
     }
 
     void dialogCreatesConfirmsAndReopensManagedCopy()

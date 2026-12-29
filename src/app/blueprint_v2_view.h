@@ -16,6 +16,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QContextMenuEvent;
 class QGraphicsItem;
 class QGraphicsPathItem;
 class QGraphicsScene;
@@ -65,7 +66,9 @@ public:
     QStringList selectedEdgeIds() const;
 
     // Layout and viewport inspection / controls.
+    void cancelActiveDrag();
     BlueprintV2Layout exportLayout() const;
+    QSet<QString> movedBeforeDeletion(QSet<QString> deleted) const;
     QPointF nodePosition(int sourceIndex) const;
     QPointF viewportCenter() const;
     double viewportZoom() const;
@@ -178,7 +181,6 @@ private:
     void finishPortDrag(const QPointF &scenePos);
     void cancelPortDrag();
     void commitDragTransaction();
-    void cancelActiveDrag();
     void updateDropGhost(const QString &typeId, const QPointF &scenePos);
     void clearDropGhost();
     void showPendingCreatePlaceholder(const QString &typeId, const QPointF &scenePos);
@@ -191,7 +193,7 @@ private:
     void applyViewportTransform(const QPointF &center, double zoom, bool markUserChanged);
     void handleNodeMoved(int sourceIndex, const QPointF &position);
     void handleUserViewportChanged();
-    void showCanvasContextMenu(const QPoint &globalPos, const QPoint &viewportPos);
+    void showCanvasContextMenu(const QContextMenuEvent &event);
 
     std::shared_ptr<BlueprintV2GroupDragState> m_groupDrag;
     std::unique_ptr<BlueprintV2PortDragState> m_portDrag;
@@ -206,6 +208,7 @@ private:
     QComboBox *m_libraryCategoryCombo = nullptr;
     QLineEdit *m_librarySearchEdit = nullptr;
     bool m_librarySearchComposing = false;
+    bool m_findComposing = false;
     QString m_singleLibraryMatch;
     QTreeWidget *m_libraryTree = nullptr;
     QPushButton *m_addNodeButton = nullptr;

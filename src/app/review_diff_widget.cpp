@@ -585,6 +585,7 @@ std::pair<int, int> ReviewDiffWidget::selectedCandidateLines() const
     const QModelIndexList selectedRows = m_table->selectionModel()->selectedRows();
     int minLine = std::numeric_limits<int>::max();
     int maxLine = 0;
+    int count = 0;
 
     for (const QModelIndex &idx : selectedRows) {
         const int r = idx.row();
@@ -595,10 +596,13 @@ std::pair<int, int> ReviewDiffWidget::selectedCandidateLines() const
             const int line = *m_diff.rows[r].rightLine;
             minLine = std::min(minLine, line);
             maxLine = std::max(maxLine, line);
+            ++count;
         }
     }
 
-    if (maxLine == 0) {
+    // An anchor can describe only one continuous span. Missing candidate
+    // lines are gaps, while removed rows on the left have no candidate line.
+    if (count == 0 || count != maxLine - minLine + 1) {
         return {0, 0};
     }
     return {minLine, maxLine};
@@ -845,7 +849,8 @@ void ReviewDiffWidget::updateCodeScrollRange()
 void ReviewDiffWidget::handleSelectionChanged()
 {
     const auto range = selectedCandidateLines();
-    if (range != m_lastEmittedSelection) {
+    // Even a first click on a removal must clear the default line anchor.
+    if (range.first == 0 || range != m_lastEmittedSelection) {
         m_lastEmittedSelection = range;
         emit selectedCandidateLinesChanged(range.first, range.second);
     }

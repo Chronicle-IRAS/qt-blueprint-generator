@@ -19,7 +19,7 @@ public:
     QString restoredBlueprint() const { return m_restored; }
 
 private:
-    void reload(const QString &preferred = {});
+    void reload(bool keepSelection = false);
     void selectVersion(int row);
     void showFile(int index);
     void saveVersion();
@@ -30,7 +30,7 @@ private:
     ProjectHistory::Store m_store;
     ProjectHistory::Catalog m_catalog;
     ProjectHistory::Preview m_preview;
-    QString m_blueprint, m_restored;
+    QString m_blueprint, m_restored, m_selectedId;
     std::function<bool()> m_current;
     QListWidget *m_versions;
     QLabel *m_usage, *m_status, *m_note;

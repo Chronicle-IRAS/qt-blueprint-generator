@@ -100,6 +100,67 @@ it("can change an English counter from another language without replacing surrou
   await reject({ sourceText: sourceText.replace(old, old + " Increase by 7."), mode: "modify", prompt: "步长改成 2" }, "AMBIGUOUS_STEP");
 });
 
+it.each([
+  ["zh_CN", "计数器，每次加二十", "计数加 20"],
+  ["zh_CN", "计数器，每次增加两个", "计数加 2，"],
+  ["zh_CN", "计数器，每次加十", "计数加 10，"],
+  ["zh_CN", "计数器，每次加十一", "计数加 11"],
+  ["zh_CN", "按钮计数器，每次加九十九", "计数加 99"],
+  ["en", "Counter, increment by four", "increment by 4"],
+  ["en", "Button click, add four", "increment by 4"],
+  ["en", "Counter, increment by ten", "increment by 10"],
+  ["en", "Counter, increment by Twenty-One", "increment by 21"],
+  ["en", "Counter, step size is ninety nine", "increment by 99"],
+  ["en", "Counter, add four per click", "increment by 4"],
+  ["en", "Counter, increment by 1000", "increment by 1000"],
+  ["zh_CN", "计数器，添加两个按钮", "计数加 1，"],
+  ["en", "Button counter, add two buttons", "increment by 1 "],
+  ["en", "Button counter, add a reset button", "increment by 1 "],
+])("understands a counter step without guessing from unrelated text (%s, %s)", async (language, prompt, expected) => {
+  const plan = await suggest({ language, prompt });
+  expect(plan.changes[1].summary).toContain(expected);
+});
+
+it.each([
+  "计数器，每次加负三", "计数器，每次加零", "计数器，每次加半", "计数器，每次加一点五",
+  "计数器，每次加3万", "计数器，每次加一百", "计数器，每次加若干", "计数器，每次加多少待定",
+  "Counter, increment by zero", "Counter, increment by negative three", "Counter, increment by a half",
+  "Counter, increment by two thirds", "Counter, increment by two and a half", "Counter, increment by twenty one point five",
+  "Counter, increment by one hundred", "Counter, increment by several", "Counter, increment by 1/2",
+  "Counter, increment by 1 / 2", "Counter, increment by 1½", "Counter, increment by four to six", "计数器，每次加一到五",
+  "Counter, increment by 0.5", "Counter, increment by -4", "Counter, increment by 9007199254740992",
+])("declines an invalid or unsupported explicit step (%s)", async prompt => {
+  await reject({ prompt }, "STEP_INVALID");
+});
+
+it.each([
+  ["计数加 二十", "把步长从二十改为十一", "计数加 11"],
+  ["increment by Twenty-One", "Change the step from twenty one to ten", "increment by 10"],
+  ["计数加 1", "每次加四", "计数加 4"],
+  ["计数加 1", "Add four", "计数加 4"],
+])("edits the complete step token in an existing description (%s, %s)", async (before, prompt, after) => {
+  const sourceText = chartText.replace("计数加 1", before).replace("从 0 开始", "从 16 开始");
+  const updated = await suggest({ sourceText, mode: "modify", prompt });
+  expect(await preview(sourceText, updated.edits)).toBe(sourceText.replace(before, after));
+  await reject({ sourceText, mode: "modify", prompt: "Change the step from thirty to two" }, "STEP_MISMATCH");
+});
+
+it.each(["Add four columns to each row", "读取 CSV 后增加二十列", "Step 2: validate the data"])("does not edit unrelated quantities in %s", async description => {
+  const previous = JSON.parse(chartText).nodes[1].properties.description;
+  const sourceText = chartText.replace(previous, description);
+  await reject({ sourceText, mode: "modify", prompt: "Change step to five" }, "STEP_NOT_FOUND");
+});
+
+it("leaves fractional and unsupported existing steps untouched", async () => {
+  for (const prompt of ["步长改为零", "Change step to nine point five", "Add four hundred"]) {
+    await reject({ sourceText: chartText, mode: "modify", prompt }, "STEP_INVALID");
+  }
+  for (const current of ["计数加 一百", "increment by one hundred", "increment by two and a half",
+    "increment by 1 / 2", "increment by 1½", "increment by four to six", "每次加一到五"]) {
+    await reject({ sourceText: chartText.replace("计数加 1", current), mode: "modify", prompt: "Change step to five" });
+  }
+});
+
 it("uses the project's actual IDs, occupied inputs and requested types to suggest missing connections", async () => {
   const chart = JSON.parse(chartText);
   chart.nodes[1].id = "sensor";

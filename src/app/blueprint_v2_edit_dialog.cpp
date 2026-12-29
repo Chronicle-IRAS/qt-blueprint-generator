@@ -229,7 +229,8 @@ BlueprintV2EditDialog::BlueprintV2EditDialog(const QJsonObject &targets, int sou
     auto *buttons = new QDialogButtonBox(this);
     m_apply = buttons->addButton(tr("Apply preview (not saved)"), QDialogButtonBox::ActionRole);
     m_apply->setObjectName("v2ApplyPreviewButton");
-    buttons->addButton(tr("Cancel"), QDialogButtonBox::RejectRole);
+    m_apply->setDefault(true);
+    m_cancel = buttons->addButton(tr("Cancel"), QDialogButtonBox::RejectRole);
     layout->addWidget(buttons);
     connect(m_apply, &QPushButton::clicked, this, [this, advanced] {
         for (const auto &field : m_fields) {
@@ -267,10 +268,20 @@ QJsonArray BlueprintV2EditDialog::edits() const
 
 void BlueprintV2EditDialog::setPending(bool pending)
 {
+    if (pending && !m_busy) {
+        auto *field = focusWidget();
+        m_resumeFocus = field && m_formContents->isAncestorOf(field) ? field : m_apply;
+    }
     m_busy = pending;
+    // Disable Cancel first so it cannot take over as the default when Apply loses focus.
+    m_cancel->setEnabled(!pending);
     m_apply->setEnabled(!pending);
     m_formContents->setEnabled(!pending);
     m_error->setText(pending ? tr("Validating preview…") : QString());
+    if (!pending && m_resumeFocus) {
+        m_resumeFocus->setFocus(Qt::OtherFocusReason);
+        m_resumeFocus.clear();
+    }
 }
 
 void BlueprintV2EditDialog::showError(const QString &error)

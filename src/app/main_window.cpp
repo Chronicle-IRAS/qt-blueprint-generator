@@ -89,6 +89,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 #ifdef Q_OS_WIN
@@ -115,11 +116,8 @@ public:
     }
 };
 
-bool strictV2LockMatch(const QJsonArray &projectLocks, const QJsonArray &trustedLocks);
-QJsonObject builtInTrustedRegistry();
-bool readProjectPluginLocks(const QString &directory, QJsonArray &locks);
-bool projectMatchesBuiltInLibrary(const QString &directory);
 bool loadedContentMatchesRegistry(const QJsonObject &reply, const QJsonObject &registry);
+QString libraryReadOnlyHint(const QJsonObject &baseline, const QJsonObject &registry, const QString &fallback);
 
 QString normalizedProjectDirectory(const QString &directory)
 {
@@ -1660,6 +1658,21 @@ QString v2FailureDetail(const QJsonObject &reply, const QString &error, bool tec
         text += "\n" + MainWindow::tr("Cleanup failed; inspect retained staging file: %1").arg(result["retainedTempPath"].toString());
     return text.trimmed();
 }
+QSet<QString> deletedLayoutNodes(const QJsonObject &baseline, const QJsonObject &draft)
+{
+    // A missing exported position can also mean an ambiguous ID. Check both
+    // documents, and only protect unique baseline IDs absent from the draft.
+    QHash<QString, int> counts;
+    for (const auto &node : baseline["readResult"].toObject()["nodes"].toArray())
+        ++counts[node.toObject()["nodeId"].toString()];
+    for (const auto &node : draft["readResult"].toObject()["nodes"].toArray())
+        counts.remove(node.toObject()["nodeId"].toString());
+    QSet<QString> deleted;
+    for (auto it = counts.cbegin(); it != counts.cend(); ++it)
+        if (!it.key().isEmpty() && it.value() == 1) deleted.insert(it.key());
+    return deleted;
+}
+
 struct SingleV2UnitInfo {
     QString unitId;
     QString targetId;
@@ -1843,6 +1856,13 @@ void MainWindow::applyV2HistoryState(const QJsonObject &reply, const QJsonArray 
         const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
         if (m_v2View) {
             m_v2View->setReply(reply.value(QStringLiteral("readResult")).toObject());
+            // Undo can restore the last drag, while the saved layout still
+            // holds the position from before that drag.
+            if (m_v2LayoutStore->hasRetainedPositions()
+                && m_v2LayoutStore->restoredPositionChanged(m_v2View->exportLayout())) {
+                m_v2LayoutDirty = true;
+                m_v2View->setLayoutModified(true);
+            }
             m_v2View->setOperationStatus({});
         }
     }
@@ -1964,7 +1984,9 @@ QString MainWindow::compileHint() const
 {
     if (m_v2CompileErrorCode.isEmpty() || m_v2CompileErrorCode == "SOURCE_CHANGED")
         return m_v2CompileError;
-    return projectHint(m_v2CompileErrorCode);
+    const auto hint = projectHint(m_v2CompileErrorCode);
+    return m_v2CompileErrorCode == "PLUGIN_UNTRUSTED"
+        ? libraryReadOnlyHint(m_v2Baseline, m_v2Registry, hint) : hint;
 }
 
 void MainWindow::showCheckStatus(const QString &message, bool guidance)
@@ -2290,11 +2312,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         const QString targetDir = m_pendingV2SaveAsDirectory;
         const QString expectedSource = m_pendingV2SaveAsSourceText;
         const QString expectedSha = m_pendingV2SaveAsExpectedSha256;
-        // Busy-state UI changes can resize the viewport without a user edit.
-        // Use the original view for a clean layout, but keep in-flight moves.
-        const BlueprintV2Layout capturedLayout = m_v2LayoutDirty
-            ? m_v2View->exportLayout() : m_pendingV2SaveAsLayout;
-        m_pendingV2SaveAsLayout = {};
+        const auto originalLayout = std::exchange(m_pendingV2SaveAsLayout, {});
         m_pendingV2SaveAsDirectory.clear();
         m_pendingV2SaveAsSourceText.clear();
         m_pendingV2SaveAsExpectedSha256.clear();
@@ -2315,6 +2333,10 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
             && returnedResultSha == expectedSha;
         const bool success = transportOk && payloadMatches;
         if (success) {
+            // The scene rebuild cancels any unfinished drag. Copy the same
+            // committed positions, keeping moves released during the write.
+            m_v2View->cancelActiveDrag();
+            const auto capturedLayout = m_v2LayoutDirty ? m_v2View->exportLayout() : originalLayout;
             resetProjectGenerationContext();
             cancelV2Catalog();
             ++m_v2InteractionEpoch;
@@ -2431,6 +2453,18 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
         auto resume = std::move(m_v2Resume);
         clearV2Resume();
         if (success) {
+            QString savedMessage = tr("Blueprint saved and verified.");
+            if (m_v2LayoutWritable && m_v2LayoutStore->hasRetainedPositions()
+                && !m_v2LayoutStore->commitDeletions(deletedLayoutNodes(m_v2Baseline, reply), m_v2LayoutErrorDetail)) {
+                // The blueprint is verified, but a competing layout writer
+                // must not be overwritten or silently dismissed on close.
+                m_v2LayoutWritable = false;
+                m_v2LayoutDirty = true;
+                // Undoing a later move cannot resolve this disk conflict.
+                m_v2View->setLayoutModified(true);
+                m_v2LayoutNotice = V2LayoutNotice::SaveFailed;
+                savedMessage += QLatin1Char(' ') + tr("Blueprint layout save failed: %1").arg(m_v2LayoutErrorDetail);
+            }
             m_v2Baseline = reply;
             m_v2Baseline["writable"] = true;
             m_v2Accepted = m_v2Baseline;
@@ -2447,7 +2481,7 @@ void MainWindow::finishV2Operation(const QJsonObject &reply, const QString &erro
                 const QScopedValueRollback<bool> suppressLayoutDirty(m_suppressV2LayoutDirty, true);
                 m_v2View->setReply(reply["readResult"].toObject());
             }
-            statusBar()->showMessage(tr("Blueprint saved and verified."));
+            statusBar()->showMessage(savedMessage);
         } else {
             const bool digestMismatch = transportVerified && !payloadMatches;
             m_v2Uncertain = outcome == BlueprintV2TransportOutcome::Unknown
@@ -2561,14 +2595,15 @@ void MainWindow::acceptV2Load(const QJsonObject &reply,const QString &directory,
         m_v2View->openDocument(reply["readResult"].toObject(),
                                (layoutOpened && layoutFound) ? &loadedLayout : nullptr);
     }
+    const QString libraryNotice = m_v2Baseline.value(QStringLiteral("libraryMismatch")).toBool()
+        ? libraryReadOnlyHint(m_v2Baseline, registry,
+              tr("Node library does not match this project. The project opened read-only; use Relocate node library to choose the matching trusted declaration file."))
+        : QString();
     if (!workspaceWarning.isEmpty()) {
-        const QString libraryNotice = m_v2Baseline.value(QStringLiteral("libraryMismatch")).toBool()
-            ? tr("Node library does not match this project. The project opened read-only; use Relocate node library to choose the matching trusted declaration file.")
-            : QString();
         m_v2View->setOperationStatus(libraryNotice.isEmpty()
             ? workspaceWarning : workspaceWarning + QLatin1Char('\n') + libraryNotice);
-    } else if (m_v2Baseline.value(QStringLiteral("libraryMismatch")).toBool()) {
-        m_v2View->setOperationStatus(tr("Node library does not match this project. The project opened read-only; use Relocate node library to choose the matching trusted declaration file."));
+    } else if (!libraryNotice.isEmpty()) {
+        m_v2View->setOperationStatus(libraryNotice);
     } else if (!m_exampleWorkspace.isEmpty()) {
         // Restored reviews need the identity from this load's successful compile.
         connect(this, &MainWindow::v2CompileFinished, this, [this, epoch = m_v2DocumentEpoch](bool ok) {
@@ -2620,7 +2655,10 @@ bool MainWindow::saveV2LayoutInternal(bool bumpInteractionEpoch)
     }
     const BlueprintV2Layout layout = m_v2View->exportLayout();
     QString error;
-    if (!m_v2LayoutStore->save(layout, error)) {
+    const auto pendingDeletions = isV2SemanticModified()
+        ? deletedLayoutNodes(m_v2Baseline, m_v2Accepted) : QSet<QString>{};
+    if (!m_v2LayoutStore->save(layout, error, pendingDeletions,
+                               m_v2View->movedBeforeDeletion(pendingDeletions))) {
         m_v2LayoutWritable = false;
         m_v2LayoutDirty = true;
         m_v2LayoutNotice = V2LayoutNotice::SaveFailed;
@@ -3199,19 +3237,36 @@ bool strictV2LockMatch(const QJsonArray &projectLocks, const QJsonArray &trusted
     return true;
 }
 
-QJsonObject builtInTrustedRegistry()
+QJsonObject matchingBuiltInRegistry(const QJsonArray &locks)
 {
-    static const QJsonObject registry = [] {
-        QFile file(BlueprintV2ProjectDialog::builtInBundlePath());
-        if (!file.open(QIODevice::ReadOnly)) return QJsonObject{};
-        const auto document = QJsonDocument::fromJson(file.readAll());
-        if (!document.isObject()) return QJsonObject{};
-        const auto object = document.object();
-        if (!object.value(QStringLiteral("descriptors")).isArray()
-            || !object.value(QStringLiteral("trustedLocks")).isArray()) return QJsonObject{};
-        return object;
+    if (locks.isEmpty()) return {};
+    // Auto-restore only an exact, complete match against an embedded catalog.
+    // A single matching Qt pin is insufficient, even for the default library.
+    static const QList<QJsonObject> registries = [] {
+        QList<QJsonObject> result;
+        for (const auto &path : {BlueprintV2ProjectDialog::pipelineBundlePath(),
+                                 BlueprintV2ProjectDialog::builtInBundlePath()}) {
+            QJsonObject registry;
+            if (readProjectRegistry(path, registry).isEmpty()) result.append(registry);
+        }
+        return result;
     }();
-    return registry;
+    for (const auto &registry : registries) {
+        if (strictV2LockMatch(locks, registry.value(QStringLiteral("trustedLocks")).toArray()))
+            return registry;
+    }
+    return {};
+}
+
+QString libraryReadOnlyHint(const QJsonObject &baseline, const QJsonObject &registry, const QString &fallback)
+{
+    // Read-only open intentionally skips the library. Use the loaded locks for
+    // guidance only, without changing the empty registry or granting edits.
+    if (!baseline["libraryMismatch"].toBool() || !registry["trustedLocks"].toArray().isEmpty()
+        || !registry["descriptors"].toArray().isEmpty()) return fallback;
+    const auto locks = baseline["readResult"].toObject()["document"].toObject()["pluginLocks"].toArray();
+    if (matchingBuiltInRegistry(locks).isEmpty()) return fallback;
+    return MainWindow::tr("Opened read-only without loading the built-in node library. Reopen the project with the built-in library to edit.");
 }
 
 bool readProjectPluginLocks(const QString &directory, QJsonArray &locks)
@@ -3241,13 +3296,11 @@ bool readProjectPluginLocks(const QString &directory, QJsonArray &locks)
     return true;
 }
 
-bool projectMatchesBuiltInLibrary(const QString &directory)
+QJsonObject projectBuiltInRegistry(const QString &directory)
 {
     QJsonArray locks;
-    if (!readProjectPluginLocks(directory, locks)) return false;
-    const auto builtIn = builtInTrustedRegistry();
-    return !builtIn.isEmpty()
-        && strictV2LockMatch(locks, builtIn.value(QStringLiteral("trustedLocks")).toArray());
+    if (!readProjectPluginLocks(directory, locks)) return {};
+    return matchingBuiltInRegistry(locks);
 }
 
 // Verify the content the reader actually loaded, not only the earlier directory scan.
@@ -3285,13 +3338,8 @@ void MainWindow::openV2Project(const QString &input, const QString &bundlePath) 
     if (!sourceIssue.isEmpty()) { failed(sourceIssue); return; }
     bool strictLibrary = false;
     if (bundlePath.isEmpty()) {
-        if (projectMatchesBuiltInLibrary(directory)) {
-            const auto builtIn = builtInTrustedRegistry();
-            if (!builtIn.isEmpty()) {
-                registry = builtIn;
-                strictLibrary = true;
-            }
-        }
+        registry = projectBuiltInRegistry(directory);
+        strictLibrary = !registry.isEmpty();
         if (registry.isEmpty())
             registry = QJsonObject{{"descriptors", QJsonArray()}, {"trustedLocks", QJsonArray()}};
     } else {
@@ -3307,7 +3355,7 @@ void MainWindow::openRecentV2Project(const QString &directory) {
     const auto located = ProjectPaths::locate(directory);
     const auto project = located.isEmpty() ? directory : located;
     if (!project.isEmpty() && projectSourceIssue(project).isEmpty()
-        && projectMatchesBuiltInLibrary(project)) {
+        && !projectBuiltInRegistry(project).isEmpty()) {
         openV2Project(project);
         return;
     }
@@ -3455,21 +3503,15 @@ void MainWindow::chooseOpenV2Project(const QString &suggestedDirectory) {
     const auto refreshLibraryState = [&] {
         const auto project = BlueprintWelcomePanel::projectDirectoryForPath(directory->text());
         QJsonArray locks;
-        if (project.isEmpty() || !projectSourceIssue(project).isEmpty()
-            || !readProjectPluginLocks(project, locks)) {
-            libraryStatus->clear();
-            return;
-        }
-        const auto builtInRegistry = builtInTrustedRegistry();
-        const bool matchesBuiltIn = !builtInRegistry.isEmpty()
-            && strictV2LockMatch(locks, builtInRegistry.value(QStringLiteral("trustedLocks")).toArray());
-        if (matchesBuiltIn) {
+        const bool locksKnown = !project.isEmpty() && projectSourceIssue(project).isEmpty()
+            && readProjectPluginLocks(project, locks);
+        if (locksKnown && !matchingBuiltInRegistry(locks).isEmpty()) {
             if (!builtIn->isChecked()) {
                 const QSignalBlocker blocked(builtIn);
                 builtIn->setChecked(true);
+                autoCheckedBuiltIn = true;
             }
             bundleRow->setDisabled(true);
-            autoCheckedBuiltIn = true;
             libraryStatus->setText(tr("The built-in Qt Widgets node library matches all plugin locks in this project and will be restored automatically."));
         } else {
             if (autoCheckedBuiltIn && builtIn->isChecked()) {
@@ -3478,7 +3520,9 @@ void MainWindow::chooseOpenV2Project(const QString &suggestedDirectory) {
                 bundleRow->setDisabled(false);
             }
             autoCheckedBuiltIn = false;
-            if (locks.isEmpty())
+            if (!locksKnown)
+                libraryStatus->clear();
+            else if (locks.isEmpty())
                 libraryStatus->setText(tr("This project has no plugin locks. It opens without plugins."));
             else
                 libraryStatus->setText(tr("This project requires an external node library. Choose the matching trusted declaration JSON file to relocate it, or open read-only."));
@@ -3491,7 +3535,10 @@ void MainWindow::chooseOpenV2Project(const QString &suggestedDirectory) {
         refreshLibraryState();
     });
     connect(bundle, &QLineEdit::textChanged, issue, &QLabel::hide);
-    connect(builtIn, &QCheckBox::toggled, issue, &QLabel::hide);
+    connect(builtIn, &QCheckBox::toggled, &dialog, [issue, &autoCheckedBuiltIn] {
+        autoCheckedBuiltIn = false;
+        issue->hide();
+    });
     QString selectedDirectory;
     QJsonObject selectedRegistry;
     bool selectedReadOnly = false;
@@ -3595,7 +3642,8 @@ void MainWindow::updateModePermissions() {
     m_v2View->setEditState(editable, busy, m_v2Uncertain
         ? tr("Save outcome unknown; explicit reload required")
         : libraryMismatch
-            ? tr("Node library does not match this project; relocate the matching trusted library to edit")
+            ? libraryReadOnlyHint(m_v2Baseline, m_v2Registry,
+                  tr("Node library does not match this project; relocate the matching trusted library to edit"))
             : policy.isEmpty() ? QString() : tr("Directory protection prevents editing (%1)").arg(policy));
     if (m_relocateLibraryAction) {
         m_relocateLibraryAction->setVisible(libraryMismatch);
@@ -3714,6 +3762,7 @@ bool MainWindow::saveProjectAs(const QString &directory)
     m_pendingV2SaveAsDirectory = normalizedProjectDirectory(directory);
     m_pendingV2SaveAsSourceText = acceptedSource;
     m_pendingV2SaveAsExpectedSha256 = WorkspaceIo::sha256(acceptedSource.toUtf8());
+    m_v2View->cancelActiveDrag();
     m_pendingV2SaveAsLayout = m_v2View->exportLayout();
     m_v2Operation = QStringLiteral("save-as");
     updateModePermissions();
@@ -4964,6 +5013,34 @@ void MainWindow::startGeneration()
     generateNode(selectedV2NodeId());
 }
 
+void MainWindow::failGenerationPreflight(const QString &nodeId, const QString &message, bool clearCompiledPlan)
+{
+    // Local checks did not dispatch a request or open a cached review. Only
+    // a confirmed plan can carry its queue and retry target into this attempt.
+    m_generationNodeId = nodeId;
+    m_generationLastFromCache = false;
+    m_generationLastDispatched = false;
+    m_generationCompletedCount = m_plan ? m_plan->total - int(m_plan->remaining.size()) : 0;
+    m_generationTotalCount = m_plan ? m_plan->total : 1;
+    if (!m_plan) {
+        m_retryContext.reset();
+        m_generationActiveModel.clear();
+        m_generationActiveOrigin.clear();
+    }
+    m_generationProgress->setState({}); // Clear the previous request's elapsed time and transfer trace.
+    if (clearCompiledPlan) {
+        invalidateV2GenerationContext(message, /*clearCompiledPlan=*/true, /*showFeedback=*/true);
+        return;
+    }
+    m_v2LastGenerationError = message;
+    m_generationUiPhase = GenerationController::Phase::Failed;
+    m_generationProgressDetail = GenerationController::sanitizeSafeText(message);
+    m_generationProgressDismissed = false;
+    statusBar()->showMessage(message);
+    if (m_v2View) m_v2View->setOperationStatus(message);
+    updateGenerationUi();
+}
+
 void MainWindow::generateNode(const QString &nodeId)
 {
     if (!m_v2Mode || isOfflineContext(m_workspacePathEdit->text()))
@@ -4973,43 +5050,25 @@ void MainWindow::generateNode(const QString &nodeId)
         return;
     if (m_v2Uncertain) {
         const QString message = tr("Save outcome unknown. Inspect the file and explicitly reload before generating.");
-        m_v2LastGenerationError = message;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = message;
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(message);
-        m_v2View->setOperationStatus(message);
-        updateGenerationUi();
+        failGenerationPreflight(nodeId, message);
         return;
     }
     if (isV2SemanticModified()) {
         const QString message = tr("Save Blueprint semantic changes before generating.");
-        m_v2LastGenerationError = message;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = message;
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(message);
-        m_v2View->setOperationStatus(message);
-        updateGenerationUi();
+        failGenerationPreflight(nodeId, message);
         return;
     }
     if (!canUseV2BuildExport()) {
         const QString message = m_v2CompileError.isEmpty()
             ? tr("Blueprint cannot generate until compilation succeeds.")
             : tr("Blueprint cannot generate: %1").arg(compileHint());
-        m_v2LastGenerationError = message;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = message;
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(message);
-        m_v2View->setOperationStatus(message);
-        updateGenerationUi();
+        failGenerationPreflight(nodeId, message);
         return;
     }
     const auto compiled = *m_v2CompileContext;
     QString diskError;
     if (!verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText, compiled.sourceSha256, &diskError)) {
-        invalidateV2GenerationContext(diskError, /*clearCompiledPlan=*/true, /*showFeedback=*/true);
+        failGenerationPreflight(nodeId, diskError, /*clearCompiledPlan=*/true);
         return;
     }
     if (nodeId.isEmpty())
@@ -5084,13 +5143,7 @@ void MainWindow::generateNode(const QString &nodeId)
         }
     }
     if (!validPath || !pathError.isEmpty()) {
-        m_v2LastGenerationError = pathError;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = GenerationController::sanitizeSafeText(pathError);
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(pathError);
-        m_v2View->setOperationStatus(pathError);
-        updateGenerationUi();
+        failGenerationPreflight(nodeId, pathError);
         return;
     }
     QString reuseDetail;
@@ -5098,43 +5151,18 @@ void MainWindow::generateNode(const QString &nodeId)
     if (pendingReuse == PendingReviewReuse::Damaged) {
         const QString message = tr("Existing review record for %1 is incomplete (%2). Resume review or reject it before generating.")
                                     .arg(nodeId, reuseDetail);
-        m_v2LastGenerationError = message;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = GenerationController::sanitizeSafeText(message);
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(message);
-        m_v2View->setOperationStatus(message);
-        updateGenerationUi();
+        failGenerationPreflight(nodeId, message);
         return;
     }
     if (pendingReuse == PendingReviewReuse::Reusable) {
-        // Reuse the persisted review record: no provider request and no new charge.
-        const auto provider = m_plan ? m_plan->provider : AiProviderSettings::load(QSettings());
-        m_v2LastGenerationError.clear();
-        m_v2View->setOperationStatus({});
-        m_generationNodeId = nodeId;
-        m_generationProgressDismissed = false;
-        m_generationProgressDetail = tr("Reused existing review record for %1 (no provider request sent).").arg(nodeId);
-        m_generationCompletedCount = m_plan ? m_plan->total - int(m_plan->remaining.size()) : 0;
-        m_generationTotalCount = m_plan ? m_plan->total : 1;
-        m_generationActiveModel = provider.model;
-        m_generationActiveOrigin = provider.displayOrigin();
-        m_generationLastFromCache = true;
-        m_generationLastDispatched = false;
-        m_generationUiPhase = GenerationController::Phase::Reviewing;
-        if (!m_plan) {
-            m_retryContext = RetryContext{QStringList{nodeId}, workspace, identity, provider,
-                                          compiled.projectEpoch, compiled.documentEpoch, compiled.semanticEpoch,
-                                          0, 1, false};
-        }
-        resumeReview(nodeId, /*example=*/false, provider);
-        if (!m_reviewDialog) {
-            m_generationLastFromCache = false;
-            m_generationUiPhase = GenerationController::Phase::Failed;
-            if (!m_v2LastGenerationError.isEmpty())
-                m_generationProgressDetail = GenerationController::sanitizeSafeText(m_v2LastGenerationError);
-        }
-        updateGenerationUi();
+        // Only the plan dialog showed the provider. A direct cache hit must
+        // still confirm the destination before sending review feedback.
+        resumeReview(nodeId, /*example=*/false, m_plan ? std::optional{m_plan->provider} : std::nullopt);
+        return;
+    }
+    const auto provider = m_plan ? m_plan->provider : AiProviderSettings::load(QSettings());
+    if (!provider.validate()) {
+        failGenerationPreflight(nodeId, tr("AI provider settings are invalid."));
         return;
     }
     // Before the first generation only the blueprint belongs to this project.
@@ -5144,13 +5172,7 @@ void MainWindow::generateNode(const QString &nodeId)
     const bool legacy = existing && WorkspaceIo::loadManifestSnapshot(workspace, manifest, nullptr)
         && manifest.value("version") == 1;
     if (!snapshotProject(existing && !legacy ? workspace : QString(), tr("Before generation"), &pathError)) {
-        m_v2LastGenerationError = pathError;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = GenerationController::sanitizeSafeText(pathError);
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(pathError);
-        m_v2View->setOperationStatus(pathError);
-        updateGenerationUi();
+        failGenerationPreflight(nodeId, pathError);
         return;
     }
     m_v2LastGenerationError.clear();
@@ -5174,7 +5196,7 @@ void MainWindow::generateNode(const QString &nodeId)
     session.unitIrSha256 = compiled.unitIrSha256;
     session.workspace = normalizedProjectDirectory(workspace);
     session.nodeId = nodeId;
-    session.provider = m_plan ? m_plan->provider : AiProviderSettings::load(QSettings());
+    session.provider = provider;
     m_v2ActiveGeneration = session;
     updateV2BlueprintWatcher();
 
@@ -5361,15 +5383,14 @@ void MainWindow::openReviewDialog(const BlueprintDocument &snapshot,
         m_generationNodeId = v2Session.nodeId;
         m_generationActiveModel = v2Session.provider.model;
         m_generationActiveOrigin = v2Session.provider.displayOrigin();
-        if (!m_plan && m_generationTotalCount <= 0) {
+        // A standalone review owns its retry target, even after a different request was cancelled.
+        // Only an active plan can carry progress and remaining modules across reviews.
+        if (!m_plan) {
             m_generationTotalCount = 1;
             m_generationCompletedCount = 0;
-        }
-        if (!m_retryContext) {
             m_retryContext = RetryContext{QStringList{v2Session.nodeId}, workspace, reviewIdentity,
                                           v2Session.provider, v2Session.projectEpoch,
-                                          v2Session.documentEpoch, v2Session.semanticEpoch,
-                                          m_generationCompletedCount, qMax(1, m_generationTotalCount), false};
+                                          v2Session.documentEpoch, v2Session.semanticEpoch, 0, 1, false};
         }
     }
     auto reviewGuard = [owner, activeV2 = v2Session](QString *error) -> bool {
@@ -5451,40 +5472,29 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
         || m_generationController->state() == GenerationController::State::Generating) {
         return;
     }
-    const auto failV2 = [this](const QString &message) {
-        m_v2LastGenerationError = message;
-        m_generationUiPhase = GenerationController::Phase::Failed;
-        m_generationProgressDetail = GenerationController::sanitizeSafeText(message);
-        m_generationProgressDismissed = false;
-        statusBar()->showMessage(message);
-        if (m_v2View) {
-            m_v2View->setOperationStatus(message);
-        }
-        updateGenerationUi();
-    };
+    const QString nodeId = requestedNode.isEmpty() ? selectedV2NodeId() : requestedNode;
     if (m_v2Uncertain) {
-        failV2(tr("Save outcome unknown. Inspect the file and explicitly reload before resuming review."));
+        failGenerationPreflight(nodeId, tr("Save outcome unknown. Inspect the file and explicitly reload before resuming review."));
         return;
     }
     if (isV2SemanticModified()) {
-        failV2(tr("Save Blueprint semantic changes before resuming review."));
+        failGenerationPreflight(nodeId, tr("Save Blueprint semantic changes before resuming review."));
         return;
     }
     if (!canUseV2BuildExport()) {
         const QString message = m_v2CompileError.isEmpty()
             ? tr("Blueprint cannot resume review until compilation succeeds.")
             : tr("Blueprint cannot resume review: %1").arg(compileHint());
-        failV2(message);
+        failGenerationPreflight(nodeId, message);
         return;
     }
     const auto compiled = *m_v2CompileContext;
     QString diskError;
     if (!verifyV2DiskBlueprintUnchanged(compiled.directory, compiled.sourceText,
                                         compiled.sourceSha256, &diskError)) {
-        invalidateV2GenerationContext(diskError, /*clearCompiledPlan=*/true, /*showFeedback=*/true);
+        failGenerationPreflight(nodeId, diskError, /*clearCompiledPlan=*/true);
         return;
     }
-    const QString nodeId = requestedNode.isEmpty() ? selectedV2NodeId() : requestedNode;
     if (nodeId.isEmpty() || (example &&
         (m_exampleWorkspace.isEmpty() || QDir(m_workspacePathEdit->text()) != QDir(m_exampleWorkspace)
          || !EditorExample::matchesSourceDigest(compiled.sourceSha256)))) {
@@ -5494,18 +5504,18 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
     QString pathError;
     if (!validateWorkspacePath(workspace, /*mustExist=*/true, compiled.directory,
                               compiled.canonicalDirectory, &pathError)) {
-        failV2(pathError);
+        failGenerationPreflight(nodeId, pathError);
         return;
     }
     QString workspaceError;
     if (!verifyV2GeneratedWorkspace(workspace, compiled.document, &workspaceError)) {
-        failV2(workspaceError);
+        failGenerationPreflight(nodeId, workspaceError);
         return;
     }
     QString loadError;
     auto loaded = ReviewStore::loadLatest(workspace, nodeId, &loadError);
     if (!loaded) {
-        failV2(loadError.isEmpty()
+        failGenerationPreflight(nodeId, loadError.isEmpty()
                    ? tr("No saved review found for the selected node in this workspace.")
                    : tr("Cannot open saved review: %1").arg(loadError));
         return;
@@ -5515,7 +5525,7 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
         compiled.coreIrSha256, compiled.unitIrSha256);
     if (loaded->versions.isEmpty() || loaded->sourceIdentity != expectedIdentity
         || (example && loaded->versions.last().generationId != QStringLiteral("example_") + nodeId)) {
-        failV2(tr("Saved review does not match the current Blueprint source."));
+        failGenerationPreflight(nodeId, tr("Saved review does not match the current Blueprint source."));
         return;
     }
     V2GenerationSession session;
@@ -5544,6 +5554,7 @@ void MainWindow::resumeReview(const QString &requestedNode, bool example,
     }
     m_generationNodeId = nodeId;
     m_generationSnapshot = compiled.document;
+    m_generationProgressDetail = tr("Reused existing review record for %1 (no provider request sent).").arg(nodeId);
     m_generationLastFromCache = true;
     m_generationLastDispatched = false;
     openReviewDialog(m_generationSnapshot, workspace, ProjectScaffolder::Mode::LinearRuntime,
@@ -5973,11 +5984,13 @@ void MainWindow::updateGenerationUi()
             if (!m_v2LastGenerationError.isEmpty() && state != GenerationController::State::Generating) {
                 status = tr("Failed: %1").arg(m_v2LastGenerationError);
                 tooltip = m_v2LastGenerationError;
-            } else if (!offline && state == GenerationController::State::Failed) {
+            } else if (!offline && state == GenerationController::State::Failed
+                       && m_generationUiPhase == GenerationController::Phase::Failed) {
                 status = tr("Failed: %1").arg(m_generationController->errorMessage());
                 if (!m_generationNodeId.isEmpty())
                     status = tr("%1: %2").arg(m_generationNodeId, status);
-            } else if (!offline && state == GenerationController::State::Cancelled) {
+            } else if (!offline && state == GenerationController::State::Cancelled
+                       && m_generationUiPhase == GenerationController::Phase::Cancelled) {
                 status = tr("Cancelled");
                 if (!m_generationNodeId.isEmpty())
                     status = tr("%1: %2").arg(m_generationNodeId, status);
@@ -6983,6 +6996,7 @@ void MainWindow::deployApplication()
     request.buildDirectory = m_runtime->buildDirectory();
     request.targetDirectory = target;
     request.qtKit = *kit;
+    request.trustedMinGWCompiler = m_runtime->trustedMinGWCompiler();
     const QString tool = m_windeployqtEdit->text().trimmed();
     if (!tool.isEmpty())
         request.qtKit.windeployqtPath = QDir::fromNativeSeparators(tool);

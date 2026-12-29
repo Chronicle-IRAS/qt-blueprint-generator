@@ -2,6 +2,7 @@
 #include <QDialog>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QPointer>
 class QCheckBox;
 class QComboBox;
 class QLineEdit;
@@ -36,6 +37,8 @@ private:
     QWidget *m_formContents;
     QLabel *m_error;
     QPushButton *m_apply;
+    QPushButton *m_cancel;
+    QPointer<QWidget> m_resumeFocus;
 protected:
     void reject() override;
 private:

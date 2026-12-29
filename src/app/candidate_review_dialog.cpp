@@ -264,7 +264,7 @@ struct CandidateReviewDialog::Impl {
         if (!hasComposerText() && editingCommentId.isEmpty()) {
             composerAnchor.reset();
         } else if (!composerAnchor && wholeBatchPending() && row >= 0 && row < files.size()
-                   && reviewDiffView->candidateLineCount() > 0) {
+                   && hasCommentRange()) {
             const auto &file = session.versions.last().files[row];
             composerAnchor = ReviewAnchor{generation, file.relativePath, file.candidateSha256,
                                           commentStartLineSpin->value(), commentEndLineSpin->value()};
@@ -620,6 +620,31 @@ struct CandidateReviewDialog::Impl {
         }
     }
 
+    bool hasCommentRange() const
+    {
+        return commentStartLineSpin->value() > 0 && commentEndLineSpin->value() > 0;
+    }
+
+    void setCommentRange(int first, int last)
+    {
+        const QSignalBlocker b1(commentStartLineSpin);
+        const QSignalBlocker b2(commentEndLineSpin);
+        const int count = reviewDiffView->candidateLineCount();
+        const bool validRange = count > 0 && first > 0 && last >= first;
+        // Zero is a placeholder only. Either spin box can restore a real line
+        // even if there is just one candidate line to choose from.
+        const int minimum = validRange ? 1 : 0;
+        const bool availabilityChanged = hasCommentRange() != validRange;
+        for (auto *spin : {commentStartLineSpin, commentEndLineSpin}) {
+            spin->setRange(minimum, count);
+            spin->setSpecialValueText(validRange ? QString() : QStringLiteral("\u2014"));
+        }
+        commentStartLineSpin->setValue(validRange ? first : 0);
+        commentEndLineSpin->setValue(validRange ? last : 0);
+        updateAnchorLabel();
+        if (availabilityChanged) updateCommentButtons();
+    }
+
     void updateAnchorLabel(bool selectionChanged = true)
     {
         // Do not resurrect a cleared draft at a different selection via Undo.
@@ -639,12 +664,12 @@ struct CandidateReviewDialog::Impl {
                 CandidateReviewDialog::tr("Select a candidate file and lines in the diff view to anchor a comment."));
             return;
         }
-        int firstLine = commentStartLineSpin ? commentStartLineSpin->value() : 0;
-        int lastLine = commentEndLineSpin ? commentEndLineSpin->value() : 0;
-        if (firstLine > lastLine) {
-            std::swap(firstLine, lastLine);
+        if (!hasCommentRange()) {
+            reviewAnchorLabel->setText(
+                CandidateReviewDialog::tr("Select a single range of consecutive candidate lines to add a comment."));
+            return;
         }
-        const QString range = formatLineRange(firstLine, lastLine);
+        const QString range = formatLineRange(commentStartLineSpin->value(), commentEndLineSpin->value());
         reviewAnchorLabel->setText(
             CandidateReviewDialog::tr("Anchor: %1 (%2)").arg(files[row].path, range));
     }
@@ -735,6 +760,7 @@ struct CandidateReviewDialog::Impl {
         const bool composing = composerAnchor.has_value() || hasComposerText();
         const bool canRegenerate = valid && latest && !regenerating && !ReviewStore::atVersionLimit(session);
         const bool canCompose = canRegenerate && noPendingSub;
+        const bool canWriteComment = canCompose && (composerAnchor || (hasCandidateLines && hasCommentRange()));
 
         if (commentStartLineSpin) {
             commentStartLineSpin->setEnabled(hasCandidateLines && !regenerating);
@@ -743,14 +769,14 @@ struct CandidateReviewDialog::Impl {
             commentEndLineSpin->setEnabled(hasCandidateLines && !regenerating);
         }
         if (commentTextEdit) {
-            commentTextEdit->setReadOnly(!canCompose || (!hasCandidateLines && !composerAnchor));
+            commentTextEdit->setReadOnly(!canWriteComment);
         }
 
         if (addCommentButton) {
             addCommentButton->setText(editingCommentId.isEmpty()
                 ? CandidateReviewDialog::tr("Add comment")
                 : CandidateReviewDialog::tr("Save comment"));
-            addCommentButton->setEnabled(canCompose && (hasCandidateLines || composerAnchor));
+            addCommentButton->setEnabled(canWriteComment);
         }
         if (cancelCommentEditButton) {
             cancelCommentEditButton->setVisible(composing);
@@ -773,8 +799,13 @@ struct CandidateReviewDialog::Impl {
         const bool canSubmit = canCompose && !composing && hasCurrentDraftComments() && regenerateHandler;
         const bool canRetry = canRegenerate && !noPendingSub && regenerateHandler;
         if (providerConfirmation) {
-            providerSummary->setVisible(canSubmit || canRetry);
-            providerConfirmation->setVisible(canSubmit || canRetry);
+            // Keep the checkbox below the comment controls while editing.
+            // A second click on Cancel must never grant permission to regenerate.
+            const bool canConfirm = canSubmit || canRetry;
+            const bool showProvider = canConfirm || (canCompose && composing);
+            providerSummary->setVisible(showProvider);
+            providerConfirmation->setVisible(showProvider);
+            providerConfirmation->setEnabled(canConfirm);
         }
         if (submitReviewButton) {
             submitReviewButton->setEnabled(canSubmit && providerConfirmed());
@@ -1083,30 +1114,19 @@ struct CandidateReviewDialog::Impl {
         if (!reviewEnabled || !reviewDiffView) {
             return;
         }
-        int savedStart = 1;
-        int savedEnd = 1;
-        bool hadSelection = false;
-        if (preserveLineSelection && commentStartLineSpin && commentEndLineSpin) {
-            savedStart = commentStartLineSpin->value();
-            savedEnd = commentEndLineSpin->value();
-            const auto sel = reviewDiffView->selectedCandidateLines();
-            hadSelection = (sel.first > 0 && sel.second > 0);
-        }
+        // A new file starts at line 1. A refresh keeps even an explicitly
+        // invalid selection unanchored until the reviewer chooses a range.
+        const bool keepRange = preserveLineSelection && reviewDiffView->candidateLineCount() > 0;
+        const int first = keepRange ? commentStartLineSpin->value() : 1;
+        const int last = keepRange ? commentEndLineSpin->value() : 1;
+        const bool hadSelection = keepRange && reviewDiffView->selectedCandidateLines().first > 0;
 
         if (row < 0 || row >= files.size() || selectedVersionIndex < 0
             || selectedVersionIndex >= session.versions.size()) {
             updateDiffHeaders();
             reviewDiffView->setDiff({}, {});
             reviewDiffView->setLineCommentCounts({});
-            if (commentStartLineSpin && commentEndLineSpin) {
-                const QSignalBlocker b1(commentStartLineSpin);
-                const QSignalBlocker b2(commentEndLineSpin);
-                commentStartLineSpin->setRange(1, 1);
-                commentEndLineSpin->setRange(1, 1);
-                commentStartLineSpin->setValue(1);
-                commentEndLineSpin->setValue(1);
-            }
-            updateAnchorLabel();
+            setCommentRange(0, 0);
             return;
         }
 
@@ -1121,31 +1141,16 @@ struct CandidateReviewDialog::Impl {
 
         updateDiffHeaders();
         // Right pane ALWAYS shows the immutable original candidate so line anchors never rebind.
-        reviewDiffView->setDiff(f.leftText, f.originalCandidateText);
-        rebuildLineCommentCounts();
-
-        const int lineCount = reviewDiffView->candidateLineCount();
-        const int maxSpin = std::max(1, lineCount);
-        const int nextStart = preserveLineSelection ? std::clamp(savedStart, 1, maxSpin) : 1;
-        const int nextEnd = preserveLineSelection ? std::clamp(std::max(savedStart, savedEnd), 1, maxSpin) : 1;
-
-        if (commentStartLineSpin && commentEndLineSpin) {
-            const QSignalBlocker b1(commentStartLineSpin);
-            const QSignalBlocker b2(commentEndLineSpin);
-            commentStartLineSpin->setRange(1, maxSpin);
-            commentEndLineSpin->setRange(1, maxSpin);
-            commentStartLineSpin->setValue(nextStart);
-            commentEndLineSpin->setValue(nextEnd);
-        }
-
-        if (preserveLineSelection && hadSelection && lineCount > 0) {
+        {
             const QSignalBlocker diffBlocker(reviewDiffView);
-            reviewDiffView->selectCandidateLines(nextStart, nextEnd);
+            reviewDiffView->setDiff(f.leftText, f.originalCandidateText);
+            rebuildLineCommentCounts();
+            if (hadSelection) reviewDiffView->selectCandidateLines(first, last);
         }
+        setCommentRange(first, last);
 
         current->setSourceText(currentText);
         diff();
-        updateAnchorLabel();
     }
 
     bool loadPreview(File &file, Status failure)
@@ -1397,13 +1402,7 @@ struct CandidateReviewDialog::Impl {
                     const QSignalBlocker diffBlocker(reviewDiffView);
                     reviewDiffView->setHighlightedCandidateRange(lo, hi);
                 }
-                if (commentStartLineSpin && commentEndLineSpin) {
-                    const QSignalBlocker b1(commentStartLineSpin);
-                    const QSignalBlocker b2(commentEndLineSpin);
-                    commentStartLineSpin->setValue(lo);
-                    commentEndLineSpin->setValue(hi);
-                }
-                updateAnchorLabel();
+                setCommentRange(lo, hi);
             }
         }
         updateCommentButtons();
@@ -2283,39 +2282,15 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     connect(d->list, &QListWidget::currentRowChanged, this, [this](int row) { d->select(row); });
     connect(d->candidate, &QPlainTextEdit::textChanged, this, [this] { d->candidateEdited(); });
     connect(d->reviewDiffView, &ReviewDiffWidget::selectedCandidateLinesChanged, this,
-            [this](int firstLine, int lastLine) {
-        if (firstLine > 0 && lastLine > 0) {
-            const QSignalBlocker b1(d->commentStartLineSpin);
-            const QSignalBlocker b2(d->commentEndLineSpin);
-            d->commentStartLineSpin->setValue(firstLine);
-            d->commentEndLineSpin->setValue(lastLine);
-        }
-        d->updateAnchorLabel();
-    });
-    connect(d->commentStartLineSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
-        if (val > d->commentEndLineSpin->value()) {
-            const QSignalBlocker b(d->commentEndLineSpin);
-            d->commentEndLineSpin->setValue(val);
-        }
-        if (d->reviewDiffView && d->reviewDiffView->candidateLineCount() > 0) {
-            const QSignalBlocker diffBlocker(d->reviewDiffView);
-            d->reviewDiffView->selectCandidateLines(d->commentStartLineSpin->value(),
-                                                    d->commentEndLineSpin->value());
-        }
-        d->updateAnchorLabel();
-    });
-    connect(d->commentEndLineSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
-        if (val < d->commentStartLineSpin->value()) {
-            const QSignalBlocker b(d->commentStartLineSpin);
-            d->commentStartLineSpin->setValue(val);
-        }
-        if (d->reviewDiffView && d->reviewDiffView->candidateLineCount() > 0) {
-            const QSignalBlocker diffBlocker(d->reviewDiffView);
-            d->reviewDiffView->selectCandidateLines(d->commentStartLineSpin->value(),
-                                                    d->commentEndLineSpin->value());
-        }
-        d->updateAnchorLabel();
-    });
+            [this](int firstLine, int lastLine) { d->setCommentRange(firstLine, lastLine); });
+    const auto selectRange = [this](int value) {
+        int first = d->commentStartLineSpin->value();
+        int last = d->commentEndLineSpin->value();
+        if (!first || !last || first > last) first = last = value;
+        d->reviewDiffView->selectCandidateLines(first, last);
+    };
+    connect(d->commentStartLineSpin, qOverload<int>(&QSpinBox::valueChanged), this, selectRange);
+    connect(d->commentEndLineSpin, qOverload<int>(&QSpinBox::valueChanged), this, selectRange);
     connect(d->reviewCommentsList, &QListWidget::currentRowChanged, this, [this](int commentRow) {
         if (commentRow < 0) {
             d->updateCommentButtons();

@@ -7,6 +7,7 @@
 #include "generation/project_scaffolder.h"
 #include "blueprint/blueprint_validator.h"
 #include <QAction>
+#include <QCheckBox>
 #include <QCryptographicHash>
 #include <QDialog>
 #include <QDirIterator>
@@ -648,6 +649,87 @@ private slots:
                  GenerationProgressWidget::tr("Completed 1/1"));
     }
 
+    void retryFollowsResumedReviewAfterCancellingAnotherModule()
+    {
+        QTemporaryDir project, workspace;
+        QVERIFY(project.isValid() && workspace.isValid());
+        QList<PlannedClient *> clients;
+        MainWindow window([&](const AiProviderSettings &, QObject *parent) {
+            auto *client = new PlannedClient(parent);
+            clients.append(client);
+            return client;
+        });
+        QVERIFY(prepareIn(window, project.path(), workspace.path()));
+        auto *progress = window.findChild<GenerationProgressWidget *>();
+        QVERIFY(progress);
+
+        // Leave compute pending, then cancel a separate request for result.
+        window.findChild<QAction *>("generateSelectedNodeAction")->trigger();
+        QCOMPARE(clients.size(), 1);
+        QVERIFY(clients.last()->replyNext());
+        QTRY_VERIFY(window.findChild<CandidateReviewDialog *>());
+        window.findChild<CandidateReviewDialog *>()->close();
+        QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
+        QVERIFY(usePlanDialog(window, [](QDialog *, QListWidget *nodes, QPushButton *start) {
+            auto *result = planItem(nodes, "result");
+            QVERIFY(result && result->checkState() == Qt::Checked);
+            start->click();
+        }));
+        QTRY_COMPARE(clients.size(), 2);
+        QCOMPARE(clients.last()->requestedNodes, QStringList{"result"});
+        progress->findChild<QPushButton *>("generationProgressCancelButton")->click();
+        QTRY_VERIFY(progressShown(window, "generationProgressResumeReviewButton"));
+        progress->findChild<QPushButton *>("generationProgressResumeReviewButton")->click();
+        QTRY_VERIFY(window.findChild<CandidateReviewDialog *>());
+        auto *review = window.findChild<CandidateReviewDialog *>();
+        review->findChild<QPushButton *>("rejectCandidateButton")->click();
+        review->close();
+        QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
+        QCOMPARE(progress->state().nodeId, QString("compute"));
+        QCOMPARE(progress->state().phase, GenerationController::Phase::Rejected);
+        QVERIFY(progressShown(window, "generationProgressRetryButton"));
+        QCOMPARE(clients.size(), 2);
+
+        // Rejected modules need explicit selection. Only the resumed module may be retried.
+        QStringList listed;
+        bool requiresSelection = false;
+        QObject lifetime;
+        QTimer::singleShot(0, &lifetime, [&] {
+            auto *plan = window.findChild<QDialog *>("generationPlanDialog");
+            if (!plan) return;
+            auto *nodes = plan->findChild<QListWidget *>("generationPlanNodes");
+            auto *start = plan->findChild<QPushButton *>("startGenerationPlan");
+            for (int i = 0; i < nodes->count(); ++i)
+                listed.append(nodes->item(i)->data(Qt::UserRole).toString());
+            if (auto *compute = planItem(nodes, "compute")) {
+                requiresSelection = !start->isEnabled() && compute->checkState() == Qt::Unchecked;
+                compute->setCheckState(Qt::Checked);
+            }
+            if (start->isEnabled()) start->click();
+            else plan->reject();
+        });
+        progress->findChild<QPushButton *>("generationProgressRetryButton")->click();
+        QCOMPARE(listed, QStringList{"compute"});
+        QVERIFY(requiresSelection);
+        QCOMPARE(clients.size(), 3);
+        QCOMPARE(clients.last()->requestedNodes, QStringList{"compute"});
+
+        // result never received a candidate. A failed resume must not offer the old compute retry.
+        progress->findChild<QPushButton *>("generationProgressCancelButton")->click();
+        QVERIFY(progressShown(window, "generationProgressRetryButton"));
+        QVERIFY(EditorFixture::selectNode(window, 2));
+        auto *resume = window.findChild<QAction *>("resumeReviewAction");
+        QVERIFY(resume && resume->isEnabled());
+        resume->trigger();
+        QCOMPARE(progress->state().phase, GenerationController::Phase::Failed);
+        QCOMPARE(progress->state().nodeId, QString("result"));
+        QCOMPARE(progress->state().completedCount, 0);
+        QCOMPARE(progress->state().totalCount, 1);
+        QVERIFY(!progress->state().requestDispatched && !progress->state().fromCache);
+        QVERIFY(!progressShown(window, "generationProgressRetryButton"));
+        QCOMPARE(clients.size(), 3);
+    }
+
     void pendingReviewIsReusedWithoutProviderRequest()
     {
         QTemporaryDir project, workspace;
@@ -677,6 +759,7 @@ private slots:
                  GenerationProgressWidget::tr("Pending review: 1"));
 
         // Generating again reuses the existing review record: no provider request.
+        QSettings().setValue("ai/model", "new-review-model");
         QVERIFY(generate->isEnabled());
         generate->trigger();
         QTRY_VERIFY(window.findChild<CandidateReviewDialog *>());
@@ -690,7 +773,22 @@ private slots:
         QVERIFY(progressText(window, "generationProgressDetailLabel").contains("Reused existing review record"));
         auto *billing = progress->findChild<QLabel *>("generationProgressBillingNotice");
         QVERIFY(!billing || billing->isHidden());
-        window.findChild<CandidateReviewDialog *>()->close();
+
+        // This cache hit did not display a plan. Regenerating still requires consent.
+        auto *review = window.findChild<CandidateReviewDialog *>();
+        auto *confirm = review->findChild<QCheckBox *>("reviewProviderConfirmation");
+        auto *summary = review->findChild<QLabel *>("reviewProviderSummary");
+        auto *submit = review->findChild<QPushButton *>("submitReviewButton");
+        QVERIFY(confirm && summary && submit);
+        review->findChild<QPlainTextEdit *>("commentTextEdit")->setPlainText("Explain the output.");
+        review->findChild<QPushButton *>("addCommentButton")->click();
+        QVERIFY(summary->text().contains("new-review-model"));
+        QVERIFY(confirm->isVisible() && !confirm->isChecked() && !submit->isEnabled());
+        submit->click();
+        QCOMPARE(clients.size(), 1);
+        confirm->click();
+        QVERIFY(submit->isEnabled());
+        review->close();
         QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
 
         // Tampering with the candidate breaks reuse and keeps the original validation.
@@ -713,6 +811,59 @@ private slots:
         QTRY_COMPARE(progress->findChild<QLabel *>("generationProgressPhaseBadge")->text(),
                      GenerationProgressWidget::tr("Failed"));
         QVERIFY(progressText(window, "generationProgressDetailLabel").contains("incomplete"));
+        QVERIFY(!progress->state().fromCache && !progress->state().requestDispatched);
+        QVERIFY(progressText(window, "generationProgressWaitHint").isEmpty());
+        QVERIFY(!progress->state().canRetry);
+    }
+
+    void failedPreflightDropsPreviouslyCancelledRequest()
+    {
+        QTemporaryDir project, workspace;
+        QVERIFY(project.isValid() && workspace.isValid());
+        QList<PlannedClient *> clients;
+        MainWindow window([&](const AiProviderSettings &, QObject *parent) {
+            auto *client = new PlannedClient(parent);
+            clients.append(client);
+            return client;
+        });
+        QVERIFY(prepareIn(window, project.path(), workspace.path()));
+        auto *generate = window.findChild<QAction *>("generateSelectedNodeAction");
+        auto *progress = window.findChild<GenerationProgressWidget *>();
+        QVERIFY(generate && progress);
+        generate->trigger();
+        QCOMPARE(clients.size(), 1);
+        QVERIFY(clients.last()->replyNext());
+        QTRY_VERIFY(window.findChild<CandidateReviewDialog *>());
+        const auto batch = window.findChild<GenerationController *>()->candidateBatch();
+        QVERIFY(batch && !batch->result.files.isEmpty());
+        window.findChild<CandidateReviewDialog *>()->close();
+        QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
+
+        // A later cancellation for result must not remain the retry target for compute.
+        QVERIFY(EditorFixture::selectNode(window, 2));
+        generate->trigger();
+        QCOMPARE(clients.size(), 2);
+        QCOMPARE(clients.last()->requestedNodes, QStringList{"result"});
+        progress->findChild<QPushButton *>("generationProgressCancelButton")->click();
+        QVERIFY(progress->state().canRetry && progress->state().requestDispatched);
+        QVERIFY(EditorFixture::selectNode(window, 1));
+        QVERIFY(writeFile(batch->result.files.first().absoluteCandidatePath, "// tampered"));
+        generate->trigger();
+        QCOMPARE(progress->state().phase, GenerationController::Phase::Failed);
+        QCOMPARE(progress->state().nodeId, QString("compute"));
+        QVERIFY(!progress->state().canRetry && !progress->state().requestDispatched);
+        QVERIFY(!progress->state().fromCache);
+        QCOMPARE(clients.size(), 2);
+
+        // Provider validation is local, even after a previously dispatched request.
+        QVERIFY(EditorFixture::selectNode(window, 2));
+        QSettings().setValue("ai/providerId", "invalid");
+        generate->trigger();
+        QCOMPARE(progress->state().phase, GenerationController::Phase::Failed);
+        QCOMPARE(progress->state().nodeId, QString("result"));
+        QVERIFY(!progress->state().canRetry && !progress->state().requestDispatched);
+        QVERIFY(!progress->state().fromCache);
+        QCOMPARE(clients.size(), 2);
     }
 
     void pendingReviewIsRecoveredAfterRestart()

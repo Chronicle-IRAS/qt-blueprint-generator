@@ -147,7 +147,7 @@ ProjectHistoryDialog::ProjectHistoryDialog(const QString &blueprint, const QStri
     layout->addLayout(footer);
 
     connect(create, &QPushButton::clicked, this, &ProjectHistoryDialog::saveVersion);
-    connect(refresh, &QPushButton::clicked, this, [this] { reload(m_preview.id); });
+    connect(refresh, &QPushButton::clicked, this, [this] { reload(true); });
     connect(m_delete, &QPushButton::clicked, this, &ProjectHistoryDialog::deleteVersion);
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
     connect(m_restore, &QPushButton::clicked, this, &ProjectHistoryDialog::restoreVersion);
@@ -163,20 +163,23 @@ bool ProjectHistoryDialog::current()
     return false;
 }
 
-void ProjectHistoryDialog::reload(const QString &preferred)
+void ProjectHistoryDialog::reload(bool keepSelection)
 {
+    // Reading the current workspace can fail independently of listing versions.
+    // Keep the user's selection even while its preview is unavailable.
+    if (!keepSelection) m_selectedId.clear();
     QString error;
     const QSignalBlocker block(m_versions);
     m_versions->clear();
     m_store.list(m_catalog, &error);
-    int selected = 0;
+    int selected = m_selectedId.isEmpty() ? 0 : -1;
     for (const auto &entry : m_catalog.versions) {
         const auto kind = entry.manual ? tr("Manual") : tr("Automatic");
         const auto time = entry.created.toLocalTime().toString("yyyy-MM-dd HH:mm:ss");
         const QString title = entry.name + '\n' + time + "  ·  " + kind;
         auto *item = new QListWidgetItem(title, m_versions);
         item->setSizeHint(QSize(0, fontMetrics().lineSpacing() * 2 + 22));
-        if (entry.id == preferred) selected = m_versions->count() - 1;
+        if (entry.id == m_selectedId) selected = m_versions->count() - 1;
     }
     m_usage->setText(tr("%1 / %2 versions   ·   %3 / %4 MiB")
         .arg(m_versions->count()).arg(ProjectHistory::MaxVersions)
@@ -193,13 +196,18 @@ void ProjectHistoryDialog::selectVersion(int row)
     m_restore->setEnabled(false);
     m_structure->clear();
     m_files->clear();
+    m_files->setToolTip({});
     m_diff->setDiff({}, {});
     m_note->clear();
+    m_note->setToolTip({});
     if (row < 0) {
-        m_status->setText(tr("No versions yet. Save a named version or start generation to create one automatically."));
+        m_status->setText(m_catalog.versions.isEmpty()
+            ? tr("No versions yet. Save a named version or start generation to create one automatically.")
+            : tr("The selected version is no longer available. Select another version to continue."));
         return;
     }
     const auto &version = m_catalog.versions.at(row);
+    m_selectedId = version.id;
     const auto note = version.notes.simplified().left(160) + (version.notes.size() > 160 ? "…" : "");
     m_note->setText(note.isEmpty() ? version.name : version.name + "  ·  " + note);
     m_note->setToolTip("<qt>" + version.notes.toHtmlEscaped() + "</qt>");
