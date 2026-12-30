@@ -10,7 +10,8 @@
   "scripts": {
     "typecheck": "node scripts/build-qbg.mjs && tsc --noEmit -p tsconfig.test.json",
     "build": "node scripts/build-qbg.mjs && tsc -p tsconfig.json",
-    "test": "node scripts/build-qbg.mjs && node --test --test-concurrency=3 \"test/**/*.test.ts\""
+    "test": "node scripts/build-qbg.mjs && node --test --test-concurrency=3 \"test/**/*.test.ts\"",
+    "start": "node dist/cli.js"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.12.0",
