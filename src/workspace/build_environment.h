@@ -321,6 +321,12 @@ CacheConflictReport detectCacheConflict(
     const QString &targetBuildType,
     const QString &buildDirectory = {});
 
+// Inspect the final manual configure arguments without probing a toolchain.
+CacheConflictReport detectManualCacheConflict(
+    const QString &sourceDirectory,
+    const QString &buildDirectory,
+    const QStringList &configureArguments);
+
 // ABI validation and build plan resolution
 AbiValidationResult validateAbiCompatibility(
     const QString &generator,

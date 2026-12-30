@@ -188,6 +188,76 @@ private slots:
         QCOMPARE(inspected.generator, QStringLiteral("Visual Studio 17 2022"));
     }
 
+    void manualCacheUsesExplicitFinalConfigureArguments()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto source = temp.filePath("generated project");
+        const auto build = temp.filePath("build");
+        const auto cache = build + "/CMakeCache.txt";
+        const auto kit = temp.filePath("Qt A/lib/cmake/Qt6");
+        const auto otherKit = temp.filePath("Qt B/lib/cmake/Qt6");
+        const auto check = [&](const QStringList &args) {
+            return BuildEnvironment::detectManualCacheConflict(source, build, args);
+        };
+        QVERIFY(!check({"-GNinja"}).hasConflict);
+        QVERIFY(!QFileInfo::exists(build));
+        QVERIFY(QDir().mkpath(build));
+        const QByteArray original = "CMAKE_HOME_DIRECTORY:INTERNAL=" + source.toUtf8()
+            + "\nCMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_BUILD_TYPE:STRING=Debug\nQt6_DIR:PATH="
+            + kit.toUtf8() + '\n';
+        QVERIFY(writeBytes(cache, original));
+
+        QVERIFY(!check({}).hasConflict);
+        QVERIFY(!check({"-G", "Ninja", "-D", "CMAKE_BUILD_TYPE:STRING=Debug", "-DQt6_DIR=" + kit}).hasConflict);
+        const auto type = check({"-GNinja", "-D", "CMAKE_BUILD_TYPE:STRING=Release"});
+        QVERIFY(type.kinds.contains(CacheConflictKind::BuildTypeMismatch));
+        QVERIFY(!type.suggestedNewBuildDirectory.isEmpty());
+        QVERIFY(!QFileInfo::exists(type.suggestedNewBuildDirectory));
+        QVERIFY(check({"-GMinGW Makefiles"}).kinds.contains(CacheConflictKind::GeneratorMismatch));
+        QVERIFY(check({"-DQt6_DIR:PATH=" + otherKit}).kinds.contains(CacheConflictKind::Qt6DirMismatch));
+        QVERIFY(BuildEnvironment::detectManualCacheConflict(temp.filePath("another"), build, {})
+                    .kinds.contains(CacheConflictKind::SourceDirectoryMismatch));
+
+        // A search prefix, a relative package hint and a cleared definition do
+        // not establish that a different Qt installation has been selected.
+        QVERIFY(!check({"-DCMAKE_PREFIX_PATH=" + otherKit}).hasConflict);
+        QVERIFY(!check({"-D", "CMAKE_PREFIX_PATH:STRING=" + otherKit + ";" + kit}).hasConflict);
+        QVERIFY(!check({"-DQt6_DIR=relative", "-DNOT_CMAKE_BUILD_TYPE=Release"}).hasConflict);
+        QVERIFY(!check({"-DQt6_DIR=" + otherKit, "-U", "Qt6_*"}).hasConflict);
+        QVERIFY(!check({"-DCMAKE_BUILD_TYPE=Release", "-D", "CMAKE_BUILD_TYPE=Debug",
+                        "-DQt6_DIR=" + otherKit, "-DQt6_DIR:PATH=" + kit}).hasConflict);
+        QVERIFY(check({"-DCMAKE_BUILD_TYPE=Debug", "-DCMAKE_BUILD_TYPE=Release"})
+                    .kinds.contains(CacheConflictKind::BuildTypeMismatch));
+
+        QFile file(cache);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), original);
+    }
+
+    void manualCacheSeparatesGeneratorPlatformFromMultiConfigSelection()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto source = temp.filePath("generated-project");
+        const auto build = temp.filePath("build");
+        QVERIFY(QDir().mkpath(build));
+        QVERIFY(writeBytes(build + "/CMakeCache.txt",
+            "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n"
+            "CMAKE_GENERATOR_PLATFORM:INTERNAL=x64\n"
+            "CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n"
+            "CMAKE_BUILD_TYPE:STRING=Debug\n"));
+        const auto check = [&](const QStringList &args) {
+            return BuildEnvironment::detectManualCacheConflict(source, build, args);
+        };
+        QVERIFY(!check({"-G", "Visual Studio 17 2022", "-A", "x64", "-DCMAKE_BUILD_TYPE=Release"}).hasConflict);
+        QVERIFY(!check({"-DCMAKE_BUILD_TYPE:STRING=Release"}).hasConflict);
+        const auto conflict = check({"-AWin32", "-DCMAKE_BUILD_TYPE=Release"});
+        QVERIFY(conflict.kinds.contains(CacheConflictKind::PlatformMismatch));
+        QVERIFY(!conflict.kinds.contains(CacheConflictKind::BuildTypeMismatch));
+        QVERIFY(check({"-A", "ARM64"}).kinds.contains(CacheConflictKind::PlatformMismatch));
+    }
+
     void abiValidationRejectsMixedToolchains()
     {
         QtKitInfo mingw = fakeKit("C:/Qt/6.9.3/mingw_64", ToolchainAbi::MinGW, TargetArch::X64);

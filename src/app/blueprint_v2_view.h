@@ -21,6 +21,7 @@ class QGraphicsItem;
 class QGraphicsPathItem;
 class QGraphicsScene;
 class QGraphicsView;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -58,6 +59,11 @@ public:
 
     // Clears the current document and session layout state (e.g. when exiting v2 mode).
     void clearDocument();
+
+    // Mount the existing inspector beside this canvas in a workbench. The host
+    // controls its visibility and keeps it alive for the lifetime of the view.
+    QWidget *takePropertiesPanel();
+    void toggleNodeLibrary();
 
     QGraphicsView *graphicsView() const { return m_view; }
     int selectedSourceIndex() const;
@@ -150,6 +156,7 @@ private:
     bool canTriggerRedo() const;
     bool acceptsCatalogNodeType(const QString &typeId) const;
     void showDocumentControls(bool visible);
+    void updateCanvasTools();
     void rebuildScene(bool preservePositions, bool preserveSelection, bool preserveViewport,
                       const BlueprintV2Layout *savedLayout);
     void clearSceneItems();
@@ -159,6 +166,7 @@ private:
     qsizetype lastApplicableMove(const QVector<LayoutMoveCommand> &stack) const;
     void applyLayoutPositions(const QVector<NodeMoveRecord> &moves, bool useBefore);
     void updateMissingPortWarningPosition();
+    void activateFind();
     void refreshFindMatches();
     void updateFindStatus(int selectedIndex);
     void showFindResult(int direction);
@@ -201,6 +209,9 @@ private:
     QJsonObject m_reply;
     bool m_hasDocument = false;
 
+    QHBoxLayout *m_actionsRow = nullptr;
+    QToolButton *m_moreTools = nullptr;
+    bool m_propertiesDetached = false;
     QSplitter *m_mainSplitter = nullptr;
     QSplitter *m_details = nullptr;
     QWidget *m_nodeLibraryPanel = nullptr;

@@ -2,10 +2,12 @@
 #include "app/main_window.h"
 #include "app/candidate_review_dialog.h"
 #include "app/generation_progress_widget.h"
+#include "app/p2g_context.h"
 #include "app/workspace_browser_widget.h"
 #include "ai/fake_ai_client.h"
 #include "generation/project_scaffolder.h"
 #include "blueprint/blueprint_validator.h"
+#include <QAbstractButton>
 #include <QAction>
 #include <QCheckBox>
 #include <QCryptographicHash>
@@ -27,9 +29,11 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSettings>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QtTest>
 #include <functional>
 
@@ -122,10 +126,11 @@ bool prepareIn(MainWindow &window, const QString &project, const QString &worksp
 }
 
 // Drives the modal generation plan dialog from a timer, like the other V2 GUI tests.
-bool usePlanDialog(MainWindow &window, const std::function<void(QDialog *, QListWidget *, QPushButton *)> &interact)
+bool usePlanDialog(MainWindow &window, const std::function<void(QDialog *, QListWidget *, QPushButton *)> &interact,
+                   QAbstractButton *trigger = nullptr)
 {
     auto *action = window.findChild<QAction *>("generationPlanAction");
-    if (!action || !action->isEnabled()) return false;
+    if (trigger ? !trigger->isEnabled() : (!action || !action->isEnabled())) return false;
     bool handled = false;
     QObject lifetime;
     QTimer::singleShot(0, &lifetime, [&] {
@@ -140,7 +145,8 @@ bool usePlanDialog(MainWindow &window, const std::function<void(QDialog *, QList
         }
         if (dialog && dialog->isVisible()) dialog->reject();
     });
-    action->trigger();
+    if (trigger) trigger->click();
+    else action->trigger();
     return handled && !QTest::currentTestFailed();
 }
 
@@ -149,6 +155,15 @@ QListWidgetItem *planItem(QListWidget *nodes, const QString &nodeId)
     for (int i = 0; i < nodes->count(); ++i)
         if (nodes->item(i)->data(Qt::UserRole).toString() == nodeId) return nodes->item(i);
     return nullptr;
+}
+
+QString previewContext(QDialog *dialog)
+{
+    auto *tabs = dialog->findChild<QTabWidget *>("generationPlanDetails");
+    auto *preview = dialog->findChild<QPlainTextEdit *>("generationContextDetails");
+    if (!tabs || !preview || !preview->isReadOnly()) return {};
+    tabs->setCurrentWidget(preview);
+    return preview->toPlainText();
 }
 
 bool acceptAndCloseReview(MainWindow &window)
@@ -207,6 +222,15 @@ private slots:
         QVERIFY(runtime && ai && toolbar);
         QVERIFY(!legacy);
         QCOMPARE(runtime->text(), QString("Generate runtime module"));
+        auto *plan = window.findChild<QAction *>("generationPlanAction");
+        QVERIFY(plan);
+        for (auto *action : {plan, runtime}) {
+            auto *button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action));
+            QVERIFY(button);
+            QCOMPARE(button->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+        }
+        QCOMPARE(plan->iconText(), QString("Generation plan"));
+        QCOMPARE(runtime->iconText(), QString("Generate selected"));
         QVERIFY(ai->actions().contains(runtime));
         QVERIFY(toolbar->actions().contains(runtime));
         QCOMPARE(toolbar->widgetForAction(runtime)->property("role").toString(), QString("primary"));
@@ -508,6 +532,134 @@ private slots:
         QVERIFY(generate->isEnabled());
         QVERIFY(!readFile(dir.path()+"/generation-manifest.json").contains("pending"));
     }
+    void toolbarReconfirmsChangedModelBeforeSending()
+    {
+        QTemporaryDir project, workspace;
+        QVERIFY(project.isValid() && workspace.isValid());
+        QSettings().setValue("ai/model", "model-A");
+        int clients = 0;
+        MainWindow window([&](const AiProviderSettings &, QObject *parent) {
+            ++clients;
+            return new DeferredClient(parent);
+        });
+        QVERIFY(prepareIn(window, project.path(), workspace.path()));
+        auto *action = window.findChild<QAction *>("generateSelectedNodeAction");
+        auto *toolbar = window.findChild<QToolBar *>("blueprintToolbar");
+        QVERIFY(action && toolbar && action->isEnabled());
+        auto *button = qobject_cast<QAbstractButton *>(toolbar->widgetForAction(action));
+        QVERIFY(button && button->isEnabled());
+        QVERIFY(action->toolTip().contains("model-A"));
+        const auto before = fileHashes(workspace.path());
+
+        // Another window saves a new model while this toolbar still advertises the old one.
+        QSettings otherWindow;
+        otherWindow.setValue("ai/model", "model-B");
+        otherWindow.sync();
+        QCOMPARE(otherWindow.status(), QSettings::NoError);
+        QVERIFY(action->toolTip().contains("model-A"));
+        QVERIFY(usePlanDialog(window, [&](QDialog *dialog, QListWidget *nodes, QPushButton *start) {
+            auto *provider = dialog->findChild<QLabel *>("generationPlanProvider");
+            QVERIFY(provider && provider->text().contains("model-B"));
+            QVERIFY(!provider->text().contains("model-A"));
+            auto *compute = planItem(nodes, "compute");
+            auto *result = planItem(nodes, "result");
+            QVERIFY(compute && result);
+            QCOMPARE(compute->checkState(), Qt::Checked);
+            QCOMPARE(result->checkState(), Qt::Unchecked);
+            QCOMPARE(nodes->currentItem(), compute);
+            QVERIFY(start->isEnabled() && !start->isDefault());
+            QCOMPARE(clients, 0);
+            dialog->reject();
+        }, button));
+        QCoreApplication::processEvents();
+        QCOMPARE(clients, 0);
+        auto *controller = window.findChild<GenerationController *>("generationController");
+        QVERIFY(controller && !controller->wasRequestDispatched());
+        QVERIFY(!window.findChild<CandidateReviewDialog *>());
+        QCOMPARE(fileHashes(workspace.path()), before);
+    }
+    void planPreviewsOnlyTheSelectedRequestBeforeSending()
+    {
+        QTemporaryDir project, workspace;
+        QVERIFY(project.isValid() && workspace.isValid());
+        QSettings().setValue("ai/model", "scope-test");
+        int clients = 0;
+        DeferredClient *client = nullptr;
+        MainWindow window([&](const AiProviderSettings &, QObject *parent) {
+            ++clients;
+            return client = new DeferredClient(parent);
+        });
+        QVERIFY(window.setLanguage("en"));
+        QVERIFY(prepareIn(window, project.path(), workspace.path()));
+        const auto before = fileHashes(workspace.path());
+        QString preview;
+        QVERIFY(usePlanDialog(window, [&](QDialog *dialog, QListWidget *nodes, QPushButton *start) {
+            auto *provider = dialog->findChild<QLabel *>("generationPlanProvider");
+            auto *scope = dialog->findChild<QLabel *>("generationPlanScope");
+            QVERIFY(provider && scope);
+            QVERIFY(provider->text().contains("scope-test"));
+            QVERIFY(provider->text().contains(AiProviderSettings::load(QSettings()).displayOrigin()));
+            QCOMPARE(scope->text(), P2GContext::generationScope());
+            QVERIFY(scope->text().contains("stay local"));
+            QVERIFY(!start->isDefault());
+            auto *compute = planItem(nodes, "compute");
+            auto *result = planItem(nodes, "result");
+            QVERIFY(compute && result);
+            nodes->setCurrentItem(compute);
+            preview = previewContext(dialog);
+            QVERIFY(preview.contains("Produce the runtime values"));
+            QVERIFY(!preview.contains("Display the runtime values"));
+            nodes->setCurrentItem(result);
+            const auto other = previewContext(dialog);
+            QVERIFY(other.contains("Display the runtime values"));
+            QVERIFY(!other.contains("Produce the runtime values"));
+            result->setCheckState(Qt::Unchecked);
+            QVERIFY(!previewContext(dialog).contains("Display the runtime values"));
+            compute->setCheckState(Qt::Unchecked);
+            QVERIFY(!start->isEnabled());
+            QCOMPARE(clients, 0);
+            dialog->reject();
+        }));
+        QCOMPARE(clients, 0);
+        QCOMPARE(fileHashes(workspace.path()), before);
+
+        QVERIFY(usePlanDialog(window, [&](QDialog *dialog, QListWidget *, QPushButton *start) {
+            auto *plan = qobject_cast<GenerationPlanDialog *>(dialog);
+            QVERIFY(plan);
+            plan->selectOnly("compute");
+            QCOMPARE(previewContext(dialog), preview);
+            QCOMPARE(clients, 0);
+            start->click();
+        }));
+        QCOMPARE(clients, 1);
+        QVERIFY(client);
+        const auto prompt = client->request.prompt;
+        for (const auto &text : {preview, prompt}) {
+            QVERIFY(text.contains("P2B Qt Runtime"));
+            QVERIFY(text.contains("Produce the runtime values"));
+            QVERIFY(text.contains("result")); // adjacent public interface
+            QVERIFY(!text.contains("Display the runtime values"));
+            QVERIFY(text.contains("modules/compute/contract.h"));
+            QVERIFY(text.contains("contracts/types.h"));
+            QVERIFY(!text.contains("modules/result/contract.h"));
+            QVERIFY(!text.contains(workspace.path()));
+        }
+        emit client->responseReady(client->request.requestId, response());
+        QTRY_VERIFY(window.findChild<CandidateReviewDialog *>());
+        QVERIFY(acceptAndCloseReview(window));
+        QTRY_VERIFY(!window.findChild<CandidateReviewDialog *>());
+        QVERIFY(usePlanDialog(window, [&](QDialog *dialog, QListWidget *, QPushButton *) {
+            auto *plan = qobject_cast<GenerationPlanDialog *>(dialog);
+            QVERIFY(plan);
+            plan->selectOnly("compute");
+            const auto replacement = previewContext(dialog);
+            QVERIFY(replacement.contains("src/modules/compute/implementation/worker.cpp"));
+            QVERIFY(!replacement.contains("// candidate"));
+            dialog->reject();
+        }));
+        QCOMPARE(clients, 1);
+    }
+
     void progressDockTracksPlanAndStopsFollowing()
     {
         QTemporaryDir project, workspace;
@@ -614,6 +766,7 @@ private slots:
         QVERIFY(retry && retry->isEnabled());
         QObject lifetime;
         bool mentionedModel = false;
+        QString retryPreview;
         QTimer::singleShot(0, &lifetime, [&] {
             QPointer<QDialog> dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
             if (!dialog) dialog = window.findChild<QDialog *>("generationPlanDialog");
@@ -630,12 +783,16 @@ private slots:
                 listedNodes.append(nodes->item(i)->data(Qt::UserRole).toString());
             for (auto *label : labels)
                 if (label->text().contains("different-model")) mentionedModel = true;
+            retryPreview = previewContext(dialog);
             start->click();
         });
         retry->click();
         QVERIFY(dialogSeen);
         QVERIFY(mentionedModel);
         QCOMPARE(listedNodes, QStringList{"compute"});
+        QVERIFY(retryPreview.contains("modules/compute/contract.h"));
+        QVERIFY(retryPreview.contains("result"));
+        QVERIFY(!retryPreview.contains("Display the runtime values"));
         QTRY_VERIFY(clients.size() == 2);
         QCOMPARE(clients.last()->requestedNodes, QStringList{"compute"});
         QCOMPARE(seenModels.constLast(), QStringLiteral("different-model"));
@@ -647,6 +804,89 @@ private slots:
                      GenerationProgressWidget::tr("Completed"));
         QCOMPARE(progress->findChild<QLabel *>("generationProgressCountLabel")->text(),
                  GenerationProgressWidget::tr("Completed 1/1"));
+    }
+
+    void retryTargetsSecondPlannedModule_data()
+    {
+        QTest::addColumn<bool>("beforeDispatch");
+        QTest::newRow("model-changed-between-modules") << true;
+        QTest::newRow("second-request-failed") << false;
+    }
+
+    void retryTargetsSecondPlannedModule()
+    {
+        QFETCH(bool, beforeDispatch);
+        QTemporaryDir project, workspace;
+        QVERIFY(project.isValid() && workspace.isValid());
+        QSettings().setValue("ai/model", "first-model");
+        QList<PlannedClient *> clients;
+        QStringList models;
+        MainWindow window([&](const AiProviderSettings &settings, QObject *parent) {
+            models.append(settings.model);
+            auto *client = new PlannedClient(parent);
+            clients.append(client);
+            return client;
+        });
+        QVERIFY(window.setLanguage("en"));
+        QVERIFY(prepareIn(window, project.path(), workspace.path()));
+        QVERIFY(usePlanDialog(window, [](QDialog *, QListWidget *nodes, QPushButton *start) {
+            QCOMPARE(nodes->count(), 2);
+            start->click();
+        }));
+        QTRY_COMPARE(clients.size(), 1);
+        QVERIFY(clients.first()->replyNext());
+        QTRY_VERIFY(window.findChild<CandidateReviewDialog *>());
+        QVERIFY(acceptAndCloseReview(window));
+        auto *progress = window.findChild<GenerationProgressWidget *>();
+        QVERIFY(progress);
+        if (beforeDispatch) {
+            // The next module is started by a queued call after the first review.
+            QSettings().setValue("ai/model", "new-model");
+            QTRY_COMPARE(progress->state().phase, GenerationController::Phase::Cancelled);
+            QCOMPARE(clients.size(), 1);
+            QVERIFY(!progress->state().requestDispatched);
+            QVERIFY(progressText(window, "generationProgressSteps").isEmpty());
+        } else {
+            QTRY_COMPARE(clients.size(), 2);
+            QCOMPARE(clients.last()->requestedNodes, QStringList{"result"});
+            QVERIFY(!clients.last()->pending.isEmpty());
+            const auto id = clients.last()->pending.first().id;
+            emit clients.last()->requestFailed(id, {AiErrorKind::Timeout, 504, "provider detail"});
+            QTRY_COMPARE(progress->state().phase, GenerationController::Phase::Failed);
+            QVERIFY(progress->state().requestDispatched);
+            QSettings().setValue("ai/model", "new-model");
+        }
+        QVERIFY(EditorFixture::selectNode(window, 2));
+        QVERIFY(EditorFixture::selectNode(window, 1)); // canvas now points at compute
+        QCOMPARE(progress->state().nodeId, QStringLiteral("result"));
+        QCOMPARE(progress->state().completedCount, 1);
+        auto *retry = progress->findChild<QPushButton *>("generationProgressRetryButton");
+        QVERIFY(retry && retry->toolTip().contains("result"));
+        const int requests = clients.size();
+        QVERIFY(usePlanDialog(window, [&](QDialog *dialog, QListWidget *nodes, QPushButton *start) {
+            QCOMPARE(nodes->count(), 1);
+            QVERIFY(planItem(nodes, "result"));
+            auto *destination = dialog->findChild<QLabel *>("generationPlanProvider");
+            QVERIFY(destination && destination->text().contains("new-model"));
+            const auto context = previewContext(dialog);
+            QVERIFY(context.contains("modules/result/contract.h"));
+            QVERIFY(context.contains("compute"));
+            QVERIFY(!context.contains("Produce the runtime values"));
+            QCOMPARE(clients.size(), requests);
+            QVERIFY(start->isEnabled());
+            start->click();
+        }, retry));
+        QTRY_COMPARE(clients.size(), requests + 1);
+        QCOMPARE(models.last(), QStringLiteral("new-model"));
+        QCOMPARE(clients.last()->requestedNodes, QStringList{"result"});
+        QCOMPARE(progress->state().modelName, QStringLiteral("new-model"));
+        QCOMPARE(progress->state().completedCount, 1);
+        QCOMPARE(progress->state().totalCount, 2);
+        QVERIFY(clients.last()->replyNext());
+        QTRY_VERIFY(window.findChild<CandidateReviewDialog *>());
+        QVERIFY(acceptAndCloseReview(window));
+        QTRY_COMPARE(progress->state().phase, GenerationController::Phase::Completed);
+        QCOMPARE(progress->state().completedCount, 2);
     }
 
     void retryFollowsResumedReviewAfterCancellingAnotherModule()

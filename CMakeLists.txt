@@ -70,6 +70,19 @@ qt_add_library(BlueprintEditorCore STATIC
     src/app/build_repair_dialog.h
     src/app/main_window.cpp
     src/app/main_window.h
+    src/app/main_window_workbench.cpp
+    src/app/main_window_output.cpp
+    src/app/main_window_draft.cpp
+    src/app/main_window_chat.cpp
+    src/app/p2g_workbench.cpp
+    src/app/p2g_workbench.h
+    src/app/p2g_style.cpp
+    src/app/p2g_style.h
+    src/app/p2g_chat.cpp
+    src/app/p2g_chat.h
+    src/app/p2g_draft.cpp
+    src/app/p2g_draft.h
+    src/app/p2g_context.h
     src/app/project_paths.cpp
     src/app/project_paths.h
     src/app/project_history.h
@@ -248,7 +261,7 @@ if(BUILD_TESTING)
     list(APPEND translation_targets tst_incremental_generation)
     add_subdirectory(tests)
     list(APPEND translation_targets tst_language_switch tst_theme_switch tst_ai_settings_dialog tst_generation_workflow tst_candidate_review_dialog tst_p2c_review_ui tst_editor_theme tst_validation_diagnostics_dialog tst_blueprint_persistence tst_workspace_browser tst_workspace_main_integration tst_blueprint_v2_gui
-        tst_blueprint_suggestions)
+        tst_blueprint_suggestions tst_p2g_home tst_p2g_workbench tst_p2g_output tst_p2g_draft tst_p2g_chat tst_p2g_integration)
 endif()
 
 if(translation_targets)

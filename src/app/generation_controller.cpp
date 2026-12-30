@@ -1,4 +1,5 @@
 #include "app/generation_controller.h"
+#include "app/p2g_context.h"
 #include "ai/openai_compatible_client.h"
 #include "blueprint/blueprint_validator.h"
 #include "generation/project_scaffolder.h"
@@ -10,7 +11,6 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
-#include <QJsonArray>
 #include <QNetworkAccessManager>
 #include <QRegularExpression>
 #include <QTimer>
@@ -56,28 +56,6 @@ bool readScaffold(const QString &workspace, const QString &relative, QByteArray 
         return false;
     bytes = *content;
     return true;
-}
-QJsonObject moduleContext(QJsonObject ir, const QString &nodeId)
-{
-    // Keep direct public interfaces. A neighbouring module's own requirements
-    // do not belong in this request or in subsequent review feedback.
-    QJsonArray selected;
-    for (const auto &entry : ir.value("modules").toArray()) {
-        auto module = entry.toObject();
-        if (module.value("id") != nodeId) continue;
-        for (const auto *key : {"upstream", "downstream"}) {
-            QJsonArray interfaces;
-            for (const auto &edge : module.value(key).toArray()) {
-                auto neighbour = edge.toObject();
-                neighbour.remove("description");
-                interfaces.append(neighbour);
-            }
-            module[key] = interfaces;
-        }
-        selected.append(module);
-    }
-    ir["modules"] = selected;
-    return ir;
 }
 // The reviewed baseline is authoritative: a regeneration must not silently adopt a file
 // that changed (or appeared) since the review was submitted. Read-only.
@@ -295,7 +273,7 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
         return fail(QT_TR_NOOP("The workspace blueprint contract is invalid."));
     setPhase(Phase::Composing);
     if (!startGuard || m_state != State::Generating) return false;
-    auto prompt = PromptCompiler::compileModulePrompt(moduleContext(parsed.object(), nodeId), nodeId);
+    auto prompt = PromptCompiler::compileModulePrompt(P2GContext::moduleContext(parsed.object(), nodeId), nodeId);
     if (!prompt) return fail(QT_TR_NOOP("Could not prepare the node generation prompt."));
     *prompt += QStringLiteral("\n\nPublic types:\n") + QString::fromUtf8(types)
         + QStringLiteral("\nNode contract:\n") + QString::fromUtf8(contract)
@@ -340,11 +318,7 @@ bool GenerationController::startInMode(BlueprintDocument document, QString nodeI
             finish(State::Failed, QT_TR_NOOP("Cannot start a new review: %1"), error);
             return false;
         }
-        QStringList existing;
-        const auto previousFiles = manifest.value("files").toObject();
-        for (auto it = previousFiles.begin(); it != previousFiles.end(); ++it)
-            if (it.value().toObject().value("nodeId") == nodeId && WorkspaceIo::ownedPath(nodeId, it.key()))
-                existing.append(it.key());
+        const auto existing = P2GContext::approvedPaths(manifest, nodeId);
         if (!existing.isEmpty())
             *prompt += QStringLiteral("\nReplace existing module files in place when applicable. "
                                       "Do not add a second factory or test main. Approved paths:\n")
@@ -516,7 +490,7 @@ bool GenerationController::regenerate(BlueprintDocument document, QString absolu
         return fail(QT_TR_NOOP("The workspace blueprint contract is invalid."));
     setPhase(Phase::Composing);
     if (!regenGuard || m_state != State::Generating) return false;
-    auto prompt = PromptCompiler::compileModulePrompt(moduleContext(parsed.object(), nodeId), nodeId);
+    auto prompt = PromptCompiler::compileModulePrompt(P2GContext::moduleContext(parsed.object(), nodeId), nodeId);
     if (!prompt) return fail(QT_TR_NOOP("Could not prepare the node generation prompt."));
     *prompt += QStringLiteral("\n\nPublic types:\n") + QString::fromUtf8(types)
         + QStringLiteral("\nNode contract:\n") + QString::fromUtf8(contract)

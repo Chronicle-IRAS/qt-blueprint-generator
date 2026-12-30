@@ -1,6 +1,7 @@
 #include "app/blueprint_v2_canvas_helpers.h"
 #include "app/blueprint_v2_layout.h"
 #include "app/blueprint_v2_view.h"
+#include "app/p2g_style.h"
 #include "canvas_test_geometry.h"
 #include "app/blueprint_v2_reader.h"
 #include <QFile>
@@ -50,6 +51,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QSplitter>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
@@ -810,6 +812,175 @@ private slots:
         locate->click();
         QVERIFY(pointsNear(view.viewportCenter(), edge->sceneBoundingRect().center(), 3.0));
         QCOMPARE(view.viewportZoom(), 1.15);
+    }
+
+    void detachedInspectorTracksCanvasAcrossModes()
+    {
+        QSplitter desk;
+        desk.setObjectName("p2gWorkbench");
+        desk.setStyleSheet(P2GStyle::styleSheet(desk.palette()));
+        auto *chat = new QWidget(&desk);
+        auto *view = new BlueprintV2View(&desk);
+        auto *panel = view->takePropertiesPanel();
+        desk.addWidget(panel);
+        QCOMPARE(view->takePropertiesPanel(), panel);
+        panel->show();
+        chat->hide();
+        desk.resize(960, 520);
+        desk.setSizes({0, 700, 260});
+        desk.show();
+        const auto reply = makeSampleReadResult();
+        view->openDocument(reply);
+        view->setEditorCatalog(makeSampleCatalog(), "main");
+        view->setEditorState(true, false, false);
+        QCoreApplication::processEvents();
+
+        auto *properties = panel->findChild<QPlainTextEdit *>("v2Properties");
+        auto *developer = panel->findChild<QCheckBox *>("v2DeveloperInfo");
+        auto *diagnostics = panel->findChild<QPlainTextEdit *>("v2Diagnostics");
+        auto *edit = panel->findChild<QPushButton *>("v2EditValuesButton");
+        QVERIFY(properties && developer && diagnostics && edit);
+        QVERIFY(properties->isVisible() && edit->isEnabled());
+        QVERIFY(!view->findChild<QPlainTextEdit *>("v2Properties"));
+        desk.activateWindow();
+        properties->setFocus();
+        QTRY_VERIFY(properties->hasFocus());
+        QTest::keyClick(properties, Qt::Key_F, Qt::ControlModifier);
+        auto *find = view->findChild<QLineEdit *>("v2FindNodeEdit");
+        QVERIFY(find && find->isVisible());
+        QTest::keyClick(find, Qt::Key_Escape);
+        QCoreApplication::processEvents();
+        auto *canvas = view->graphicsView();
+        auto *node = nodeItemForIndex(canvas->scene(), 1);
+        QVERIFY(node);
+        view->setViewportState(node->sceneBoundingRect().center(), 0.85);
+        view->setLayoutModified(false);
+        const QPoint press = canvas->mapFromScene(node->mapToScene(80, 15));
+        const QPoint release = press + QPoint(42, 21);
+        const QPointF before = node->pos();
+        QTest::mousePress(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, press);
+        sendHeldMouseMove(canvas, release, Qt::LeftButton);
+        QTest::mouseRelease(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, release);
+        const auto after = node->pos();
+        QVERIFY(before != after);
+        QCOMPARE(view->selectedSourceIndex(), 1);
+        QVERIFY(properties->toPlainText().contains("Message"));
+        QVERIFY(!properties->toPlainText().contains("sourceIndex"));
+        QVERIFY(!diagnostics->isVisible());
+        developer->click();
+        QVERIFY(properties->toPlainText().contains("sourceIndex"));
+        QVERIFY(diagnostics->isVisible());
+        QSignalSpy changed(view, &BlueprintV2View::layoutChanged);
+        const auto center = view->viewportCenter();
+        const auto zoom = view->viewportZoom();
+        panel->hide();
+        view->hide();
+        chat->show();
+        QCoreApplication::processEvents();
+        // A preview can finish while the conversation has the whole desk.
+        view->setReply(reply);
+        QVERIFY(panel->isHidden());
+        node = nodeItemForIndex(canvas->scene(), 1);
+        QVERIFY(node);
+        view->show();
+        desk.setSizes({370, 590, 0});
+        QCoreApplication::processEvents();
+        QVERIFY(panel->isHidden());
+        QCOMPARE(view->selectedSourceIndex(), 1);
+        QCOMPARE(view->viewportZoom(), zoom);
+        QVERIFY(pointsNear(view->viewportCenter(), center, 2.5));
+        QCOMPARE(node->pos(), after);
+        desk.setOrientation(Qt::Vertical);
+        desk.setSizes({220, 300, 0});
+        QCoreApplication::processEvents();
+        QCOMPARE(view->selectedSourceIndex(), 1);
+        QCOMPARE(view->viewportZoom(), zoom);
+        QVERIFY(pointsNear(view->viewportCenter(), center, 2.5));
+        QVERIFY(changed.isEmpty());
+
+        auto *undo = view->findChild<QPushButton *>("v2UndoButton");
+        auto *redo = view->findChild<QPushButton *>("v2RedoButton");
+        QVERIFY(undo && undo->isEnabled() && redo);
+        undo->click();
+        QCOMPARE(node->pos(), before);
+        view->setReply(reply);
+        node = nodeItemForIndex(canvas->scene(), 1);
+        QVERIFY(node && redo->isEnabled());
+        redo->click();
+        QCOMPARE(node->pos(), after);
+        QVERIFY(panel->isHidden());
+        desk.setOrientation(Qt::Horizontal);
+        chat->hide();
+        panel->show();
+        desk.setSizes({0, 700, 260});
+        QCoreApplication::processEvents();
+        QVERIFY(developer->isChecked());
+        QCOMPARE(view->selectedSourceIndex(), 1);
+        QVERIFY(properties->toPlainText().contains("Message"));
+        view->openDocument(reply);
+        QVERIFY(!developer->isChecked());
+        QVERIFY(!diagnostics->isVisible());
+        QVERIFY(!properties->toPlainText().contains("sourceIndex"));
+    }
+
+    void compactCanvasCommandsFollowEditorState()
+    {
+        QSplitter desk;
+        auto *view = new BlueprintV2View(&desk);
+        auto *panel = view->takePropertiesPanel();
+        desk.addWidget(panel);
+        panel->hide();
+        desk.resize(840, 500);
+        desk.show();
+        view->openDocument(makeSampleReadResult());
+        view->setEditorCatalog(makeSampleCatalog(), "main");
+        view->setEditorState(true, false, false);
+        view->setLayoutSaveState(true, false);
+        QCoreApplication::processEvents();
+        desk.resize(280, 300);
+        QCoreApplication::processEvents();
+        auto *library = view->findChild<QWidget *>("v2NodeLibraryPanel");
+        auto *more = view->findChild<QToolButton *>("v2MoreCanvasTools");
+        auto *snap = view->findChild<QCheckBox *>("v2GridSnapCheckBox");
+        auto *save = view->findChild<QPushButton *>("v2SaveLayoutButton");
+        QVERIFY(library && more && snap && save);
+        QVERIFY(library->isHidden() && more->isVisible());
+        QVERIFY(snap->isHidden() && save->isHidden());
+        QVERIFY(view->graphicsView()->viewport()->width() >= 240);
+        auto *menu = more->menu();
+        const auto command = [menu](const QString &label) -> QAction * {
+            for (auto *action : menu->actions())
+                if (action->text() == label) return action;
+            return nullptr;
+        };
+        menu->popup(more->mapToGlobal(QPoint(0, more->height())));
+        auto *toggle = command(snap->accessibleName());
+        auto *saveLayout = command(save->accessibleName());
+        QVERIFY(toggle && saveLayout && saveLayout->isEnabled());
+        toggle->trigger();
+        QVERIFY(view->isGridSnapEnabled());
+        menu->hide();
+        view->setEditState(false, true);
+        menu->popup(more->mapToGlobal(QPoint(0, more->height())));
+        saveLayout = command(save->accessibleName());
+        QVERIFY(saveLayout && !saveLayout->isEnabled());
+        menu->hide();
+        view->setEditState(true, false);
+
+        desk.resize(840, 520);
+        QCoreApplication::processEvents();
+        QVERIFY(more->isHidden() && snap->isVisible() && snap->isChecked());
+        view->toggleNodeLibrary();
+        QVERIFY(library->isVisible());
+        auto *search = library->findChild<QLineEdit *>("v2NodeLibrarySearchEdit");
+        QVERIFY(search);
+        search->setText("logic");
+        view->toggleNodeLibrary();
+        QVERIFY(library->isHidden());
+        view->toggleNodeLibrary();
+        QVERIFY(library->isVisible() && library->width() > 0);
+        QCOMPARE(search->text(), QString("logic"));
+        QVERIFY(panel->isHidden());
     }
 
     void fitButtonAndHomeRestoreCanvasOverview()

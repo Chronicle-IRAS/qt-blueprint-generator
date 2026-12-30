@@ -33,6 +33,9 @@ class BlueprintV2Reader;
 enum class BlueprintV2TransportOutcome;
 class BlueprintV2View;
 class BlueprintWelcomePanel;
+class P2GWorkbench;
+class P2GChat;
+class P2GDraft;
 class RuntimeLauncher;
 class BuildDeployService;
 class WorkspaceBrowserWidget;
@@ -43,6 +46,7 @@ namespace BuildRepair { struct Report; }
 class QLabel;
 class ProjectPaths;
 class QAction;
+class QActionGroup;
 class QDockWidget;
 class QEvent;
 class QCloseEvent;
@@ -138,7 +142,24 @@ private:
     void acceptV2Load(const QJsonObject &reply, const QString &directory, const QJsonObject &registry,
                       bool alreadyConfirmed = false, std::function<void()> prepareExample = {});
     void editV2Values();
-    void suggestBlueprintEdits();
+    void setupWorkbench();
+    void updateOutputPathHints();
+    void setWorkbenchHome(bool visible);
+    void startHomeDraft(const QString &prompt, bool useAi);
+    void createHomeDraft(P2GDraft *draft);
+    void finishHomeDraft(const QString &prompt, const QString &summary, bool useAi);
+    void setupChat();
+    void updateChat();
+    void showWorkbenchReview();
+    void suggestBlueprintEdits(const QString &initialPrompt = {}, bool useAi = false);
+
+    class OutputPanel;
+    void setupOutputPanel();
+    void shutdownOutputPanel();
+    void updateOutputGeneration(bool show);
+    void showBuildOutput(const QString &problem = {}, QLineEdit *field = nullptr);
+    void saveOutputLayout();
+    void resetOutputLayout();
     void requestV2TopologyEdits(const QJsonArray &edits);
     void pushV2SemanticHistory(const QJsonObject &reply, const QJsonArray &edits);
     void applyV2HistoryState(const QJsonObject &reply, const QJsonArray &edits);
@@ -163,6 +184,7 @@ private:
     struct PendingV2Preview {
         V2PreviewSource source = V2PreviewSource::None;
         QJsonArray candidateEdits;
+        std::function<bool(const QJsonObject &)> verify = {};
     };
     struct PendingV2Catalog {
         quint64 catalogSerial = 0;
@@ -397,6 +419,16 @@ private:
     bool m_guidanceInspectNow = false;
     QSyntaxHighlighter *m_logHighlight = nullptr;
     BlueprintWelcomePanel *m_welcome = nullptr;
+    P2GWorkbench *m_workbench = nullptr;
+    P2GChat *m_chat = nullptr;
+    OutputPanel *m_outputPanel = nullptr;
+    QAction *m_homeAction = nullptr;
+    QPointer<P2GDraft> m_homeDraft;
+    bool m_homeVisible = false;
+    bool m_showOutputOnReturn = false;
+    bool m_showWorkspaceOnReturn = false;
+    bool m_reviewsInWorkbench = false;
+    QActionGroup *m_projectActions = nullptr;
     bool isOfflineContext(const QString &workspace) const;
     bool m_offlineProject = false;
     QString m_checkedWorkspace;
@@ -414,6 +446,7 @@ private:
     bool m_reviewRegenerating = false;
     quint64 m_projectEpoch = 0;
     QAction *m_generateAction = nullptr;
+    std::optional<AiProviderSettings> m_quickProvider;
     QAction *m_cancelGenerationAction = nullptr;
     QAction *m_resumeReviewAction = nullptr;
     QLabel *m_generationStatus = nullptr;
