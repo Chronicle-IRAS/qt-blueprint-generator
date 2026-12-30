@@ -7,7 +7,7 @@ import { createInterface } from "node:readline/promises";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { conversation, terminalQuestion } from "../src/cli/index.ts";
+import { closeTerminal, conversation, terminalQuestion } from "../src/cli/index.ts";
 import { options } from "../src/cli/options.ts";
 import { BlueprintHost } from "../src/host.ts";
 
@@ -130,6 +130,25 @@ function scripted(answers: string[]) {
     return answer === "<confirm>" ? confirm(label) : answer;
   };
 }
+
+test("TTY /exit pauses input and lets the event loop process the pause before close", async () => {
+  const input = new PassThrough();
+  const lines = createInterface({ input, output: new PassThrough(), terminal: true, historySize: 0 });
+  const answer = terminalQuestion(lines)("You> ", new AbortController().signal);
+  input.write("/exit\r");
+  assert.equal(await answer, "/exit");
+
+  const events: string[] = [];
+  lines.once("pause", () => {
+    events.push("pause");
+    setImmediate(() => events.push("pause processed"));
+  });
+  lines.once("close", () => events.push("close"));
+  const closing = closeTerminal(lines);
+  assert.deepEqual(events, ["pause"]);
+  await closing;
+  assert.deepEqual(events, ["pause", "pause processed", "close"]);
+});
 
 test("TTY Enter discards type-ahead, including a partial line with a moved cursor", async t => {
   const input = new PassThrough();
