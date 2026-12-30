@@ -124,6 +124,32 @@ class BlueprintSuggestionTest : public QObject
 {
     Q_OBJECT
     QTemporaryDir settings;
+    QTemporaryDir previewDirectory;
+    QJsonObject blank;
+
+    // Only the immutable, Reader-created baseline is shared. Each test gets a
+    // new dialog, provider and edit history, with no workbench or disk commit.
+    BlueprintSuggestionContext composerContext(Provider &fake)
+    {
+        const auto registry = QJsonDocument::fromJson(bytes(BlueprintV2ProjectDialog::pipelineBundlePath())).object();
+        if (blank.isEmpty()) {
+            BlueprintV2Reader reader;
+            reader.setConfiguration(V2_NODE_EXECUTABLE, V2_READER_ENTRY);
+            QSignalSpy created(&reader, &BlueprintV2Reader::finished);
+            reader.createProject(previewDirectory.path(), "home-draft", "Blueprint", "org.blueprint.qt/widgets", registry);
+            if (created.isEmpty() && !created.wait(20000)) return {};
+            const auto reply = created.first().first().toJsonObject();
+            if (reply["result"].toObject()["status"] != "loaded") {
+                qWarning() << created.first().at(1).toString() << reply["result"].toObject()["message"].toString();
+                return {};
+            }
+            blank = reply;
+        }
+        return {V2_NODE_EXECUTABLE, V2_READER_ENTRY, "en", 15000, blank, blank, registry, {}, {},
+                [&fake](const AiProviderSettings &, QObject *parent) { return new FakeClient(fake, parent); },
+                [] { return true; }, [] { return true; }};
+    }
+
 private slots:
     void initTestCase()
     {
@@ -161,6 +187,176 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 2, 30000);
         QVERIFY(!checked.last().first().toBool());
         QVERIFY(p.window.v2View()->operationStatus().contains("F5"));
+    }
+
+    void homeAndChatPreviewRealEditsBeforeConfirmation()
+    {
+        Provider fake;
+        auto context = composerContext(fake);
+        QVERIFY(!context.baseline.isEmpty());
+        context.language = "zh_CN";
+        const auto file = previewDirectory.filePath("blueprint.json");
+        const auto original = bytes(file);
+        QVERIFY(!original.isEmpty());
+
+        const QString description = QStringLiteral("按钮计数器，初始值 8，每次加二十");
+        BlueprintSuggestionDialog home(context);
+        auto *apply = button(&home, "suggestionApply");
+        auto *cancel = button(&home, "suggestionCancel");
+        auto *readerProcess = home.findChild<BlueprintV2Reader *>();
+        QSignalSpy replies(readerProcess, &BlueprintV2Reader::finished);
+        QSignalSpy accepted(&home, &QDialog::accepted);
+        home.startRequest(description, true, true);
+        QCOMPARE(home.prompt(), description);
+        QVERIFY(home.useAi());
+        QCOMPARE(replies.size(), 0);
+        home.resize(640, 480);
+        home.open();
+        QTRY_VERIFY2_WITH_TIMEOUT(home.findChild<QMessageBox *>("suggestionSendConfirmation"),
+                                  qPrintable(status(&home)), 20000);
+        QCOMPARE(fake.created, 0);
+        home.findChild<QMessageBox *>("suggestionSendConfirmation")->button(QMessageBox::Cancel)->click();
+        QVERIFY(!apply->isEnabled());
+        button(&home, "suggestionLocal")->click();
+        QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(&home)), 30000);
+        QVERIFY(!home.useAi());
+        QCOMPARE(replies.size(), 3); // One preflight, one suggestion and one local replay.
+        QCOMPARE(accepted.size(), 0);
+        QCOMPARE(home.findChild<QTableWidget *>("suggestionChanges")->rowCount(), 9);
+        QVERIFY(button(&home, "suggestionValidate")->isHidden());
+        QVERIFY(home.summary().contains(QStringLiteral("从 8 开始")));
+        QVERIFY(home.summary().contains(QStringLiteral("计数加 20")));
+        QVERIFY(home.rect().contains(QRect(apply->mapTo(&home, QPoint()), apply->size())));
+        QVERIFY(home.rect().contains(QRect(cancel->mapTo(&home, QPoint()), cancel->size())));
+        home.findChild<QTabWidget *>("suggestionTabs")->setCurrentIndex(1);
+        QVERIFY(!home.findChild<QGraphicsView *>("suggestionCanvas")->scene()->items().isEmpty());
+        QCOMPARE(bytes(file), original);
+        apply->click();
+        QCOMPARE(accepted.size(), 1);
+        context.accepted = home.verifiedPreview();
+        context.edits = home.editsFromBaseline();
+        const auto draft = context.accepted["readResult"].toObject()["sourceText"].toString();
+        QVERIFY(draft.contains(QStringLiteral("计数加 20")));
+
+        BlueprintSuggestionDialog chat(context);
+        const QString followUp = QStringLiteral("把步长改为 35");
+        chat.startRequest(followUp, false);
+        chat.open();
+        apply = button(&chat, "suggestionApply");
+        QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(&chat)), 30000);
+        QCOMPARE(chat.findChild<QTableWidget *>("suggestionChanges")->rowCount(), 1);
+        QVERIFY(!chat.findChild<QTabWidget *>("suggestionTabs")->isTabVisible(2));
+        QVERIFY(chat.summary().contains(QStringLiteral("计数加 35")));
+        auto expected = draft;
+        expected.replace(QStringLiteral("计数加 20"), QStringLiteral("计数加 35"));
+        QCOMPARE(chat.verifiedPreview()["readResult"].toObject()["sourceText"].toString(), expected);
+        const QString revised = QStringLiteral("把步长改为 42");
+        text(&chat, "suggestionPrompt")->setPlainText(revised);
+        QVERIFY(!apply->isEnabled());
+        QVERIFY(chat.verifiedPreview().isEmpty());
+        QVERIFY(chat.editsFromBaseline().isEmpty());
+        QVERIFY(chat.summary().isEmpty());
+        button(&chat, "suggestionLocal")->click();
+        QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(&chat)), 30000);
+        QVERIFY(chat.summary().contains(QStringLiteral("计数加 42")));
+        button(&chat, "suggestionCancel")->click();
+        QCOMPARE(chat.result(), int(QDialog::Rejected));
+        QCOMPARE(chat.prompt(), revised);
+        QVERIFY(chat.verifiedPreview().isEmpty());
+        QVERIFY(chat.editsFromBaseline().isEmpty());
+        QVERIFY(chat.summary().isEmpty());
+
+        context.onlineAllowed = [] { return false; };
+        BlueprintSuggestionDialog offline(context);
+        offline.startRequest(followUp, true);
+        offline.open();
+        QVERIFY(button(&offline, "suggestionOnline")->isHidden());
+        QVERIFY(!button(&offline, "suggestionApply")->isEnabled());
+        QVERIFY(!status(&offline).isEmpty());
+        QVERIFY(!offline.findChild<QMessageBox *>("suggestionSendConfirmation"));
+        QCOMPARE(fake.created, 0);
+        QCOMPARE(bytes(file), original);
+    }
+
+    void composerChangingProviderRequiresFreshConsentAndPreview()
+    {
+        Provider fake;
+        auto context = composerContext(fake);
+        QVERIFY(!context.baseline.isEmpty());
+        BlueprintSuggestionDialog dialog(context);
+        const QString prompt = QStringLiteral("Button counter, initial value 8, increment by 20");
+        dialog.startRequest(prompt, true);
+        dialog.open();
+        QTRY_VERIFY2_WITH_TIMEOUT(dialog.findChild<QMessageBox *>("suggestionSendConfirmation"),
+                                  qPrintable(status(&dialog)), 20000);
+        auto *confirm = dialog.findChild<QMessageBox *>("suggestionSendConfirmation");
+        QCOMPARE(confirm->defaultButton(), confirm->button(QMessageBox::Cancel));
+        const auto provider = AiProviderSettings::load(QSettings());
+        QVERIFY(confirm->text().contains(provider.model));
+        QVERIFY(confirm->detailedText().contains(prompt));
+        QVERIFY(confirm->informativeText().contains("Qt Widgets"));
+        QVERIFY(confirm->informativeText().contains("node descriptions"));
+        QCOMPARE(fake.created, 0);
+        confirm->button(QMessageBox::Cancel)->click();
+        QCOMPARE(fake.requests, 0);
+        QCOMPARE(dialog.prompt(), prompt);
+        QVERIFY(dialog.useAi());
+        auto *apply = button(&dialog, "suggestionApply");
+        QVERIFY(!apply->isEnabled());
+        button(&dialog, "suggestionLocal")->click();
+        QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(&dialog)), 30000);
+        const auto proposal = text(&dialog, "suggestionDetails")->toPlainText().toUtf8();
+        QVERIFY(!dialog.useAi());
+        QVERIFY(dialog.summary().contains("Offline"));
+        dialog.findChild<QTabWidget *>("suggestionTabs")->setCurrentIndex(1);
+        answer(&dialog, QMessageBox::Cancel);
+        QCOMPARE(dialog.findChild<QTabWidget *>("suggestionTabs")->currentIndex(), 0);
+        QCOMPARE(fake.created, 0);
+        QVERIFY(dialog.useAi());
+        QVERIFY(dialog.verifiedPreview().isEmpty());
+        QVERIFY(!apply->isEnabled());
+        QVERIFY(!button(&dialog, "suggestionValidate")->isEnabled());
+        fake.response = proposal;
+        answer(&dialog, QMessageBox::Yes);
+        QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(&dialog)), 30000);
+        QCOMPARE(fake.requests, 1);
+        QVERIFY(dialog.summary().contains(provider.model));
+        QVERIFY(dialog.summary().contains("increment by 20"));
+        dialog.reject();
+        QVERIFY(dialog.verifiedPreview().isEmpty());
+    }
+
+    void composerRejectsEmptyOrReplacedRequestsAndAllowsRetry()
+    {
+        Provider fake;
+        auto context = composerContext(fake);
+        QVERIFY(!context.baseline.isEmpty());
+        BlueprintSuggestionDialog dialog(context);
+        auto *apply = button(&dialog, "suggestionApply");
+        auto *preview = button(&dialog, "suggestionLocal");
+        auto *prompt = text(&dialog, "suggestionPrompt");
+        dialog.startRequest("   ", false, true);
+        dialog.open();
+        QVERIFY(!preview->isEnabled());
+        QVERIFY(!apply->isEnabled());
+        dialog.startRequest("Button counter", false, true);
+        QVERIFY(prompt->isReadOnly());
+        prompt->setPlainText("Something nice");
+        QVERIFY(!prompt->isReadOnly());
+        QVERIFY(!apply->isEnabled());
+        preview->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!prompt->isReadOnly(), 20000);
+        QVERIFY(!apply->isEnabled());
+        QVERIFY(!status(&dialog).isEmpty());
+        QVERIFY(dialog.verifiedPreview().isEmpty());
+        local(&dialog, "Button counter, increment by 20");
+        QTRY_VERIFY2_WITH_TIMEOUT(apply->isEnabled(), qPrintable(status(&dialog)), 30000);
+        const auto revised = QStringLiteral("Button counter, increment by 35");
+        prompt->setPlainText(revised);
+        QVERIFY(!apply->isEnabled());
+        button(&dialog, "suggestionCancel")->click();
+        QCOMPARE(dialog.result(), int(QDialog::Rejected));
+        QCOMPARE(fake.created, 0);
     }
 
     void counterIsOneUndoableDraftAndPreservesUserEdits()

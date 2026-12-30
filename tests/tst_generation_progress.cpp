@@ -190,7 +190,9 @@ private slots:
         QVERIFY(steps().contains("Composing prompt"));
         widget.setTransferProgress(Transfer::Receiving, 3);
         widget.setTransferProgress(Transfer::Receiving, 456);
+        widget.setTransferProgress(Transfer::Sent, 0); // late upload notification
         widget.tickElapsed();
+        QCOMPARE(labelText(widget, "generationProgressPhaseBadge"), QStringLiteral("Receiving response"));
         QVERIFY(steps().contains("456 bytes"));
         QVERIFY(!labelShown(widget, "generationProgressWaitHint"));
         widget.setTransferProgress(Transfer::Received, 789);
@@ -201,11 +203,53 @@ private slots:
         state.phase = Phase::Reviewing;
         widget.setState(state);
         QVERIFY(steps().contains("789 bytes"));
+        QVERIFY(steps().contains("Request sent"));
+        QVERIFY(steps().contains("Waiting for model"));
+        QVERIFY(steps().contains("Receiving response"));
+        QVERIFY(steps().contains("Code generated"));
         QVERIFY(steps().contains("Parsing and checking code"));
         QVERIFY(steps().contains("Preparing candidate files"));
         state.phase = Phase::Preparing;
         widget.setState(state);
         QVERIFY(steps().isEmpty());
+    }
+
+    void failedResponseDoesNotClaimCodeOrLeakIntoAnotherModule()
+    {
+        using Phase = GenerationController::Phase;
+        GenerationProgressWidget widget;
+        qint64 now = 0;
+        widget.setClock([&now] { return now; });
+        GenerationProgressState state;
+        state.nodeId = "logic";
+        state.phase = Phase::Waiting;
+        state.requestDispatched = true;
+        widget.setState(state);
+        now = 12000;
+        state.phase = Phase::Parsing;
+        widget.setState(state);
+        state.phase = Phase::Failed;
+        state.canRetry = true;
+        widget.setState(state);
+        const auto trace = labelText(widget, "generationProgressSteps");
+        QVERIFY(trace.contains("Waiting for model"));
+        QVERIFY(trace.contains("Parsing and checking code"));
+        QVERIFY(!trace.contains("Request sent"));
+        QVERIFY(!trace.contains("Code generated"));
+        QCOMPARE(widget.elapsedMs(), 12000);
+        auto *retry = widget.findChild<QPushButton *>("generationProgressRetryButton");
+        QVERIFY(retry && retry->toolTip().contains("logic"));
+
+        state.nodeId = "display";
+        state.phase = Phase::Reviewing;
+        state.requestDispatched = false;
+        state.canRetry = false;
+        state.fromCache = true;
+        widget.setState(state);
+        QCOMPARE(widget.elapsedMs(), 0);
+        QVERIFY(!labelShown(widget, "generationProgressSteps"));
+        QVERIFY(!retry->toolTip().contains("logic"));
+        QVERIFY(labelText(widget, "generationProgressWaitHint").contains("no provider request"));
     }
 
     void phasesDriveBusyBarAndActions()
@@ -325,6 +369,35 @@ private slots:
         state.requestDispatched = false;
         widget.setState(state);
         QVERIFY(!labelShown(widget, "generationProgressBillingNotice"));
+    }
+
+    void sameNodePreflightFailureDropsPreviousTransfer()
+    {
+        using Phase = GenerationController::Phase;
+        GenerationProgressWidget widget;
+        qint64 now = 0;
+        widget.setClock([&now] { return now; });
+        GenerationProgressState state;
+        state.nodeId = "logic";
+        state.phase = Phase::Waiting;
+        state.requestDispatched = true;
+        widget.setState(state);
+        widget.setTransferProgress(IAiClient::Transfer::Sent, 0);
+        now = 3000;
+        state.phase = Phase::Cancelled;
+        widget.setState(state);
+        QCOMPARE(widget.elapsedMs(), 3000);
+        QVERIFY(labelText(widget, "generationProgressSteps").contains("Request sent"));
+        QVERIFY(labelShown(widget, "generationProgressBillingNotice"));
+
+        // A second attempt for the same module can fail before entering Preparing.
+        state.phase = Phase::Failed;
+        state.requestDispatched = false;
+        widget.setState(state);
+        QCOMPARE(widget.elapsedMs(), 0);
+        QVERIFY(labelText(widget, "generationProgressSteps").isEmpty());
+        QVERIFY(!labelShown(widget, "generationProgressBillingNotice"));
+        QVERIFY(!labelShown(widget, "generationProgressWaitHint"));
     }
 
     void secretFreeRendering()

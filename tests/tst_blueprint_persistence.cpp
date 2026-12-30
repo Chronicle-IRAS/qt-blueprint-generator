@@ -252,7 +252,12 @@ private slots:
         QCOMPARE(QDir(project.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
                  QStringList{"blueprint.json"});
 
+        // The Reader compiles the project and loads the node catalog independently.
+        // A successful compile alone does not make a node type draggable.
+        QSignalSpy catalog(&w, &MainWindow::v2CatalogFinished);
         QVERIFY(EditorFixture::open(w, project.path()));
+        QTRY_COMPARE_WITH_TIMEOUT(catalog.size(), 1, 30000);
+        QVERIFY(catalog.first().first().toBool());
         QVERIFY(!w.findChild<QWidget *>("welcomePanel")->isVisible());
         QVERIFY(w.findChild<QToolBar *>("blueprintToolbar")->isVisible());
         QVERIFY(w.findChild<QWidget *>("v2Properties")->isVisible());
@@ -824,7 +829,7 @@ private slots:
             QCOMPARE(window.findChild<QLineEdit *>("workspacePathEdit")->text(), workspace);
             QVERIFY(ProjectPaths::ensureWorkspace(project, workspace, &error));
             QVERIFY(root.exists("workspace"));
-            const auto fields = {"workspacePathEdit", "buildDirectoryEdit", "exportTargetEdit"};
+            const auto fields = {"workspacePathEdit", "buildDirectoryEdit", "exportTargetEdit", "deployTargetEdit"};
             const auto reloadWithCustomPaths = [&](const QString &directory) {
                 for (auto field : fields) window.findChild<QLineEdit *>(field)->setText(parent.filePath(field));
                 QVERIFY(EditorFixture::open(window, directory));

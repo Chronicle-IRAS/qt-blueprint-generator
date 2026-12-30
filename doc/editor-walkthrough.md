@@ -2,11 +2,11 @@
 
 以下截图来自 Windows 上实际运行的 Qt 6.9.3 编辑器。画布使用[四节点示例](../tests/fixtures/p2b-qt-generation/blueprint.json)和[内置节点库](../examples/blueprint-v2-editor/trust.json)。示例使用内置库的插件锁。生成请求由本地测试客户端返回[示例候选代码](../tests/fixtures/p2b-qt-generation/candidates)，未连接外部 AI 服务。示例工程通过 CMake 和 Ninja 构建，实际启动后再停止。
 
-这些截图记录了早期界面。新版操作和快捷键请参阅[使用指南](project-usage-guide.md)。
+这些截图记录了早期界面。当前版本请看[首页、工作台与审阅实图](p2g.md)和[使用指南](project-usage-guide.md)。
 
 ## 1. 启动欢迎页
 
-新版在打开工程前收起编辑工具和属性栏，保留离线示例、新建和打开三个入口。还可以拖入本地工程目录或 `blueprint.json`，在打开窗口选择节点库并确认。
+图中版本在打开工程前收起编辑工具和属性栏，保留离线示例、新建和打开三个入口。还可以拖入本地工程目录或 `blueprint.json`，在打开窗口选择节点库并确认。
 
 ![启动欢迎页](screenshots/editor/01-welcome.png)
 

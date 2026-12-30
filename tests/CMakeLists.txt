@@ -44,7 +44,8 @@ qt_add_executable(tst_blueprint_persistence tst_blueprint_persistence.cpp "${blu
 set_target_properties(tst_blueprint_persistence PROPERTIES AUTOMOC OFF)
 target_include_directories(tst_blueprint_persistence PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tst_blueprint_persistence PRIVATE BlueprintEditorCore Qt6::Test)
-add_test(NAME blueprint_persistence COMMAND tst_blueprint_persistence)
+add_test(NAME blueprint_persistence COMMAND tst_blueprint_persistence
+    -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_persistence-qt.txt,txt")
 set_tests_properties(blueprint_persistence PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
@@ -711,6 +712,25 @@ add_test(NAME blueprint_suggestions COMMAND tst_blueprint_suggestions -o "${CMAK
 set_tests_properties(blueprint_suggestions PROPERTIES TIMEOUT 300 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
+foreach(panel IN ITEMS p2g_workbench p2g_output p2g_home p2g_draft p2g_chat p2g_integration)
+    qt_add_executable(tst_${panel} tst_${panel}.cpp)
+    target_link_libraries(tst_${panel} PRIVATE BlueprintEditorCore Qt6::Test)
+    if(panel MATCHES "^p2g_(output|draft|integration)$")
+        target_compile_definitions(tst_${panel} PRIVATE
+            V2_GENERATION_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/p2b-qt-generation"
+            V2_READER_ENTRY="${reader_output}/tools/schema-contracts/blueprint-reader-cli.js"
+            V2_EDITOR_TRUST_FILE="${PROJECT_SOURCE_DIR}/examples/blueprint-v2-editor/trust.json"
+            V2_NODE_EXECUTABLE="${BLUEPRINT_NODE_EXECUTABLE}")
+        if(TARGET blueprint_v2_reader)
+            add_dependencies(tst_${panel} blueprint_v2_reader)
+        endif()
+    endif()
+    add_test(NAME ${panel} COMMAND tst_${panel} -o "${CMAKE_CURRENT_BINARY_DIR}/${panel}-qt.txt,txt")
+    set_tests_properties(${panel} PROPERTIES TIMEOUT 300
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endforeach()
+
 set(review_store_moc "${CMAKE_CURRENT_BINARY_DIR}/tst_review_store.moc")
 add_custom_command(OUTPUT "${review_store_moc}"
     COMMAND Qt6::moc -o tst_review_store.moc "${CMAKE_CURRENT_SOURCE_DIR}/tst_review_store.cpp"
@@ -737,6 +757,12 @@ endforeach()
 # Project switching, Reader restarts and real filesystem checks share one process.
 # Keep individual operation deadlines intact on slower Windows builders.
 set_tests_properties(blueprint_persistence PROPERTIES TIMEOUT 600)
+if(WIN32)
+    # These two QtTest processes open many projects and repeatedly start Node.
+    # Allow for the cumulative startup cost without extending any Reader deadline.
+    set_tests_properties(blueprint_v2_gui PROPERTIES TIMEOUT 900)
+    set_tests_properties(p2d_editor_integration PROPERTIES TIMEOUT 600)
+endif()
 add_test(NAME blueprint_v2_canvas_fractional_dpi COMMAND tst_blueprint_v2_canvas
     -o "${CMAKE_CURRENT_BINARY_DIR}/blueprint_v2_canvas_fractional_dpi-qt.txt,txt")
 set_tests_properties(blueprint_v2_canvas_fractional_dpi PROPERTIES TIMEOUT 180

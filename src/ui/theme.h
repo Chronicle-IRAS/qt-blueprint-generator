@@ -2,7 +2,9 @@
 #include <QColor>
 #include <QFont>
 #include <QIcon>
+#include <functional>
 class QApplication;
+class QPainter;
 
 namespace EditorTheme {
 inline constexpr int SpaceSmall = 4;
@@ -15,6 +17,12 @@ enum class Icon {
     Export, Settings, Example, Search, Fit, Locate, Plus, Minus, Edit, History
 };
 QIcon icon(Icon glyph, bool onAccent = false);
+
+// Shared painter for 24-unit line icons. The callback sets the pen at paint time,
+// so a retained QIcon can respond to palette changes and fractional screen scales.
+using GlyphPainter = std::function<void(QPainter *, QIcon::Mode, QIcon::State)>;
+QIcon vectorIcon(GlyphPainter painter);
+void drawGlyph(QPainter *painter, Icon glyph);
 
 enum class Theme {
     Light,

@@ -104,8 +104,23 @@ bool ProjectPaths::create(const QString &parent, const QString &folder, QString 
     return true;
 }
 
+bool ProjectPaths::isCurrent() const
+{
+    // Creating a project can span a modal prompt or an asynchronous save.
+    // Both directories must still be the entries reserved by create().
+    if (m_root.isEmpty() || m_created.size() != 2 || m_created.first().first != m_root
+        || m_created.last().first != blueprint()
+        || !WorkspaceIo::checkPath(blueprint(), "blueprint.json", nullptr)) return false;
+    for (const auto &entry : m_created)
+        if (entry.second != WorkspaceFilePolicy::entryIdentity(entry.first)) return false;
+    return true;
+}
+
 ProjectPaths::~ProjectPaths()
 {
+    // A moved child may have been placed under a replacement project root.
+    if (!m_root.isEmpty() && !m_created.isEmpty()
+        && m_created.first().second != WorkspaceFilePolicy::entryIdentity(m_root)) return;
     while (!m_created.isEmpty()) {
         const auto entry = m_created.takeLast();
         if (WorkspaceIo::checkPath(entry.first, "blueprint.json", nullptr)
@@ -116,8 +131,7 @@ ProjectPaths::~ProjectPaths()
 
 void ProjectPaths::commit()
 {
-    for (const auto &entry : m_created)
-        if (entry.second != WorkspaceFilePolicy::entryIdentity(entry.first)) return;
+    if (!isCurrent()) return;
     const auto key = directoryKey(blueprint());
     if (!key.isEmpty()) QSettings().setValue(key, true);
     release();

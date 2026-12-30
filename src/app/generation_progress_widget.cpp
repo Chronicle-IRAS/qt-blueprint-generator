@@ -27,7 +27,8 @@ GenerationProgressWidget::GenerationProgressWidget(QWidget *parent)
     rootLayout->setContentsMargins(10, 6, 10, 6);
     rootLayout->setSpacing(4);
 
-    // Row 1: phase badge, context summary, real counters, elapsed timer, and actions.
+    // Keep the task identity legible when several actions are available
+    // together, including after cancellation in a narrow workbench.
     auto *headerRow = new QHBoxLayout;
     headerRow->setContentsMargins(0, 0, 0, 0);
     headerRow->setSpacing(8);
@@ -45,6 +46,7 @@ GenerationProgressWidget::GenerationProgressWidget(QWidget *parent)
     m_contextLabel = makeLabel(QStringLiteral("generationProgressContextLabel"));
     m_contextLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_contextLabel->setMinimumWidth(1);
+    m_contextLabel->setWordWrap(true);
 
     m_countLabel = makeLabel(QStringLiteral("generationProgressCountLabel"));
     m_pendingLabel = makeLabel(QStringLiteral("generationProgressPendingLabel"));
@@ -75,15 +77,22 @@ GenerationProgressWidget::GenerationProgressWidget(QWidget *parent)
 
     headerRow->addWidget(m_phaseBadge);
     headerRow->addWidget(m_contextLabel, 1);
-    headerRow->addWidget(m_countLabel);
-    headerRow->addWidget(m_pendingLabel);
     headerRow->addWidget(m_elapsedLabel);
-    headerRow->addWidget(m_resumeReviewButton);
-    headerRow->addWidget(m_retryButton);
-    headerRow->addWidget(m_stopFollowingButton);
-    headerRow->addWidget(m_cancelButton);
-    headerRow->addWidget(m_dismissButton);
     rootLayout->addLayout(headerRow);
+
+    auto *controls = new QHBoxLayout;
+    controls->setSpacing(8);
+    m_countLabel->setWordWrap(true);
+    m_pendingLabel->setWordWrap(true);
+    controls->addWidget(m_countLabel);
+    controls->addWidget(m_pendingLabel);
+    controls->addStretch();
+    controls->addWidget(m_resumeReviewButton);
+    controls->addWidget(m_retryButton);
+    controls->addWidget(m_stopFollowingButton);
+    controls->addWidget(m_cancelButton);
+    controls->addWidget(m_dismissButton);
+    rootLayout->addLayout(controls);
 
     // Lightweight progress bar: indeterminate only during real in-flight phases,
     // determinate real accepted/total ratio otherwise (never faked percentages).
@@ -99,7 +108,7 @@ GenerationProgressWidget::GenerationProgressWidget(QWidget *parent)
     m_steps->setWordWrap(true);
     rootLayout->addWidget(m_steps);
 
-    // Row 2: wait guidance, sanitized detail message, and cancel billing notice.
+    // Wait guidance, sanitized detail message, and cancel billing notice.
     m_waitHintLabel = makeLabel(QStringLiteral("generationProgressWaitHint"));
     m_waitHintLabel->setWordWrap(true);
     rootLayout->addWidget(m_waitHintLabel);
@@ -214,7 +223,9 @@ static QString transferLabel(IAiClient::Transfer stage)
 void GenerationProgressWidget::setTransferProgress(IAiClient::Transfer stage, qint64 receivedBytes)
 {
     if (m_state.phase != GenerationController::Phase::Waiting) return;
-    m_receivedBytes = receivedBytes;
+    // Late upload notifications must not turn a download back into a wait.
+    if (!m_transfers.isEmpty() && stage < m_transfers.last()) return;
+    m_receivedBytes = qMax(m_receivedBytes, receivedBytes);
     // Repeated chunks are painted by the existing 250 ms timer.
     if (!m_transfers.isEmpty() && m_transfers.last() == stage) return;
     m_transfers.append(stage);
@@ -228,8 +239,11 @@ void GenerationProgressWidget::setState(const GenerationProgressState &state)
     const Phase previousPhase = m_prevPhase;
     const QString previousNode = m_prevNodeId;
     const qint64 previousInputElapsed = m_state.elapsedMs;
+    // A rework can fail local review checks before Preparing resets the previous attempt.
+    const bool failedBeforePreparing = state.phase == Phase::Failed
+        && !state.requestDispatched && m_state.requestDispatched;
     m_state = state;
-    if (state.phase == Phase::Idle || previousNode != state.nodeId || state.fromCache
+    if (state.phase == Phase::Idle || previousNode != state.nodeId || state.fromCache || failedBeforePreparing
         || (state.phase == Phase::Preparing && previousPhase != state.phase)) {
         m_phases.clear();
         m_transfers.clear();
@@ -242,6 +256,8 @@ void GenerationProgressWidget::setState(const GenerationProgressState &state)
     const bool inFlight = isInFlightPhase(state.phase);
     if (state.phase == Phase::Idle) {
         m_elapsedMs = 0;
+    } else if (!inFlight && (previousNode != state.nodeId || failedBeforePreparing)) {
+        m_elapsedMs = qMax<qint64>(0, state.elapsedMs);
     } else if (inFlight && (!m_timingActive || previousNode != state.nodeId
                           || (state.phase == Phase::Preparing && previousPhase != state.phase))) {
         m_elapsedMs = qMax<qint64>(0, state.elapsedMs);
@@ -285,8 +301,6 @@ void GenerationProgressWidget::retranslateUi()
     m_stopFollowingButton->setToolTip(
         tr("Stop remaining queued nodes while letting the current node finish."));
     m_retryButton->setText(tr("Retry"));
-    m_retryButton->setToolTip(
-        tr("Retry generation for the failed, rejected, or cancelled node."));
     m_resumeReviewButton->setText(tr("Resume review"));
     m_resumeReviewButton->setToolTip(
         tr("Open the pending candidate review dialog without sending a new AI request."));
@@ -326,7 +340,10 @@ void GenerationProgressWidget::updatePresentation()
 
     const QString contextText = contextParts.join(QStringLiteral(" · "));
     m_contextLabel->setText(contextText);
-    m_contextLabel->setToolTip(contextText);
+    m_contextLabel->setToolTip(contextText.toHtmlEscaped());
+    m_retryButton->setToolTip(safeNodeId.isEmpty()
+        ? tr("Retry generation for the failed, rejected, or cancelled node.")
+        : tr("Review the model and context before retrying %1.").arg(safeNodeId.toHtmlEscaped()));
 
     const int completed = qMax(0, m_state.completedCount);
     const int total = qMax(0, m_state.totalCount);
@@ -357,7 +374,7 @@ void GenerationProgressWidget::updatePresentation()
 
     const QString safeDetail = GenerationController::sanitizeSafeText(m_state.detailMessage).trimmed();
     m_detailLabel->setText(safeDetail);
-    m_detailLabel->setToolTip(safeDetail);
+    m_detailLabel->setToolTip(safeDetail.toHtmlEscaped());
     m_detailLabel->setVisible(!safeDetail.isEmpty());
 
     const bool showBilling = (m_state.phase == Phase::Waiting || m_state.phase == Phase::Cancelled)
@@ -401,15 +418,24 @@ void GenerationProgressWidget::updateElapsedAndWaitHint()
     QStringList steps;
     for (const auto phase : std::as_const(m_phases)) {
         if (phase == Phase::Waiting) {
+            // Some clients only report controller phases. Never infer a TLS
+            // handshake or a completed upload from a successful response.
+            if (m_transfers.isEmpty() && m_state.phase != Phase::Waiting)
+                steps.append(phaseLabel(Phase::Waiting));
             for (const auto stage : std::as_const(m_transfers)) {
                 if (stage == Transfer::Started && m_transfers.size() > 1) continue;
-                if (stage == Transfer::Receiving && m_transfers.last() == Transfer::Received) continue;
                 auto label = transferLabel(stage);
                 if (stage == m_transfers.last() && m_receivedBytes > 0)
                     label += QStringLiteral(" · ") + tr("%1 bytes").arg(m_receivedBytes);
                 steps.append(label);
+                if (stage == Transfer::Sent && (!activeTransfer || m_transfers.last() != stage))
+                    steps.append(phaseLabel(Phase::Waiting));
             }
         } else if (phase != m_state.phase) {
+            // A non-streaming provider exposes no token progress. Only mark
+            // code as generated once a valid module response is available.
+            if (phase == Phase::Parsing && m_phases.contains(Phase::Validating))
+                steps.append(tr("Code generated"));
             steps.append(phaseLabel(phase));
         }
     }

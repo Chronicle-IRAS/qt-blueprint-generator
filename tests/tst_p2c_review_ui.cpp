@@ -2,6 +2,8 @@
 #include "app/candidate_review_dialog.h"
 #include "app/generation_controller.h"
 #include "app/main_window.h"
+#include "app/p2g_context.h"
+#include "app/p2g_workbench.h"
 #include "app/review_diff_model.h"
 #include "app/review_diff_widget.h"
 #include "blueprint/blueprint_document.h"
@@ -631,6 +633,243 @@ private slots:
         QCOMPARE(saved->comments.first().anchor.firstLine, 1);
         QCOMPARE(saved->comments.first().anchor.lastLine, 2);
         QCOMPARE(saved->comments.first().text, QStringLiteral("keep this range"));
+    }
+
+    void workbenchReviewBlocksStaleFiles_data()
+    {
+        QTest::addColumn<bool>("changeAtCommit");
+        QTest::newRow("changed-after-preview") << false;
+        QTest::newRow("changed-after-final-check") << true;
+    }
+
+    void workbenchReviewBlocksStaleFiles()
+    {
+        QFETCH(bool, changeAtCommit);
+        QTemporaryDir dir;
+        const auto session = longReview(dir, 1);
+        QVERIFY(session);
+        const QString path = dir.filePath("generated-project/" + kWorkerPath);
+        const QByteArray external = "// handwritten outside the review\n";
+        const QString draft = "// approved local edit\n";
+        int snapshots = 0;
+        CandidateReviewDialog::ReviewIntegration integration;
+        integration.session = *session;
+        integration.allowComments = false;
+        integration.beforeApply = [&](QString *) {
+            ++snapshots;
+            return !changeAtCommit || snapshots > 1 || writeBytes(path, external);
+        };
+
+        auto *canvas = new QGraphicsView;
+        auto *scene = new QGraphicsScene(canvas);
+        canvas->setScene(scene);
+        auto *node = scene->addRect(0, 0, 40, 20);
+        node->setFlag(QGraphicsItem::ItemIsSelectable);
+        node->setSelected(true);
+        auto *chat = new QPlainTextEdit("Keep this request");
+        P2GWorkbench host(canvas, chat, new QWidget);
+        QPointer<CandidateReviewDialog> review = new CandidateReviewDialog(
+            makeSchema1Blueprint(), dir.path(), std::move(integration), &host);
+        review->setAttribute(Qt::WA_DeleteOnClose);
+        review->prepareForWorkbench();
+        host.showReview(review);
+        connect(review, &CandidateReviewDialog::backToCanvasRequested, &host, [&] { host.showReview(nullptr); });
+        QSignalSpy decisions(review, &CandidateReviewDialog::fileDecisionRecorded);
+        QSignalSpy finished(review, &QDialog::finished);
+        host.resize(640, 360);
+        host.show();
+        QTRY_VERIFY(review->isVisible());
+        QVERIFY(!review->isWindow() && !review->isModal());
+        auto *files = review->findChild<QListWidget *>("candidateFiles");
+        auto *tabs = review->findChild<QTabWidget *>("reviewViewTabs");
+        auto *table = review->findChild<QTableWidget *>("reviewDiffTable");
+        auto *editor = review->findChild<QPlainTextEdit *>("candidateEditor");
+        auto *status = review->findChild<QLabel *>("reviewStatus");
+        auto *conflict = review->findChild<QLabel *>("conflictIndicator");
+        auto *accept = review->findChild<QPushButton *>("acceptCandidateButton");
+        auto *apply = review->findChild<QPushButton *>("editAcceptCandidateButton");
+        auto *reject = review->findChild<QPushButton *>("rejectCandidateButton");
+        auto *refresh = review->findChild<QPushButton *>("refreshPreviewButton");
+        auto *back = review->findChild<QPushButton *>("backToCanvasButton");
+        auto *finish = review->findChild<QPushButton *>("finishReviewButton");
+        QVERIFY(files && tabs && table && editor && status && conflict);
+        QVERIFY(accept && apply && reject && refresh && back && finish);
+        QVERIFY(!review->findChild<QPushButton *>("toggleFeedbackButton"));
+        tabs->setCurrentIndex(1);
+        editor->setPlainText(draft);
+        if (!changeAtCommit) QVERIFY(writeBytes(path, external));
+        apply->click();
+        QCOMPARE(snapshots, int(changeAtCommit));
+        QCOMPARE(readBytes(path), external);
+        QCOMPARE(manifestFileState(dir.path(), "current", kWorkerPath), "pending");
+        QVERIFY(decisions.isEmpty());
+        QVERIFY(status->isVisible() && status->text().contains("Refresh"));
+        QVERIFY(!accept->isEnabled() && !apply->isEnabled());
+        QVERIFY(refresh->isVisible() && refresh->isEnabled());
+        QCOMPARE(refresh->property("role").toString(), "primary");
+        QCOMPARE(editor->toPlainText(), draft);
+
+        // Neither navigation nor refusing a refresh can turn stale content into approval.
+        files->setCurrentRow(1);
+        QVERIFY(reject->isEnabled());
+        reject->click();
+        QCOMPARE(manifestFileState(dir.path(), "current", kTestPath), "rejected");
+        QCOMPARE(decisions.size(), 1);
+        QCOMPARE(decisions.at(0).at(0).toString(), kTestPath);
+        QVERIFY(!decisions.at(0).at(1).toBool());
+        files->setCurrentRow(0);
+        back->click();
+        QVERIFY(canvas->isVisible() && node->isSelected());
+        QCOMPARE(chat->toPlainText(), "Keep this request");
+        QVERIFY(finished.isEmpty());
+        host.showReview(review);
+        QCOMPARE(editor->toPlainText(), draft);
+        QVERIFY(!accept->isEnabled() && !apply->isEnabled());
+        answerNextMessageBox(QMessageBox::No);
+        refresh->click();
+        QVERIFY(!apply->isEnabled());
+        answerNextMessageBox(QMessageBox::Yes);
+        refresh->click();
+        QCOMPARE(tabs->currentIndex(), 0);
+        QVERIFY(collectDiffColumnText(table, 1).contains("handwritten outside the review"));
+        QVERIFY(collectDiffColumnText(table, 3).contains("v1 worker"));
+        QCOMPARE(editor->toPlainText(), draft);
+        QVERIFY(accept->isEnabled() && apply->isEnabled() && conflict->isVisible());
+        QCOMPARE(readBytes(path), external);
+        answerNextMessageBox(QMessageBox::No);
+        apply->click();
+        QCOMPARE(readBytes(path), external);
+        QCOMPARE(decisions.size(), 1);
+        answerNextMessageBox(QMessageBox::Yes);
+        apply->click();
+        QCOMPARE(readBytes(path), draft.toUtf8());
+        QCOMPARE(manifestFileState(dir.path(), "current", kWorkerPath), "accepted");
+        QCOMPARE(decisions.size(), 2);
+        QCOMPARE(decisions.at(1).at(0).toString(), kWorkerPath);
+        QVERIFY(decisions.at(1).at(1).toBool());
+        QVERIFY(!review->canContinueGeneration()); // One file was rejected.
+        finish->click();
+        QCOMPARE(finished.size(), 1);
+        QTRY_VERIFY(review.isNull());
+        QVERIFY(canvas->isVisible() && node->isSelected());
+        QCOMPARE(readBytes(path), draft.toUtf8());
+    }
+
+    void closingHiddenWorkbenchReviewProtectsDraft()
+    {
+        QTemporaryDir dir;
+        const auto session = longReview(dir, 1);
+        QVERIFY(session);
+        CandidateReviewDialog::ReviewIntegration integration;
+        integration.session = *session;
+        P2GWorkbench host(new QWidget, new QWidget, new QWidget);
+        QPointer<CandidateReviewDialog> dialog = new CandidateReviewDialog(
+            makeSchema1Blueprint(), dir.path(), std::move(integration), &host);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->prepareForWorkbench();
+        host.showReview(dialog);
+        host.show();
+        QSignalSpy finished(dialog, &QDialog::finished);
+        auto *editor = dialog->findChild<QPlainTextEdit *>("candidateEditor");
+        QVERIFY(editor);
+        editor->setPlainText("// not yet applied\n");
+        host.showReview(nullptr);
+        answerNextMessageBox(QMessageBox::No);
+        QVERIFY(!dialog->close());
+        QVERIFY(dialog && finished.isEmpty());
+        host.showReview(dialog);
+        QCOMPARE(editor->toPlainText(), "// not yet applied\n");
+        host.showReview(nullptr);
+        answerNextMessageBox(QMessageBox::Yes);
+        QVERIFY(dialog->close());
+        // Main-window shutdown also resets its project before deferred deletion.
+        QVERIFY(dialog->close());
+        QCOMPARE(finished.size(), 1);
+        QTRY_VERIFY(dialog.isNull());
+        QCOMPARE(manifestFileState(dir.path(), "current", kWorkerPath), "pending");
+        QVERIFY(!QFileInfo::exists(dir.filePath("generated-project/" + kWorkerPath)));
+    }
+
+    void workbenchReviewBlocksProjectChangeDuringSnapshot()
+    {
+        QTemporaryDir dir;
+        const auto session = longReview(dir, 1);
+        QVERIFY(session);
+        bool sameProject = true;
+        CandidateReviewDialog::ReviewIntegration integration;
+        integration.session = *session;
+        integration.beforeApply = [&](QString *) {
+            sameProject = false;
+            return true;
+        };
+        P2GWorkbench host(new QWidget, new QWidget, new QWidget);
+        auto *dialog = new CandidateReviewDialog(makeSchema1Blueprint(), dir.path(), std::move(integration),
+            &host, ProjectScaffolder::Mode::ModulesOnly, [&](QString *) { return sameProject; });
+        dialog->prepareForWorkbench();
+        host.showReview(dialog);
+        host.show();
+        QSignalSpy decisions(dialog, &CandidateReviewDialog::fileDecisionRecorded);
+        auto *accept = dialog->findChild<QPushButton *>("acceptCandidateButton");
+        auto *refresh = dialog->findChild<QPushButton *>("refreshPreviewButton");
+        QVERIFY(accept && refresh && accept->isEnabled());
+        accept->click();
+        QVERIFY(!sameProject && decisions.isEmpty());
+        QVERIFY(!accept->isEnabled() && !refresh->isEnabled());
+        QCOMPARE(manifestFileState(dir.path(), "current", kWorkerPath), "pending");
+        QVERIFY(!QFileInfo::exists(dir.filePath("generated-project/" + kWorkerPath)));
+    }
+
+    void workbenchFeedbackRetainsConsentAndAnchor()
+    {
+        QTemporaryDir dir;
+        const auto session = longReview(dir, 1);
+        QVERIFY(session);
+        CandidateReviewDialog::ReviewIntegration integration;
+        integration.session = *session;
+        integration.providerModel = "local-test-model";
+        integration.providerOrigin = "https://example.invalid";
+        integration.requireProviderConfirmation = true;
+        int requests = 0;
+        integration.regenerate = [&](const ReviewSession &, QString *) { ++requests; return true; };
+        P2GWorkbench host(new QWidget, new QWidget, new QWidget);
+        auto *dialog = new CandidateReviewDialog(makeSchema1Blueprint(), dir.path(), std::move(integration), &host);
+        dialog->prepareForWorkbench();
+        host.showReview(dialog);
+        host.resize(640, 360);
+        host.show();
+        auto *toggle = dialog->findChild<QPushButton *>("toggleFeedbackButton");
+        auto *diff = dialog->findChild<ReviewDiffWidget *>("reviewDiffView");
+        auto *input = dialog->findChild<QPlainTextEdit *>("commentTextEdit");
+        auto *add = dialog->findChild<QPushButton *>("addCommentButton");
+        auto *submit = dialog->findChild<QPushButton *>("submitReviewButton");
+        auto *confirm = dialog->findChild<QCheckBox *>("reviewProviderConfirmation");
+        auto *summary = dialog->findChild<QLabel *>("reviewProviderSummary");
+        QVERIFY(toggle && diff && input && add && submit && confirm && summary);
+        QTRY_VERIFY(toggle->isVisible() && diff->isVisible());
+        diff->selectCandidateLines(2, 3);
+        toggle->click();
+        QVERIFY(input->isVisible() && !diff->isVisible());
+        QVERIFY(!dialog->findChild<QPushButton *>("acceptCandidateButton")->isEnabled());
+        input->setPlainText("Keep this range");
+        toggle->click();
+        QVERIFY(diff->isVisible() && !input->isVisible());
+        host.resize(1200, 760);
+        QTRY_VERIFY(diff->isVisible() && input->isVisible() && !toggle->isVisible());
+        QCOMPARE(input->toPlainText(), "Keep this range");
+        add->click();
+        const auto saved = ReviewStore::loadLatest(dir.path(), "logic");
+        QVERIFY(saved && saved->comments.size() == 1);
+        QCOMPARE(saved->comments.first().anchor.firstLine, 2);
+        QCOMPARE(saved->comments.first().anchor.lastLine, 3);
+        QVERIFY(summary->isVisible() && summary->text().contains("local-test-model"));
+        QVERIFY(summary->text().contains("logic") && summary->text().contains(P2GContext::reworkScope()));
+        QVERIFY(confirm->isVisible() && !confirm->isChecked() && !submit->isEnabled());
+        submit->click();
+        QCOMPARE(requests, 0);
+        confirm->click();
+        submit->click();
+        QCOMPARE(requests, 1);
+        QVERIFY(dialog->isRegenerating());
     }
 
     void cancellingCommentEditCannotConfirmRegeneration()

@@ -1,5 +1,7 @@
 #include "app/candidate_review_dialog.h"
 #include "app/generation_controller.h"
+#include "app/p2g_context.h"
+#include "app/p2g_style.h"
 #include "app/review_diff_model.h"
 #include "app/review_diff_widget.h"
 #include "generation/project_scaffolder.h"
@@ -7,6 +9,7 @@
 #include "ui/theme.h"
 
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QEvent>
 #include <QGridLayout>
@@ -21,7 +24,10 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScopedValueRollback>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSet>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
@@ -58,6 +64,7 @@ struct CandidateReviewDialog::Impl {
         ConsistencyError,
         BeforeApplyError,
         AcceptError,
+        StalePreview,
         Accepted,
         RejectError,
         Rejected,
@@ -88,6 +95,7 @@ struct CandidateReviewDialog::Impl {
         std::optional<CandidatePreview> preview;
         bool finished = false;
         bool accepted = false;
+        bool refreshRequired = false;
         Status status = Status::None;
         QString error;
         // Review-enabled fields
@@ -155,6 +163,17 @@ struct CandidateReviewDialog::Impl {
     std::optional<ReviewAnchor> composerAnchor;
     ReviewStatusKind reviewStatusKind = ReviewStatusKind::None;
     QString reviewStatusDetail;
+
+    // Workbench-only presentation. Standalone dialogs keep the original layout.
+    bool workbenchFinished = false;
+    QVBoxLayout *reviewContent = nullptr;
+    QSplitter *reviewCenter = nullptr;
+    QPushButton *backToCanvas = nullptr;
+    QPushButton *pauseReview = nullptr;
+    QPushButton *toggleFeedback = nullptr;
+    QScrollArea *contentScroll = nullptr;
+    QScrollArea *feedbackScroll = nullptr;
+    QLabel *moduleTitle = nullptr;
 
     QLabel *versionLabel = nullptr;
     QComboBox *versionCombo = nullptr;
@@ -445,6 +464,9 @@ struct CandidateReviewDialog::Impl {
             case Status::AcceptError:
                 message = CandidateReviewDialog::tr("Cannot accept candidate: %1. Refresh the preview if files have changed.").arg(f.error);
                 break;
+            case Status::StalePreview:
+                message = CandidateReviewDialog::tr("The file changed on disk. Refresh the preview and review the new differences before accepting.");
+                break;
             case Status::Accepted:
                 message = CandidateReviewDialog::tr("File accepted.");
                 break;
@@ -460,6 +482,7 @@ struct CandidateReviewDialog::Impl {
             }
         }
         status->setText(message);
+        if (backToCanvas) status->setVisible(!message.isEmpty());
     }
 
     void setStatus(Status value, const QString &error = {})
@@ -798,14 +821,16 @@ struct CandidateReviewDialog::Impl {
 
         const bool canSubmit = canCompose && !composing && hasCurrentDraftComments() && regenerateHandler;
         const bool canRetry = canRegenerate && !noPendingSub && regenerateHandler;
-        if (providerConfirmation) {
+        if (providerSummary) {
             // Keep the checkbox below the comment controls while editing.
             // A second click on Cancel must never grant permission to regenerate.
             const bool canConfirm = canSubmit || canRetry;
             const bool showProvider = canConfirm || (canCompose && composing);
             providerSummary->setVisible(showProvider);
-            providerConfirmation->setVisible(showProvider);
-            providerConfirmation->setEnabled(canConfirm);
+            if (providerConfirmation) {
+                providerConfirmation->setVisible(showProvider);
+                providerConfirmation->setEnabled(canConfirm);
+            }
         }
         if (submitReviewButton) {
             submitReviewButton->setEnabled(canSubmit && providerConfirmed());
@@ -833,8 +858,47 @@ struct CandidateReviewDialog::Impl {
             : CandidateReviewDialog::tr("No later modules will be requested. You can finish this review."));
     }
 
+    void updateWorkbenchLayout()
+    {
+        if (!toggleFeedback) return;
+        const bool compact = q->width() < 900;
+        const bool hadFeedbackOnly = viewTabs->isHidden();
+        const bool showFeedback = compact && toggleFeedback->isChecked();
+        toggleFeedback->setVisible(compact);
+        toggleFeedback->setText(showFeedback ? CandidateReviewDialog::tr("Show code")
+                                             : CandidateReviewDialog::tr("Show feedback"));
+        viewTabs->setVisible(!showFeedback);
+        feedbackScroll->setVisible(!compact || showFeedback);
+        // A compact feedback page already identifies the file and line range.
+        // Give that space to the composer and authorization controls instead.
+        const QList<QWidget *> selectors{versionLabel, versionCombo, diffModeLabel, diffModeCombo,
+                                          list, nextPending, finishReview};
+        for (auto *part : selectors)
+            part->setVisible(!showFeedback);
+        summary->setVisible(!showFeedback && !summary->text().isEmpty());
+        if (hadFeedbackOnly != showFeedback) update();
+    }
+
+    void revealComparison()
+    {
+        if (!contentScroll) return;
+        // The banner and footer may have changed the viewport height.
+        QMetaObject::invokeMethod(q, [this] {
+            const int top = reviewCenter->mapTo(contentScroll->widget(), QPoint()).y();
+            contentScroll->verticalScrollBar()->setValue(top);
+        }, Qt::QueuedConnection);
+    }
+
     void translate()
     {
+        if (backToCanvas) {
+            backToCanvas->setText(CandidateReviewDialog::tr("Back to canvas"));
+            moduleTitle->setText(CandidateReviewDialog::tr("Code review · %1").arg(node));
+            moduleTitle->setToolTip(moduleTitle->text());
+            pauseReview->setText(CandidateReviewDialog::tr("Close review"));
+            pauseReview->setToolTip(CandidateReviewDialog::tr("Keep pending files for later review."));
+            updateWorkbenchLayout();
+        }
         q->setWindowTitle(CandidateReviewDialog::tr("Review generated candidates"));
         currentLabel->setText(CandidateReviewDialog::tr("Current file"));
         candidateLabel->setText(CandidateReviewDialog::tr("Candidate / edited draft"));
@@ -869,7 +933,8 @@ struct CandidateReviewDialog::Impl {
             }
             updateDiffModeComboAvailability();
             if (viewTabs) {
-                viewTabs->setTabText(0, CandidateReviewDialog::tr("Diff & Line Review"));
+                const auto diffTitle = CandidateReviewDialog::tr("Diff & Line Review");
+                viewTabs->setTabText(0, backToCanvas ? QString(diffTitle).replace('&', "&&") : diffTitle);
                 viewTabs->setTabText(1, CandidateReviewDialog::tr("Draft Editor"));
             }
             updateDiffHeaders();
@@ -892,10 +957,14 @@ struct CandidateReviewDialog::Impl {
             if (deleteCommentButton) {
                 deleteCommentButton->setText(CandidateReviewDialog::tr("Delete comment"));
             }
-            if (providerConfirmation) {
-                providerSummary->setText(CandidateReviewDialog::tr("Model %1 on %2").arg(providerModel, providerOrigin));
-                providerConfirmation->setText(CandidateReviewDialog::tr("Allow AI regeneration"));
-                providerConfirmation->setAccessibleDescription(providerSummary->text());
+            if (providerSummary) {
+                providerSummary->setText(CandidateReviewDialog::tr("Model %1 on %2").arg(providerModel, providerOrigin)
+                    + QLatin1Char('\n') + CandidateReviewDialog::tr("Module: %1").arg(node)
+                    + QLatin1Char('\n') + P2GContext::reworkScope());
+                if (providerConfirmation) {
+                    providerConfirmation->setText(CandidateReviewDialog::tr("Allow AI regeneration"));
+                    providerConfirmation->setAccessibleDescription(providerSummary->text());
+                }
             }
             if (submitReviewButton) {
                 submitReviewButton->setText(CandidateReviewDialog::tr("Submit review"));
@@ -921,6 +990,8 @@ struct CandidateReviewDialog::Impl {
         QString label = file.path + (file.finished
             ? (file.accepted ? CandidateReviewDialog::tr(" — Accepted") : CandidateReviewDialog::tr(" — Rejected"))
             : CandidateReviewDialog::tr(" — Pending"));
+        if (file.refreshRequired)
+            label += CandidateReviewDialog::tr(" — Refresh required");
         if (codeDrafts.contains({generation, file.path}))
             label += CandidateReviewDialog::tr(" — Unapplied draft");
         item->setText(label);
@@ -958,6 +1029,7 @@ struct CandidateReviewDialog::Impl {
     {
         if (!valid || regenerating || !isLatestVersion() || row < 0 || row >= files.size()) return nullptr;
         const auto &file = files[row];
+        if (file.refreshRequired && refresh->isEnabled()) return refresh;
         auto *button = file.finished ? (pending() ? nextPending : finishReview)
             : (codeDrafts.contains({generation, file.path}) ? editAccept : accept);
         return button && button->isEnabled() ? button : nullptr;
@@ -990,6 +1062,7 @@ struct CandidateReviewDialog::Impl {
         const bool done = latest && count == 0;
         const bool continues = done && stopFollowing->isEnabled() && q->canContinueGeneration();
         finishReview->setEnabled(done);
+        if (pauseReview) pauseReview->setEnabled(!regenerating && !continues);
         finishReview->setText(continues ? CandidateReviewDialog::tr("Close and continue generation")
                                         : CandidateReviewDialog::tr("Finish review"));
     }
@@ -1016,17 +1089,20 @@ struct CandidateReviewDialog::Impl {
             conflict->setVisible(isPending && files[row].preview && files[row].preview->conflict);
         } else {
             const bool latest = isLatestVersion();
-            const bool canDecide = valid && latest && !regenerating && !feedbackInProgress();
+            const bool showingCode = !toggleFeedback || !viewTabs->isHidden();
+            const bool canDecide = showingCode && valid && latest && !regenerating && !feedbackInProgress();
             const bool isPending = row >= 0 && row < files.size() && !files[row].finished;
             const bool latestPending = latest && !regenerating && isPending;
-            const bool canAcceptFile = isPending && canDecide && files[row].preview.has_value() && canApplyLatest;
+            const bool canAcceptFile = isPending && canDecide && files[row].preview.has_value()
+                && !files[row].refreshRequired && canApplyLatest;
             accept->setEnabled(canAcceptFile);
             editAccept->setEnabled(canAcceptFile);
             reject->setEnabled(canDecide && isPending);
-            refresh->setEnabled(latestPending && valid);
+            refresh->setEnabled(showingCode && latestPending && valid);
             cancel->setEnabled(canDecide && pending());
             candidate->setReadOnly(!canAcceptFile);
-            conflict->setVisible(latest && isPending && files[row].preview && files[row].preview->conflict);
+            conflict->setVisible(latest && isPending && !files[row].refreshRequired
+                                 && files[row].preview && files[row].preview->conflict);
 
             updateDiffModeComboAvailability();
             updateCommentButtons();
@@ -1161,6 +1237,7 @@ struct CandidateReviewDialog::Impl {
         // A failed reload invalidates the comparison, never the user's local draft.
         file.preview = GenerationService::previewCandidate(workspace, generation, node, file.path, &error);
         if (file.preview) {
+            file.refreshRequired = false;
             file.originalCandidateText = QString::fromUtf8(file.preview->candidateContent);
             file.candidateLoaded = true;
             if (needsDraft)
@@ -1345,6 +1422,7 @@ struct CandidateReviewDialog::Impl {
         refreshCanApply();
         select(targetRow);
         rebuildCommentsList();
+        updateWorkbenchLayout();
         update();
     }
 
@@ -1612,6 +1690,7 @@ struct CandidateReviewDialog::Impl {
         }
         auto &file = files[row];
         const bool firstLoad = !file.preview;
+        const bool stale = file.refreshRequired;
         if (!loadPreview(file, Status::RefreshError)) {
             update();
             return;
@@ -1622,6 +1701,14 @@ struct CandidateReviewDialog::Impl {
             setCandidateText(file.draft);
         }
         if (reviewEnabled) {
+            if (stale) {
+                // A previous-version comparison cannot show the newly read disk content.
+                const QSignalBlocker blocker(diffModeCombo);
+                diffModeCombo->setCurrentIndex(0);
+                diffMode = 0;
+                viewTabs->setCurrentIndex(0);
+                if (toggleFeedback) toggleFeedback->setChecked(false);
+            }
             applyReviewDiffForSelectedFile(true);
         } else {
             current->setSourceText(currentFileText(file));
@@ -1629,6 +1716,7 @@ struct CandidateReviewDialog::Impl {
         }
         setStatus(Status::Refreshed);
         update();
+        if (stale) revealComparison();
     }
 
     bool batchAlreadyResolved() const
@@ -1674,6 +1762,8 @@ struct CandidateReviewDialog::Impl {
             if (files[i].path != key.second) continue;
             list->setCurrentRow(i);
             if (viewTabs) viewTabs->setCurrentIndex(1);
+            if (toggleFeedback) toggleFeedback->setChecked(false);
+            revealComparison();
             candidate->setFocus();
             return;
         }
@@ -1753,6 +1843,7 @@ struct CandidateReviewDialog::Impl {
     {
         auto &file = files[row];
         file.finished = true;
+        file.refreshRequired = false;
         file.accepted = accepted;
         if (accepted) needsLocalAcceptance.remove(file.path);
         file.preview.reset(); // Its current content predates the decision.
@@ -1775,6 +1866,25 @@ struct CandidateReviewDialog::Impl {
         }
         setStatus(accepted ? Status::Accepted : Status::Rejected);
         update();
+        emit q->fileDecisionRecorded(key.second, accepted);
+    }
+
+    bool previewStillCurrent(const CandidatePreview &inspected)
+    {
+        // This early check avoids asking to overwrite a file the user has not
+        // seen. GenerationService still rechecks under its locks at commit time.
+        QString error;
+        const auto latest = GenerationService::previewCandidate(workspace, generation, node, inspected.relativePath, &error);
+        if (latest && latest->currentSha256 == inspected.currentSha256
+            && latest->candidateSha256 == inspected.candidateSha256
+            && latest->lastGeneratedSha256 == inspected.lastGeneratedSha256
+            && latest->baselineSha256 == inspected.baselineSha256
+            && latest->conflict == inspected.conflict) return true;
+
+        files[row].refreshRequired = true;
+        setStatus(latest ? Status::StalePreview : Status::PreviewError, error);
+        update();
+        return false;
     }
 
     void acceptFile(bool edited)
@@ -1787,6 +1897,7 @@ struct CandidateReviewDialog::Impl {
         }
         QString error;
         if (!verifyDecisionReview()) return;
+        if (reviewEnabled && (files[row].refreshRequired || !previewStillCurrent(*files[row].preview))) return;
         const auto scaffold = mode == ProjectScaffolder::Mode::LinearRuntime
             ? &ProjectScaffolder::createRuntime : &ProjectScaffolder::create;
         if (!scaffold(snapshot, workspace, &error)) {
@@ -1809,29 +1920,34 @@ struct CandidateReviewDialog::Impl {
                 return;
             }
         }
-        if (!verifyContext()) {
-            return;
-        }
-        if (reviewEnabled && (!isLatestVersion() || regenerating || feedbackInProgress())) {
-            return;
-        }
-        if (row != targetRow || generation != targetGen || row < 0 || row >= files.size() || files[row].finished
-            || files[row].draft != inspectedDraft) {
-            return;
-        }
-        if (!verifyDecisionReview()) return;
+        const auto stillReviewingTarget = [&] {
+            return verifyContext() && !workbenchFinished
+                && (!reviewEnabled || (isLatestVersion() && !regenerating && !feedbackInProgress()))
+                && row == targetRow && generation == targetGen && row >= 0 && row < files.size()
+                && !files[row].finished && !files[row].refreshRequired && files[row].preview
+                && files[row].draft == inspectedDraft;
+        };
+        if (!stillReviewingTarget() || !verifyDecisionReview()) return;
         if (!scaffold(snapshot, workspace, &error)) {
             setStatus(Status::ConsistencyError, error);
             return;
         }
         auto content = edited ? std::optional<QByteArray>(files[row].draft.toUtf8()) : std::nullopt;
-        if (beforeApply && !beforeApply(&error)) {
-            setStatus(Status::BeforeApplyError, error);
-            return;
+        if (beforeApply) {
+            // A history snapshot can take time. A project change while it runs
+            // invalidates this decision even if the target file is unchanged.
+            const QPointer<CandidateReviewDialog> guard(q);
+            const bool saved = beforeApply(&error);
+            if (!guard || !stillReviewingTarget()) return;
+            if (!saved) {
+                setStatus(Status::BeforeApplyError, error);
+                return;
+            }
         }
         if (!GenerationService::acceptCandidate(workspace, preview, confirmed, content, &error,
                                                 reviewEnabled ? &session : nullptr)) {
-            if (verifyDecisionReview()) setStatus(Status::AcceptError, error);
+            if (verifyDecisionReview() && (!reviewEnabled || previewStillCurrent(preview)))
+                setStatus(Status::AcceptError, error);
             return;
         }
         showFileDecision(true, edited);
@@ -1866,6 +1982,28 @@ struct CandidateReviewDialog::Impl {
             }
         }
         return false;
+    }
+
+    bool prepareReviewClose()
+    {
+        if (!confirmUnusedDrafts(DraftAction::Close)) return false;
+        const QPointer<CandidateReviewDialog> guard(q);
+        if (regenerating) {
+            if (valid && cancelRegenerateHandler) {
+                cancelRegenerateHandler();
+                if (!guard) return false;
+            }
+            regenerating = false;
+        }
+        if ((hasComposerText() || composerAnchor) && !saveCommentFromComposer()) {
+            // Keep the dialog and its original anchor alive for retry or explicit discard.
+            if (guard) {
+                if (toggleFeedback) toggleFeedback->setChecked(true);
+                commentTextEdit->setFocus();
+            }
+            return false;
+        }
+        return !guard.isNull();
     }
 
     bool cancelAll()
@@ -2025,10 +2163,13 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     d->cancelRegenerateHandler = std::move(review.cancelRegenerate);
 
     resize(1180, 740);
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(EditorTheme::SpaceLarge, EditorTheme::SpaceLarge,
-                               EditorTheme::SpaceLarge, EditorTheme::SpaceLarge);
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(EditorTheme::SpaceLarge, EditorTheme::SpaceLarge,
+                             EditorTheme::SpaceLarge, EditorTheme::SpaceLarge);
+    root->setSpacing(EditorTheme::SpaceMedium);
+    auto *layout = d->reviewContent = new QVBoxLayout;
     layout->setSpacing(EditorTheme::SpaceMedium);
+    root->addLayout(layout, 1);
 
     // Top bar: Version selector + Diff mode selector
     auto *topBar = new QHBoxLayout;
@@ -2096,7 +2237,7 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     });
 
     // Center horizontal splitter: Diff/Editor tabs on left, Comments panel on right
-    auto *centerSplitter = new QSplitter(Qt::Horizontal, this);
+    auto *centerSplitter = d->reviewCenter = new QSplitter(Qt::Horizontal, this);
     centerSplitter->setChildrenCollapsible(false);
     layout->addWidget(centerSplitter, 3);
 
@@ -2189,20 +2330,23 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
 
     auto *regenButtons = new QVBoxLayout;
     regenButtons->setSpacing(EditorTheme::SpaceSmall);
-    if (review.requireProviderConfirmation && review.allowComments && d->regenerateHandler) {
+    if (review.allowComments && d->regenerateHandler
+        && (review.requireProviderConfirmation || !review.providerModel.isEmpty())) {
         d->providerModel = std::move(review.providerModel);
         d->providerOrigin = std::move(review.providerOrigin);
         d->providerSummary = new QLabel(d->commentsPanel);
         d->providerSummary->setObjectName("reviewProviderSummary");
         d->providerSummary->setTextFormat(Qt::PlainText);
         d->providerSummary->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        d->providerSummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        d->providerSummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
         d->providerSummary->setWordWrap(true);
-        d->providerConfirmation = new QCheckBox(d->commentsPanel);
-        d->providerConfirmation->setObjectName("reviewProviderConfirmation");
-        connect(d->providerConfirmation, &QCheckBox::toggled, this, [this] { d->updateCommentButtons(); });
         regenButtons->addWidget(d->providerSummary);
-        regenButtons->addWidget(d->providerConfirmation);
+        if (review.requireProviderConfirmation) {
+            d->providerConfirmation = new QCheckBox(d->commentsPanel);
+            d->providerConfirmation->setObjectName("reviewProviderConfirmation");
+            connect(d->providerConfirmation, &QCheckBox::toggled, this, [this] { d->updateCommentButtons(); });
+            regenButtons->addWidget(d->providerConfirmation);
+        }
     }
     d->submitReviewButton = makePanelButton("submitReviewButton");
     d->retryRegenerationButton = makePanelButton("retryRegenerationButton");
@@ -2232,16 +2376,16 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
     d->conflict->setObjectName("conflictIndicator");
     d->conflict->setTextFormat(Qt::PlainText);
     d->conflict->setWordWrap(true);
-    layout->addWidget(d->conflict);
+    root->addWidget(d->conflict);
 
     d->status = new QLabel(this);
     d->status->setObjectName("reviewStatus");
     d->status->setTextFormat(Qt::PlainText);
     d->status->setWordWrap(true);
-    layout->addWidget(d->status);
+    root->addWidget(d->status);
 
     auto *buttons = new QGridLayout;
-    layout->addLayout(buttons);
+    root->addLayout(buttons);
     auto addButton = [this, buttons, index = 0](const char *name) mutable {
         auto *b = new QPushButton(this);
         b->setObjectName(name);
@@ -2346,6 +2490,92 @@ CandidateReviewDialog::CandidateReviewDialog(const BlueprintDocument &snapshot, 
 }
 
 CandidateReviewDialog::~CandidateReviewDialog() = default;
+
+void CandidateReviewDialog::prepareForWorkbench()
+{
+    if (!d->reviewEnabled || d->backToCanvas) return;
+
+    setWindowFlags(Qt::Widget);
+    setWindowModality(Qt::NonModal);
+    connect(this, &QDialog::finished, this, [this] { d->workbenchFinished = true; });
+    auto *root = static_cast<QVBoxLayout *>(layout());
+    root->setContentsMargins(EditorTheme::SpaceLarge, EditorTheme::SpaceMedium,
+                             EditorTheme::SpaceLarge, EditorTheme::SpaceMedium);
+
+    // Pin navigation and decisions. A small window can scroll the comparison
+    // without pushing the action buttons or the stale-preview warning offscreen.
+    root->removeItem(d->reviewContent);
+    auto *body = new QWidget;
+    body->setLayout(d->reviewContent);
+    d->reviewContent->setContentsMargins(0, 0, 0, 0);
+    d->reviewContent->setSpacing(EditorTheme::SpaceSmall);
+    d->reviewCenter->setMinimumHeight(180);
+    d->reviewCenter->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+    d->list->setMaximumHeight(qMax(64, 4 * d->list->fontMetrics().height()));
+    d->versionCombo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    d->versionCombo->setMinimumWidth(96);
+    d->versionCombo->setProperty("role", "tool");
+    d->diffModeCombo->setProperty("role", "tool");
+    d->summary->setProperty("role", "muted");
+    d->conflict->setProperty("role", "accent");
+    auto makeScrollArea = [](QWidget *content) {
+        auto *area = new QScrollArea;
+        area->setProperty("role", "clear");
+        area->setFrameShape(QFrame::NoFrame);
+        area->setWidgetResizable(true);
+        area->setWidget(content);
+        return area;
+    };
+    auto *scroll = d->contentScroll = makeScrollArea(body);
+    scroll->setObjectName("reviewContentScroll");
+    root->insertWidget(0, scroll, 1);
+
+    auto *header = new QHBoxLayout;
+    root->insertLayout(0, header);
+    auto addButton = [this, header](const char *name, P2GStyle::Icon icon) {
+        auto *button = new QPushButton(this);
+        button->setObjectName(name);
+        button->setProperty("role", "tool");
+        button->setIcon(P2GStyle::icon(icon));
+        button->setAutoDefault(false);
+        header->addWidget(button);
+        return button;
+    };
+    d->backToCanvas = addButton("backToCanvasButton", P2GStyle::Icon::Back);
+    connect(d->backToCanvas, &QPushButton::clicked, this, &CandidateReviewDialog::backToCanvasRequested);
+    auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    escape->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(escape, &QShortcut::activated, this, &CandidateReviewDialog::backToCanvasRequested);
+    d->moduleTitle = new QLabel(this);
+    d->moduleTitle->setObjectName("reviewModuleTitle");
+    d->moduleTitle->setTextFormat(Qt::PlainText);
+    d->moduleTitle->setProperty("role", "title");
+    d->moduleTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    header->addWidget(d->moduleTitle, 1);
+
+    if (!d->commentsPanel->isHidden()) {
+        d->toggleFeedback = addButton("toggleFeedbackButton", P2GStyle::Icon::Chat);
+        d->toggleFeedback->setCheckable(true);
+        d->reviewCommentsList->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+        d->reviewCommentsList->setMinimumHeight(3 * d->reviewCommentsList->fontMetrics().height());
+        d->feedbackScroll = makeScrollArea(d->commentsPanel);
+        d->feedbackScroll->setObjectName("reviewFeedbackScroll");
+        d->reviewCenter->addWidget(d->feedbackScroll);
+        d->reviewCenter->setStretchFactor(1, 1);
+        d->reviewCenter->setSizes({760, 360});
+        connect(d->toggleFeedback, &QPushButton::toggled, this, [this] { d->updateWorkbenchLayout(); });
+    }
+    d->pauseReview = addButton("closeReviewButton", P2GStyle::Icon::Close);
+    connect(d->pauseReview, &QPushButton::clicked, this, &CandidateReviewDialog::reject);
+    d->translate();
+    d->update();
+}
+
+void CandidateReviewDialog::resizeEvent(QResizeEvent *event)
+{
+    QDialog::resizeEvent(event);
+    d->updateWorkbenchLayout();
+}
 
 void CandidateReviewDialog::invalidateContext()
 {
@@ -2466,28 +2696,37 @@ QString CandidateReviewDialog::reviewWorkspace() const
     return d->workspace;
 }
 
+void CandidateReviewDialog::showEvent(QShowEvent *event)
+{
+    d->workbenchFinished = false;
+    QDialog::showEvent(event);
+}
+
+void CandidateReviewDialog::closeEvent(QCloseEvent *event)
+{
+    // A project reset can request close again before deferred deletion.
+    if (d->workbenchFinished) {
+        event->accept();
+        return;
+    }
+    if (!d->backToCanvas || isVisible()) {
+        QDialog::closeEvent(event);
+        return;
+    }
+    // QDialog normally skips reject() when its page is hidden. Closing the
+    // project from the canvas must still respect drafts and emit finished().
+    if (!d->prepareReviewClose()) {
+        event->ignore();
+        return;
+    }
+    event->accept();
+    QDialog::reject();
+}
+
 void CandidateReviewDialog::reject()
 {
     if (d->reviewEnabled) {
-        if (!d->confirmUnusedDrafts(Impl::DraftAction::Close)) return;
-        const QPointer<CandidateReviewDialog> guard(this);
-        if (d->regenerating) {
-            if (d->valid && d->cancelRegenerateHandler) {
-                d->cancelRegenerateHandler();
-                if (!guard) {
-                    return;
-                }
-            }
-            d->regenerating = false;
-        }
-        if ((d->hasComposerText() || d->composerAnchor) && !d->saveCommentFromComposer()) {
-            // Keep the dialog and its original anchor alive for retry or explicit discard.
-            if (guard) d->commentTextEdit->setFocus();
-            return;
-        }
-        if (guard) {
-            QDialog::reject();
-        }
+        if (d->prepareReviewClose()) QDialog::reject();
         return;
     }
 
