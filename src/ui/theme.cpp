@@ -1,10 +1,12 @@
 #include "ui/theme.h"
+#include "app/p2g_style.h"
 #include <QApplication>
 #include <QFontDatabase>
 #include <QIconEngine>
 #include <QPainter>
 #include <QPalette>
 #include <QStyleFactory>
+#include <utility>
 
 namespace {
 
@@ -37,8 +39,8 @@ EditorTheme::Theme ActiveTheme = EditorTheme::Theme::Light;
 // Keep the geometry in logical units and resolve the palette at paint time.
 class GlyphEngine final : public QIconEngine {
 public:
-    GlyphEngine(EditorTheme::Icon glyph, bool onAccent) : glyph(glyph), onAccent(onAccent) {}
-    QIconEngine *clone() const override { return new GlyphEngine(glyph, onAccent); }
+    explicit GlyphEngine(EditorTheme::GlyphPainter painter) : draw(std::move(painter)) {}
+    QIconEngine *clone() const override { return new GlyphEngine(draw); }
 
     QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override {
         QPixmap result(size);
@@ -48,11 +50,7 @@ public:
         return result;
     }
 
-    void paint(QPainter *p, const QRect &rect, QIcon::Mode mode, QIcon::State) override {
-        using EditorTheme::Icon;
-        const auto &c = EditorTheme::colors();
-        const QColor ink = mode == QIcon::Disabled ? c.disabledText :
-            (onAccent || mode == QIcon::Selected) ? c.onAccent : c.text;
+    void paint(QPainter *p, const QRect &rect, QIcon::Mode mode, QIcon::State state) override {
         p->save();
         p->setRenderHint(QPainter::Antialiasing);
         const auto scale = qMin(rect.width(), rect.height()) / 24.0;
@@ -60,95 +58,112 @@ public:
         p->scale(scale, scale);
         p->translate(-12, -12);
         p->setBrush(Qt::NoBrush);
-        p->setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        const auto line = [p](const QPolygonF &points) { p->drawPolyline(points); };
-        switch (glyph) {
-        case Icon::New:
-            line({{14,3},{5,3},{5,21},{19,21},{19,8},{14,3},{14,8},{19,8}});
-            p->drawLine(9,14,15,14); p->drawLine(12,11,12,17); break;
-        case Icon::Open:
-            line({{3,19},{3,5},{9,5},{11,7},{20,7},{20,10}});
-            line({{3,19},{6,10},{22,10},{19,19},{3,19}}); break;
-        case Icon::Save:
-        case Icon::SaveAs:
-            line({{11,20},{4,20},{4,4},{16,4},{20,8},{20,11}});
-            line({{8,4},{8,10},{15,10},{15,4}});
-            if (glyph == Icon::Save) {
-                line({{11,20},{20,20},{20,11}});
-                line({{8,20},{8,14},{16,14},{16,20}});
-            } else line({{13,21},{14,17},{19,12},{22,15},{17,20},{13,21}});
-            break;
-        case Icon::Undo:
-        case Icon::Redo:
-            if (glyph == Icon::Redo) { p->translate(24,0); p->scale(-1,1); }
-            line({{9,5},{4,10},{9,15}});
-            p->drawLine(4,10,15,10); p->drawArc(10,10,10,10,-90*16,180*16);
-            p->drawLine(15,20,9,20); break;
-        case Icon::Delete:
-            line({{5,6},{6,21},{18,21},{19,6}});
-            p->drawLine(3,6,21,6); p->drawLine(9,3,15,3);
-            p->drawLine(10,10,10,17); p->drawLine(14,10,14,17); break;
-        case Icon::Check: line({{4,12},{10,18},{20,6}}); break;
-        case Icon::Generate:
-            line({{8,7},{3,12},{8,17}}); line({{16,7},{21,12},{16,17}});
-            p->drawLine(14,4,10,20); break;
-        case Icon::Review:
-            line({{3,4},{21,4},{21,17},{11,17},{6,21},{6,17},{3,17},{3,4}});
-            line({{8,10},{11,13},{16,8}}); break;
-        case Icon::Build:
-            line({{13,4},{17,3},{14,7},{17,10},{21,7},{20,12},{17,14},{13,14},
-                  {6,21},{3,18},{10,11},{10,7},{13,4}}); break;
-        case Icon::Run: line({{6,4},{20,12},{6,20},{6,4}}); break;
-        case Icon::Stop: p->drawRoundedRect(QRectF(5,5,14,14),2,2); break;
-        case Icon::Export:
-            line({{4,14},{4,20},{20,20},{20,14}}); p->drawLine(12,15,12,3);
-            line({{7,8},{12,3},{17,8}}); break;
-        case Icon::Settings:
-            for (int y : {7,17}) {
-                const int x = y == 7 ? 8 : 16;
-                p->drawLine(2,y,x-3,y); p->drawLine(x+3,y,22,y);
-                p->drawEllipse(QPoint(x,y),3,3);
-            }
-            break;
-        case Icon::Example:
-            p->drawRect(2,4,7,6); p->drawRect(15,14,7,6);
-            line({{9,7},{12,7},{12,17},{15,17}}); break;
-        case Icon::Search:
-            p->drawEllipse(QPoint(10,10),7,7); p->drawLine(15,15,21,21); break;
-        case Icon::Fit:
-            for (int i = 0; i < 4; ++i) {
-                line({{3,9},{3,3},{9,3}}); p->translate(24,0); p->rotate(90);
-            }
-            break;
-        case Icon::Locate:
-            p->drawEllipse(QPoint(12,12),7,7); p->drawEllipse(QPoint(12,12),2,2);
-            for (int i = 0; i < 4; ++i) {
-                p->drawLine(12,2,12,5); p->translate(24,0); p->rotate(90);
-            }
-            break;
-        case Icon::Plus: p->drawLine(12,4,12,20); [[fallthrough]];
-        case Icon::Minus: p->drawLine(4,12,20,12); break;
-        case Icon::Edit:
-            line({{3,21},{4,16},{17,3},{21,7},{8,20},{3,21}});
-            p->drawLine(14,6,18,10); break;
-        case Icon::History:
-            p->drawArc(4,4,16,16,180*16,325*16);
-            line({{2,7},{4,12},{9,10}}); line({{12,7},{12,12},{16,14}}); break;
-        }
+        draw(p, mode, state);
         p->restore();
     }
+
 private:
-    EditorTheme::Icon glyph;
-    bool onAccent;
+    EditorTheme::GlyphPainter draw;
 };
 
 } // namespace
 
 namespace EditorTheme {
+
+QIcon vectorIcon(GlyphPainter painter)
+{
+    return QIcon(new GlyphEngine(std::move(painter)));
+}
+
 QIcon icon(Icon glyph, bool onAccent)
 {
-    return QIcon(new GlyphEngine(glyph, onAccent));
+    return vectorIcon([glyph, onAccent](QPainter *p, QIcon::Mode mode, QIcon::State) {
+        const auto &c = colors();
+        const QColor ink = mode == QIcon::Disabled ? c.disabledText :
+            (onAccent || mode == QIcon::Selected) ? c.onAccent : c.text;
+        p->setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        drawGlyph(p, glyph);
+    });
 }
+
+void drawGlyph(QPainter *p, Icon glyph)
+{
+    const auto line = [p](const QPolygonF &points) { p->drawPolyline(points); };
+    switch (glyph) {
+    case Icon::New:
+        line({{14,3},{5,3},{5,21},{19,21},{19,8},{14,3},{14,8},{19,8}});
+        p->drawLine(9,14,15,14); p->drawLine(12,11,12,17); break;
+    case Icon::Open:
+        line({{3,19},{3,5},{9,5},{11,7},{20,7},{20,10}});
+        line({{3,19},{6,10},{22,10},{19,19},{3,19}}); break;
+    case Icon::Save:
+    case Icon::SaveAs:
+        line({{11,20},{4,20},{4,4},{16,4},{20,8},{20,11}});
+        line({{8,4},{8,10},{15,10},{15,4}});
+        if (glyph == Icon::Save) {
+            line({{11,20},{20,20},{20,11}});
+            line({{8,20},{8,14},{16,14},{16,20}});
+        } else line({{13,21},{14,17},{19,12},{22,15},{17,20},{13,21}});
+        break;
+    case Icon::Undo:
+    case Icon::Redo:
+        if (glyph == Icon::Redo) { p->translate(24,0); p->scale(-1,1); }
+        line({{9,5},{4,10},{9,15}});
+        p->drawLine(4,10,15,10); p->drawArc(10,10,10,10,-90*16,180*16);
+        p->drawLine(15,20,9,20); break;
+    case Icon::Delete:
+        line({{5,6},{6,21},{18,21},{19,6}});
+        p->drawLine(3,6,21,6); p->drawLine(9,3,15,3);
+        p->drawLine(10,10,10,17); p->drawLine(14,10,14,17); break;
+    case Icon::Check: line({{4,12},{10,18},{20,6}}); break;
+    case Icon::Generate:
+        line({{8,7},{3,12},{8,17}}); line({{16,7},{21,12},{16,17}});
+        p->drawLine(14,4,10,20); break;
+    case Icon::Review:
+        line({{3,4},{21,4},{21,17},{11,17},{6,21},{6,17},{3,17},{3,4}});
+        line({{8,10},{11,13},{16,8}}); break;
+    case Icon::Build:
+        line({{13,4},{17,3},{14,7},{17,10},{21,7},{20,12},{17,14},{13,14},
+              {6,21},{3,18},{10,11},{10,7},{13,4}}); break;
+    case Icon::Run: line({{6,4},{20,12},{6,20},{6,4}}); break;
+    case Icon::Stop: p->drawRoundedRect(QRectF(5,5,14,14),2,2); break;
+    case Icon::Export:
+        line({{4,14},{4,20},{20,20},{20,14}}); p->drawLine(12,15,12,3);
+        line({{7,8},{12,3},{17,8}}); break;
+    case Icon::Settings:
+        for (int y : {7,17}) {
+            const int x = y == 7 ? 8 : 16;
+            p->drawLine(2,y,x-3,y); p->drawLine(x+3,y,22,y);
+            p->drawEllipse(QPoint(x,y),3,3);
+        }
+        break;
+    case Icon::Example:
+        p->drawRect(2,4,7,6); p->drawRect(15,14,7,6);
+        line({{9,7},{12,7},{12,17},{15,17}}); break;
+    case Icon::Search:
+        p->drawEllipse(QPoint(10,10),7,7); p->drawLine(15,15,21,21); break;
+    case Icon::Fit:
+        for (int i = 0; i < 4; ++i) {
+            line({{3,9},{3,3},{9,3}}); p->translate(24,0); p->rotate(90);
+        }
+        break;
+    case Icon::Locate:
+        p->drawEllipse(QPoint(12,12),7,7); p->drawEllipse(QPoint(12,12),2,2);
+        for (int i = 0; i < 4; ++i) {
+            p->drawLine(12,2,12,5); p->translate(24,0); p->rotate(90);
+        }
+        break;
+    case Icon::Plus: p->drawLine(12,4,12,20); [[fallthrough]];
+    case Icon::Minus: p->drawLine(4,12,20,12); break;
+    case Icon::Edit:
+        line({{3,21},{4,16},{17,3},{21,7},{8,20},{3,21}});
+        p->drawLine(14,6,18,10); break;
+    case Icon::History:
+        p->drawArc(4,4,16,16,180*16,325*16);
+        line({{2,7},{4,12},{9,10}}); line({{12,7},{12,12},{16,14}}); break;
+    }
+}
+
 const Colors &colors()
 {
     return colors(ActiveTheme);
@@ -207,11 +222,7 @@ QToolBar QToolButton[role="quiet"]:hover { background: %3; }
 QToolBar QToolButton[role="quiet"]:focus { border-color: %13; }
 QToolBar QToolButton[role="quiet"]:pressed, QToolBar QToolButton[role="quiet"]:checked { background: %6; }
 QDockWidget::title { background: %3; color: %4; padding: 4px 8px; font-weight: bold; }
-QFrame#welcomePanel { background: %1; border: 1px solid %2; border-radius: 12px; }
-#welcomePanel QPushButton { min-height: 26px; border-radius: 6px; }
-#welcomePanel QLabel#welcomeDropHint, #welcomePanel QLabel[role="shortcut"], QLabel#welcomeHint,
 QLabel[role="hint"] { color: %12; }
-QLabel#welcomeDropHint { border: 1px dashed %2; border-radius: 6px; padding: 8px; }
 QLabel#v2ProjectLocation { background: %3; padding: 6px 8px; border-radius: 6px; }
 QLabel#v2ProjectLocation[invalid="true"] { background: %15; color: %14; }
 QLabel[role="error"], QPushButton[role="danger"]:enabled { color: %14; }
@@ -252,6 +263,6 @@ QStatusBar { background: %3; color: %4; }
                               c.diffRemoved,c.portCompatible};
     for (int i = tokens.size(); i > 0; --i)
         style.replace(QStringLiteral("%") + QString::number(i), tokens[i - 1].name());
-    application.setStyleSheet(style);
+    application.setStyleSheet(style + P2GStyle::styleSheet(palette));
 }
 }

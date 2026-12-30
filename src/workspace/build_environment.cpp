@@ -498,9 +498,18 @@ bool hasConfigureOption(const QStringList &args, const QString &shortFlag)
 
 QString extractCMakeDefineValue(const QStringList &args, const QString &varName)
 {
+    // Later command-line definitions replace earlier values. A subsequent
+    // unset leaves no explicit value to compare with the cache.
+    QString value;
     for (int i = 0; i < args.size(); ++i) {
         QString spec;
         const QString &arg = args.at(i);
+        if (arg.startsWith(QStringLiteral("-U"))) {
+            const auto pattern = arg.size() == 2 ? args.value(++i) : arg.mid(2);
+            if (QRegularExpression::fromWildcard(pattern, Qt::CaseSensitive).match(varName).hasMatch())
+                value.clear();
+            continue;
+        }
         if (arg == QStringLiteral("-D")) {
             if (i + 1 < args.size())
                 spec = args.at(++i);
@@ -520,9 +529,9 @@ QString extractCMakeDefineValue(const QStringList &args, const QString &varName)
         if (colonIndex > 0)
             namePart = namePart.left(colonIndex);
         if (namePart.compare(varName, Qt::CaseSensitive) == 0)
-            return spec.mid(eqIndex + 1);
+            value = spec.mid(eqIndex + 1);
     }
-    return {};
+    return value;
 }
 
 bool hasCMakeDefine(const QStringList &args, const QString &varName)
@@ -2174,6 +2183,30 @@ CacheConflictReport detectCacheConflict(
     }
 
     return report;
+}
+
+CacheConflictReport detectManualCacheConflict(
+    const QString &sourceDirectory,
+    const QString &buildDirectory,
+    const QStringList &configureArguments)
+{
+    const auto cache = inspectCMakeCache(buildDirectory);
+    const auto generator = extractConfigureOptionValue(configureArguments, QStringLiteral("-G"));
+    const auto platform = extractConfigureOptionValue(configureArguments, QStringLiteral("-A"));
+    auto buildType = extractCMakeDefineValue(configureArguments, QStringLiteral("CMAKE_BUILD_TYPE"));
+    if (cache.isMultiConfig() || isMultiConfigGeneratorName(generator) || !isValidBuildConfigurationName(buildType))
+        buildType.clear();
+
+    // CMAKE_PREFIX_PATH is a search list for many packages. It does not pin
+    // Qt, even if it contains only one entry. Compare only explicit paths.
+    auto qt6Dir = extractCMakeDefineValue(configureArguments, QStringLiteral("Qt6_DIR"));
+    if (!QDir::isAbsolutePath(qt6Dir) || qt6Dir.contains(QLatin1Char(';'))
+        || qt6Dir.endsWith(QStringLiteral("-NOTFOUND"), Qt::CaseInsensitive))
+        qt6Dir.clear();
+
+    return detectCacheConflict(cache, sourceDirectory, generator, platform,
+                               ToolchainAbi::Unknown, TargetArch::Unknown,
+                               qt6Dir, buildType, buildDirectory);
 }
 
 AbiValidationResult validateAbiCompatibility(

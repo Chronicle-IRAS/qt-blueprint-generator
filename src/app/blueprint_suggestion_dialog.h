@@ -36,15 +36,25 @@ class BlueprintSuggestionDialog final : public QDialog
     Q_OBJECT
 public:
     explicit BlueprintSuggestionDialog(BlueprintSuggestionContext context, QWidget *parent = nullptr);
+    // A home or conversation request starts on first show. Online requests
+    // still require a separate, explicit confirmation of the exact payload.
+    void startRequest(const QString &prompt, bool useAi, bool fromHome = false);
+    QString prompt() const;
+    bool useAi() const { return m_useAi; }
+    QString summary() const;
     QJsonObject verifiedPreview() const { return m_preview; }
     QJsonArray editsFromBaseline() const { return m_combined; }
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private:
     enum class Stage { Idle, Preflight, Confirm, Online, Suggest, Preview, Closed };
+    enum class Entry { Menu, Home, Chat };
+    void startPreview();
+    void stopRequest();
     QString mode() const;
     void changeMode();
     void rememberEditsRequest();
@@ -69,6 +79,10 @@ private:
     const QString m_families;
     const bool m_workflow;
     BlueprintV2Reader *m_reader = nullptr;
+    Entry m_entry = Entry::Menu;
+    bool m_startPending = false;
+    bool m_useAi = false;
+    QLabel *m_heading = nullptr;
     QComboBox *m_mode = nullptr;
     QPlainTextEdit *m_prompt = nullptr;
     QPushButton *m_local = nullptr;
@@ -76,6 +90,7 @@ private:
     QPushButton *m_restore = nullptr;
     QPushButton *m_validate = nullptr;
     QPushButton *m_apply = nullptr;
+    QPushButton *m_cancel = nullptr;
     QLabel *m_origin = nullptr;
     QLabel *m_status = nullptr;
     QLabel *m_impact = nullptr;
@@ -87,7 +102,8 @@ private:
     EditOrigin m_editsOrigin = EditOrigin::Manual;
     EditOrigin m_pendingOrigin = EditOrigin::Manual;
     bool m_restored = false;
-    QString m_editsPrompt, m_editsMode;
+    bool m_editsUseAi = false;
+    QString m_editsPrompt, m_editsMode, m_editsSource, m_onlineModel;
     BlueprintV2View *m_snapshot = nullptr;
     QComboBox *m_edge = nullptr;
     QComboBox *m_from = nullptr;

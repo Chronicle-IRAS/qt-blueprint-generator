@@ -6,6 +6,12 @@
 2. 双击 `BlueprintEditor.exe`。打开或编辑蓝图、体验离线示例无需配置 Node.js、开发版 Qt 或 AI 密钥。
 3. 如果无法启动，重新解压完整的同一版本。提示缺少 DLL 或 Windows 平台插件时，检查解压工具或安全软件的拦截记录。请勿从第三方网站单独下载 DLL。
 
+### 不联网试用
+
+首页选择 **本地规则**，输入“按钮计数器，初始值 8，每次加二十”，按 Enter 预览。核对改动后，选 **进入工作台** 并确认工程位置。在 **分屏** 里继续说“把步长改为 35”，检查初始值仍为 8，再应用到草稿。先点击画布空白处，让画布获得焦点，再按 Ctrl+Z 撤销，Ctrl+Y 重做，Ctrl+S 保存。蓝图草案需要另行实现或生成模块代码后才能构建。
+
+想试用代码审阅时，选择 **体验离线示例**。在分屏中审阅随附文件，点 **返回画布** 可暂时离开审阅。底部的 **目录** 会列出工程路径和输出位置。拖动底栏上缘可给目录和日志留出更多空间。
+
 ### 需要排查启动问题时
 
 在解压目录中打开 PowerShell，执行以下命令。它会在后台检查 Qt 主窗口、Windows Schannel TLS 插件和内置节点库，不打开工程或连接 AI。
@@ -29,6 +35,8 @@ $check.ExitCode
 ## Quick start
 
 Extract the entire ZIP to a writable folder. Keep all DLLs, `platforms`, `tls`, `v2-reader` and `qt.conf` next to `BlueprintEditor.exe`. Opening blueprints and trying the offline example require no AI key or separate Node.js installation. If startup fails, extract a fresh copy and check for files blocked during extraction.
+
+On the home page, select **Local rules** and click **Button counter** to fill in an initial value of 8 and an increment of 20. Press Enter to preview it, check the changes and choose **Enter workbench**. Confirm the new folder. In split view, ask to change the increment to 35 and verify the initial value is still 8. Apply the suggestion, then press Ctrl+S to save. Use the offline example to review the bundled code without a provider. Drag the top of the bottom panel to see more of the output and paths.
 
 To verify the installation, run the PowerShell check above from the extracted folder. Exit code 0 means the Qt window, Windows Schannel TLS backend and built-in catalog loaded. For 2 check platform and Reader files, for 3 check the writable temporary directory, and for 4 or 5 extract the full package again. For 6, check that `tls/qschannelbackend.dll` came from the same ZIP.
 

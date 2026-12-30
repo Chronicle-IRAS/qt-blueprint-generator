@@ -15,6 +15,7 @@ public:
     static QString check(const QString &parent, const QString &folder);
     bool create(const QString &parent, const QString &folder, QString *error);
     QString blueprint() const { return m_root + "/blueprint"; }
+    bool isCurrent() const;
     void commit();
     static QString directoryKey(const QString &blueprint);
     static QString managedRoot(const QString &blueprint);

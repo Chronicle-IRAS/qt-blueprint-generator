@@ -1,11 +1,13 @@
 #include "app/blueprint_v2_view.h"
 #include "app/blueprint_v2_router.h"
+#include "app/p2g_style.h"
 #include "blueprint/qt_pipeline_nodes.h"
 #include "ui/theme.h"
 
 #include "app/node_template_dialog.h"
 #include <QTimer>
 
+#include <QAbstractButton>
 #include <QAbstractSpinBox>
 #include <QAction>
 #include <QApplication>
@@ -22,6 +24,7 @@
 #include <QLoggingCategory>
 #include <QFocusEvent>
 #include <QFontMetricsF>
+#include <QFormLayout>
 #include <QGraphicsLineItem>
 #include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
@@ -63,6 +66,7 @@
 #include <QSplitter>
 #include <QStyle>
 #include <QStyleOptionGraphicsItem>
+#include <QTextCursor>
 #include <QTextDocument>
 #include <QTextEdit>
 #include <QToolButton>
@@ -606,6 +610,38 @@ public:
         connect(&m_timer, &QTimer::timeout, this, &V2GraphicsScene::reroute);
     }
 
+    void setWorkbenchPalette(const QPalette &palette)
+    {
+        // Keep the semantic port and warning colours shared with all editor
+        // surfaces. Only the workbench uses the paper background and warm ink.
+        const auto &theme = P2GStyle::colors(palette);
+        auto &c = m_workbenchColors.emplace(EditorTheme::colors());
+        c.canvas = theme.rail;
+        c.gridMajor = c.border = theme.line;
+        c.nodeBody = c.surface = theme.card;
+        c.nodeSelectedBody = theme.wash;
+        c.text = theme.ink;
+        c.textMuted = theme.muted;
+        c.nodeHover = c.selection = theme.hot;
+        c.edge = theme.accentText;
+        c.accent = theme.primary;
+        setBackgroundBrush(c.canvas);
+    }
+
+    const EditorTheme::Colors &canvasColors() const
+    {
+        return m_workbenchColors ? *m_workbenchColors : EditorTheme::colors();
+    }
+
+    void setDeveloperInfo(bool enabled)
+    {
+        if (m_developerInfo == enabled) return;
+        m_developerInfo = enabled;
+        update();
+    }
+
+    bool showEdgeLabels() const { return !m_workbenchColors || m_developerInfo; }
+
     // The scene owns these items. Record them in source order while rebuilding
     // and forget them before clear() deletes the graphics items.
     void registerNode(V2NodeItem *node) { m_nodes.append(node); }
@@ -667,6 +703,8 @@ public:
 private:
     QTimer m_timer;
     QLabel *m_warning;
+    std::optional<EditorTheme::Colors> m_workbenchColors;
+    bool m_developerInfo = false;
     std::function<void()> m_onRerouted;
     QVector<V2NodeItem *> m_nodes;
     QHash<QString, int> m_uniqueIndex;
@@ -681,7 +719,7 @@ protected:
 
     void drawBackground(QPainter *painter, const QRectF &rect) override
     {
-        const auto &colors = EditorTheme::colors();
+        const auto &colors = canvasColors();
         painter->save();
         const QTransform transform = painter->worldTransform();
         const qreal scale = std::hypot(transform.m11(), transform.m12());
@@ -974,9 +1012,10 @@ public:
         setAcceptHoverEvents(true);
         setZValue(1.0);
 
-        const auto &colors = EditorTheme::colors();
+        const auto &colors = canvas->canvasColors();
         const QString title = cardTitle(node);
         const QString description = nodeDescription(node).simplified();
+        m_hasDescription = !description.isEmpty();
         const QString role = node["kind"] == "known" ? nodeRoleName(node["typeId"].toString()) : QString();
         const bool showRole = !role.isEmpty() && role.compare(title, Qt::CaseInsensitive) != 0;
         const auto addLine = [&](const QString &text, qreal y, bool bold, bool right = false,
@@ -984,7 +1023,7 @@ public:
             auto *line = new QGraphicsTextItem(this);
             auto font = QApplication::font();
             font.setBold(bold);
-            const qreal reserved = bold && showRole ? rect.width() / 3 + 8 : 0;
+            const qreal reserved = bold ? 14 + (showRole ? rect.width() / 3 + 8 : 0) : 0;
             const qreal available = paired ? rect.width() / 2 - 22 : rect.width() - 32 - reserved;
             const auto visible = QFontMetricsF(font).elidedText(text, Qt::ElideRight, available);
             line->setDocument(canvas->caption(visible, font));
@@ -992,7 +1031,8 @@ public:
                 line->setToolTip(QStringLiteral("<qt>%1</qt>").arg(text.toHtmlEscaped()));
             line->setDefaultTextColor(y > headerHeight() && y < portBaseY() ? colors.textMuted : colors.text);
             const auto size = line->boundingRect().size();
-            line->setPos(right ? rect.width() - 16 - size.width() : 16, y - size.height() / 2);
+            const qreal left = bold ? 30 : 16;
+            line->setPos(right ? rect.width() - 16 - size.width() : left, y - size.height() / 2);
             line->setAcceptedMouseButtons(Qt::NoButton);
             if (right && y < headerHeight()) {
                 m_roleBadge = line->mapRectToParent(line->boundingRect()).adjusted(-7, -2, 7, 2);
@@ -1318,7 +1358,7 @@ public:
         Q_UNUSED(option);
         Q_UNUSED(widget);
 
-        const auto &colors = EditorTheme::colors();
+        const auto &colors = static_cast<V2GraphicsScene *>(scene())->canvasColors();
         const QRectF r = rect();
         const bool selected = isSelected();
 
@@ -1338,7 +1378,8 @@ public:
         painter->save();
         painter->setClipPath(cardPath);
         const QColor category = categoryColor();
-        painter->fillRect(QRectF(r.left(), r.top(), 4, r.height()), category);
+        painter->setBrush(category);
+        painter->drawEllipse(QPointF(17, headerHeight() / 2), 4.0, 4.0);
         if (!m_roleBadge.isEmpty()) {
             QColor tint = category;
             tint.setAlpha(24);
@@ -1347,7 +1388,7 @@ public:
         }
         painter->setPen(QPen(colors.gridMajor, 1.0));
         painter->drawLine(QPointF(16, headerHeight()), QPointF(r.right() - 16, headerHeight()));
-        if (!m_ports.isEmpty()) {
+        if (m_hasDescription && !m_ports.isEmpty()) {
             const qreal y = portBaseY() - portRowPitch() / 2;
             painter->drawLine(QPointF(16, y), QPointF(r.right() - 16, y));
         }
@@ -1672,6 +1713,7 @@ private:
     }
 
     QRectF m_roleBadge;
+    bool m_hasDescription = false;
     int m_sourceIndex = -1;
     QString m_nodeId;
     QString m_typeId;
@@ -2027,7 +2069,8 @@ public:
             return;
         }
 
-        const auto &colors = EditorTheme::colors();
+        const auto *canvas = static_cast<V2GraphicsScene *>(scene());
+        const auto &colors = canvas->canvasColors();
         const bool selected = isSelected() || m_sourceNode->isSelected() || m_targetNode->isSelected();
         QColor strokeColor = selected ? colors.selection
                                       : (m_isChannel || m_hovered ? colors.accent : colors.edge);
@@ -2047,7 +2090,7 @@ public:
             painter->drawPolygon(m_arrowPolygon);
         }
         // The label covers its own stroke but never expands the edge's hit area.
-        if (!m_labelRect.isEmpty()
+        if (canvas->showEdgeLabels() && !m_labelRect.isEmpty()
             && QStyleOptionGraphicsItem::levelOfDetailFromTransform(painter->worldTransform()) >= 0.75
             && labelAreaClear()) {
             painter->setPen(selected ? colors.selection : colors.border);
@@ -2701,6 +2744,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     layout->setSpacing(EditorTheme::SpaceSmall);
     m_banner = new QLabel(this);
     m_banner->setObjectName(QStringLiteral("v2ReadOnlyBanner"));
+    m_banner->setTextFormat(Qt::PlainText);
     m_banner->setWordWrap(true);
     m_banner->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     m_banner->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -2760,7 +2804,8 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_findBar->hide();
     layout->addWidget(m_findBar);
 
-    auto *actionsRow = new QHBoxLayout;
+    m_actionsRow = new QHBoxLayout;
+    auto *actionsRow = m_actionsRow;
     actionsRow->setContentsMargins(0, 0, 0, 0);
     actionsRow->setSpacing(EditorTheme::SpaceMedium);
 
@@ -2770,7 +2815,8 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
     m_libraryToggle->setChecked(true);
     m_libraryToggle->setArrowType(Qt::LeftArrow);
     connect(m_libraryToggle, &QToolButton::toggled, this, [this](bool open) {
-        m_libraryToggle->setArrowType(open ? Qt::LeftArrow : Qt::RightArrow);
+        if (!m_propertiesDetached)
+            m_libraryToggle->setArrowType(open ? Qt::LeftArrow : Qt::RightArrow);
         updateNodeLibraryVisibilityAndState();
     });
     actionsRow->addWidget(m_libraryToggle);
@@ -2800,7 +2846,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
 
     m_undoButton->setIcon(EditorTheme::icon(EditorTheme::Icon::Undo));
     m_redoButton->setIcon(EditorTheme::icon(EditorTheme::Icon::Redo));
-    actionsRow->addStretch(1);
+    actionsRow->addStretch();
     m_zoomOut = tool("v2ZoomOut", EditorTheme::Icon::Minus);
     m_zoomIn = tool("v2ZoomIn", EditorTheme::Icon::Plus);
     m_zoomLabel = new QLabel("100%", this);
@@ -2861,6 +2907,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
 
     m_layoutStatus = new QLabel(this);
     m_layoutStatus->setObjectName(QStringLiteral("v2LayoutStatus"));
+    m_layoutStatus->setTextFormat(Qt::PlainText);
     m_layoutStatus->setWordWrap(true);
     m_layoutStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_layoutStatus->hide();
@@ -2989,12 +3036,7 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
             m_view->setFocus();
         }
     });
-    new QShortcut(QKeySequence::Find, this, this, [this] {
-        if (!m_findButton->isEnabled()) return;
-        m_findButton->setChecked(true);
-        m_findEdit->setFocus();
-        m_findEdit->selectAll();
-    }, Qt::WidgetWithChildrenShortcut);
+    new QShortcut(QKeySequence::Find, this, this, &BlueprintV2View::activateFind, Qt::WidgetWithChildrenShortcut);
     connect(m_findEdit, &QLineEdit::textChanged, this, [this] {
         refreshFindMatches();
         showFindResult(0);
@@ -3060,31 +3102,41 @@ BlueprintV2View::BlueprintV2View(QWidget *parent)
 
     // Right pane: Properties & Diagnostics.
     m_details = new QSplitter(Qt::Vertical, m_mainSplitter);
+    m_details->setObjectName(QStringLiteral("v2PropertiesPanel"));
     auto *propertiesContainer = new QWidget(m_details);
     auto *propertiesLayout = new QVBoxLayout(propertiesContainer);
     propertiesLayout->setContentsMargins(0, 0, 0, 0);
     propertiesLayout->setSpacing(EditorTheme::SpaceSmall);
 
-    auto *propertiesHeader = new QHBoxLayout;
+    // Let the action wrap below the heading at narrow inspector widths or
+    // with large UI fonts, without squeezing the graph to fit the full row.
+    auto *propertiesHeader = new QFormLayout;
     propertiesHeader->setContentsMargins(0, 0, 0, 0);
+    propertiesHeader->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    propertiesHeader->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_propertiesTitle = new QLabel(tr("Properties"), propertiesContainer);
     m_propertiesTitle->setObjectName(QStringLiteral("v2PropertiesTitle"));
-    propertiesHeader->addWidget(m_propertiesTitle);
-    propertiesHeader->addStretch(1);
-    propertiesHeader->addWidget(m_editButton);
+    auto *editAction = new QHBoxLayout;
+    editAction->addStretch(1);
+    editAction->addWidget(m_editButton);
+    propertiesHeader->addRow(m_propertiesTitle, editAction);
     propertiesLayout->addLayout(propertiesHeader);
 
     m_developerInfo = new QCheckBox(propertiesContainer);
     m_developerInfo->setObjectName("v2DeveloperInfo");
-    propertiesLayout->addWidget(m_developerInfo);
     connect(m_developerInfo, &QCheckBox::toggled, this, &BlueprintV2View::showSelection);
     m_properties = new QPlainTextEdit(propertiesContainer);
     m_properties->setReadOnly(true);
+    m_properties->setUndoRedoEnabled(false);
+    m_properties->setMinimumSize(80, 42);
     m_properties->setObjectName(QStringLiteral("v2Properties"));
     propertiesLayout->addWidget(m_properties, 1);
+    propertiesLayout->addWidget(m_developerInfo);
 
     m_diagnostics = new QPlainTextEdit(m_details);
     m_diagnostics->setReadOnly(true);
+    m_diagnostics->setMinimumSize(80, 42);
+    m_diagnostics->setFont(EditorTheme::codeFont());
     m_diagnostics->setObjectName(QStringLiteral("v2Diagnostics"));
 
     m_mainSplitter->setCollapsible(1, false);
@@ -3109,9 +3161,148 @@ BlueprintV2View::~BlueprintV2View()
     clearSceneItems();
 }
 
+QWidget *BlueprintV2View::takePropertiesPanel()
+{
+    if (m_propertiesDetached)
+        return m_details;
+
+    // Keep the view and scene in place. Reparent only the inspector, so opening
+    // or folding it never constructs a second editor or resets the selection.
+    m_propertiesDetached = true;
+    m_details->setParent(this);
+    m_details->setChildrenCollapsible(false);
+    m_developerInfo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    new QShortcut(QKeySequence::Find, m_details, this, &BlueprintV2View::activateFind,
+                  Qt::WidgetWithChildrenShortcut);
+    m_details->widget(0)->layout()->setContentsMargins(8, 6, 8, 8);
+    m_propertiesTitle->setProperty("role", "section");
+    m_editButton->setProperty("role", "outline");
+    m_libraryTitle->setProperty("role", "section");
+    m_libraryGuide->setProperty("role", "muted");
+    m_addNodeButton->setProperty("role", "primary");
+    m_templateButton->setProperty("role", "outline");
+    m_nodeLibraryPanel->layout()->setContentsMargins(8, 6, 8, 8);
+    m_libraryCategoryCombo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_mainSplitter->setCollapsible(0, false);
+    m_mainSplitter->setSizes({0, 800});
+    m_libraryToggle->setChecked(false);
+    m_libraryToggle->setArrowType(Qt::NoArrow);
+    m_view->setFrameShape(QFrame::NoFrame);
+    layout()->setContentsMargins(0, 0, 0, 0);
+    layout()->setSpacing(0);
+
+    // Move the existing controls into a single row for the split workspace.
+    m_banner->setWordWrap(false);
+    m_banner->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_banner->setProperty("role", "muted");
+    m_actionsRow->setSpacing(2);
+    m_actionsRow->setContentsMargins(6, 2, 6, 2);
+    m_actionsRow->insertWidget(1, m_findButton);
+    m_actionsRow->insertWidget(2, m_locateSelection);
+    m_actionsRow->insertWidget(3, m_banner, 1);
+    m_actionsRow->addWidget(m_fitButton);
+    m_editorErrorLabel->setProperty("role", "error");
+    m_status->setProperty("role", "muted");
+    m_layoutStatus->setProperty("role", "muted");
+
+    using P2GStyle::Icon;
+    m_libraryToggle->setIcon(P2GStyle::icon(Icon::Library));
+    m_findButton->setIcon(P2GStyle::icon(Icon::Search));
+    m_findClose->setIcon(P2GStyle::icon(Icon::Close));
+    m_fitButton->setIcon(P2GStyle::icon(Icon::Fit));
+    m_undoButton->setIcon(P2GStyle::icon(Icon::Undo));
+    m_redoButton->setIcon(P2GStyle::icon(Icon::Redo));
+    m_zoomIn->setIcon(P2GStyle::icon(Icon::ZoomIn));
+    m_zoomOut->setIcon(P2GStyle::icon(Icon::ZoomOut));
+
+    m_moreTools = new QToolButton(this);
+    m_moreTools->setObjectName(QStringLiteral("v2MoreCanvasTools"));
+    m_moreTools->setIcon(P2GStyle::icon(Icon::More));
+    m_moreTools->setPopupMode(QToolButton::InstantPopup);
+    auto *menu = new QMenu(m_moreTools);
+    m_moreTools->setMenu(menu);
+    connect(menu, &QMenu::aboutToShow, this, [this, menu] {
+        menu->clear();
+        // Route overflow commands through the real controls, which own the
+        // enabled state, the checked state and all editor permission checks.
+        const auto addHidden = [menu](QAbstractButton *button) {
+            if (!button->isHidden()) return;
+            auto *action = menu->addAction(button->icon(), button->accessibleName());
+            action->setEnabled(button->isEnabled());
+            action->setCheckable(button->isCheckable());
+            action->setChecked(button->isChecked());
+            connect(action, &QAction::triggered, button, &QAbstractButton::click);
+        };
+        addHidden(m_gridSnapCheck);
+        addHidden(m_saveLayoutButton);
+        addHidden(m_locateSelection);
+        addHidden(m_zoomIn);
+        addHidden(m_zoomOut);
+    });
+    m_actionsRow->addWidget(m_moreTools);
+    for (auto *button : {m_libraryToggle, m_findButton, m_locateSelection, m_zoomOut, m_zoomIn,
+                         m_fitButton, m_moreTools, m_findPrevious, m_findNext, m_findClose})
+        button->setProperty("role", "tool");
+    for (auto *button : {m_saveLayoutButton, m_undoButton, m_redoButton})
+        button->setProperty("role", "tool");
+    // Some controls were polished while the standalone splitter was measured.
+    // Refresh those roles once, before the host adds us to its own splitter.
+    QWidget *panels[] = {m_propertiesTitle, m_editButton, m_libraryTitle, m_libraryGuide,
+                         m_addNodeButton, m_templateButton};
+    for (auto *widget : panels) {
+        if (widget->testAttribute(Qt::WA_WState_Polished)) {
+            widget->style()->unpolish(widget);
+            widget->style()->polish(widget);
+        }
+    }
+    refreshPresentation();
+    return m_details;
+}
+
+void BlueprintV2View::toggleNodeLibrary()
+{
+    if (!m_hasDocument) return;
+    m_libraryToggle->toggle();
+    if (m_libraryToggle->isChecked()) {
+        m_librarySearchEdit->setFocus();
+        m_librarySearchEdit->selectAll();
+    } else {
+        m_view->setFocus();
+    }
+}
+
+void BlueprintV2View::updateCanvasTools()
+{
+    if (!m_moreTools) return;
+    const int side = std::max(28, fontMetrics().height() + 8);
+    for (auto *button : {m_libraryToggle, m_findButton, m_locateSelection,
+                         m_zoomOut, m_zoomIn, m_fitButton, m_moreTools})
+        button->setFixedSize(side, side);
+    for (auto *button : {m_saveLayoutButton, m_undoButton, m_redoButton})
+        button->setFixedSize(side, side);
+
+    // A splitter otherwise treats the full toolbar as the minimum width and
+    // never delivers the resize that would fold tools into the overflow menu.
+    const int pitch = side + m_actionsRow->spacing();
+    setMinimumWidth(m_hasDocument ? 6 * pitch + 60 : 0);
+    const int full = 9 * pitch + m_zoomLabel->minimumWidth() + 88;
+    const bool zoom = width() >= full;
+    const bool snap = width() >= full + m_gridSnapCheck->sizeHint().width();
+    m_gridSnapCheck->setVisible(m_hasDocument && snap);
+    m_locateSelection->setVisible(m_hasDocument && zoom);
+    m_zoomIn->setVisible(m_hasDocument && zoom);
+    m_zoomLabel->setVisible(m_hasDocument && zoom);
+    m_zoomOut->setVisible(m_hasDocument && zoom);
+    m_saveLayoutButton->setVisible(m_hasDocument && width() >= 8 * side + 64);
+    m_moreTools->setVisible(m_hasDocument && !snap);
+    m_libraryGuide->setVisible(height() >= 360);
+    m_libraryTitle->setVisible(height() >= 280);
+}
+
 void BlueprintV2View::showDocumentControls(bool visible)
 {
-    m_details->setVisible(visible);
+    if (!m_propertiesDetached)
+        m_details->setVisible(visible);
     m_locateSelection->setVisible(visible);
     m_zoomIn->setVisible(visible);
     m_zoomOut->setVisible(visible);
@@ -3128,6 +3319,7 @@ void BlueprintV2View::showDocumentControls(bool visible)
     m_undoButton->setVisible(visible);
     m_redoButton->setVisible(visible);
     m_editButton->setVisible(visible);
+    updateCanvasTools();
 }
 
 bool BlueprintV2View::isTopologyEditable() const
@@ -3211,6 +3403,8 @@ void BlueprintV2View::refreshPresentation()
 {
     retranslateUi();
     if (!m_hasDocument) {
+        if (m_propertiesDetached)
+            static_cast<V2GraphicsScene *>(m_scene)->setWorkbenchPalette(palette());
         updateBannerAndButtons();
         updateNodeLibraryVisibilityAndState();
         m_scene->update();
@@ -3605,6 +3799,7 @@ void BlueprintV2View::showEvent(QShowEvent *event)
 void BlueprintV2View::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
+    updateCanvasTools();
     // Preserve user pan/zoom and restored viewports across window/splitter resizes.
     // Only perform the deferred initial fit or saved-viewport alignment before any user interaction
     // when the widget first receives a real shown viewport size.
@@ -3665,7 +3860,20 @@ void BlueprintV2View::retranslateUi()
     m_addNodeButton->setAccessibleName(tr("Add to Canvas"));
     m_templateButton->setText(tr("Templates…"));
     m_developerInfo->setText(tr("Developer information"));
+    m_developerInfo->setToolTip(m_developerInfo->text());
+    if (m_propertiesDetached)
+        m_developerInfo->setMinimumWidth(std::min(180, m_developerInfo->sizeHint().width()));
     m_propertiesTitle->setText(tr("Properties"));
+    m_properties->setAccessibleName(m_propertiesTitle->text());
+    m_gridSnapCheck->setText(tr("Snap to grid"));
+    m_diagnostics->setAccessibleName(tr("Diagnostics"));
+    if (m_moreTools) {
+        m_moreTools->setToolTip(tr("More canvas tools"));
+        for (auto *button : {m_moreTools, m_locateSelection, m_libraryToggle, m_zoomIn, m_zoomOut})
+            button->setAccessibleName(button->toolTip());
+        m_gridSnapCheck->setAccessibleName(m_gridSnapCheck->text());
+        updateCanvasTools();
+    }
     if (m_libraryCategoryCombo && m_libraryCategoryCombo->count() > 0) {
         const QSignalBlocker blocked(m_libraryCategoryCombo);
         m_libraryCategoryCombo->setItemText(0, tr("All Categories"));
@@ -3737,6 +3945,14 @@ void BlueprintV2View::rebuildNodeLibraryTree()
         }
         auto *leaf = new QTreeWidgetItem(group);
         leaf->setText(0, libraryName(node));
+        if (m_propertiesDetached) {
+            using P2GStyle::Icon;
+            auto glyph = Icon::Box;
+            if (node.typeId == "org.blueprint.qt/start") glyph = Icon::Play;
+            else if (node.typeId == "org.blueprint.qt/end") glyph = Icon::Check;
+            else if (QtPipeline::page(node.typeId)) glyph = Icon::PanelRight;
+            leaf->setIcon(0, P2GStyle::icon(glyph, P2GStyle::Tone::Muted));
+        }
         leaf->setData(0, Qt::UserRole, node.typeId);
         leaf->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
         leaf->setToolTip(0, libraryHint(node.typeId));
@@ -3757,13 +3973,19 @@ void BlueprintV2View::updateNodeLibraryVisibilityAndState()
         return;
     }
     const bool available = !m_catalogNodes.isEmpty() || (m_hasEditorState && m_topologyEditable);
-    m_libraryToggle->setVisible(available && m_hasDocument);
+    m_libraryToggle->setVisible((available || m_propertiesDetached) && m_hasDocument);
     const QString typeId = selectedLibraryTypeId();
-    m_libraryGuide->setText(libraryHint(typeId));
-    const bool shouldShow = available && m_libraryToggle->isChecked();
+    const bool shouldShow = (m_propertiesDetached ? m_hasDocument : available) && m_libraryToggle->isChecked();
     const bool wasVisible = m_nodeLibraryPanel->isVisibleTo(this);
     m_nodeLibraryPanel->setVisible(shouldShow);
-    if (shouldShow && (!wasVisible || !m_librarySplitterInitialized) && m_mainSplitter) {
+    if (m_propertiesDetached) {
+        if (shouldShow && !m_librarySplitterInitialized) {
+            const int total = m_mainSplitter->width();
+            const int library = std::clamp(total / 4, 192, 232);
+            m_mainSplitter->setSizes({library, std::max(total - library, 80)});
+            m_librarySplitterInitialized = true;
+        }
+    } else if (shouldShow && (!wasVisible || !m_librarySplitterInitialized) && m_mainSplitter) {
         const int total = std::max(m_mainSplitter->width(), 1060);
         const int libWidth = std::clamp(total / 5, 180, 220);
         const int detailsWidth = std::clamp(total / 4, 220, 280);
@@ -3805,6 +4027,8 @@ void BlueprintV2View::updateNodeLibraryVisibilityAndState()
             hint = tr("Add the selected node to the canvas.");
         m_addNodeButton->setToolTip(hint);
         m_addNodeButton->setAccessibleDescription(hint);
+        const bool canBrowse = editable && hasUnit && firstGroup && firstGroup->childCount() > 0;
+        m_libraryGuide->setText(canBrowse ? libraryHint(typeId) : hint);
     }
 }
 
@@ -3864,6 +4088,13 @@ void BlueprintV2View::updateBannerAndButtons()
     if (!m_generationAvailable && !m_generationHint.isEmpty()) {
         bannerTip += QLatin1Char('\n') + m_generationHint;
     }
+    if (m_propertiesDetached && m_hasDocument) {
+        if (!bannerTip.startsWith(bannerText))
+            bannerTip = bannerText + QLatin1Char('\n') + bannerTip;
+        bannerText = effectiveWritable ? tr("Editing") : tr("Read-only");
+        if (!effectiveWritable && !m_readOnlyReason.isEmpty())
+            bannerText += QStringLiteral(" · ") + m_readOnlyReason;
+    }
     m_banner->setText(bannerText);
     m_banner->setToolTip(bannerTip);
     m_findButton->setEnabled(m_hasDocument);
@@ -3888,12 +4119,14 @@ void BlueprintV2View::updateBannerAndButtons()
 
 
     if (m_undoButton) {
-        m_undoButton->setText(tr("Undo"));
+        m_undoButton->setAccessibleName(tr("Undo"));
+        m_undoButton->setText(m_propertiesDetached ? QString() : tr("Undo"));
         m_undoButton->setToolTip(tr("Undo (Ctrl+Z)"));
         m_undoButton->setEnabled(canTriggerUndo());
     }
     if (m_redoButton) {
-        m_redoButton->setText(tr("Redo"));
+        m_redoButton->setAccessibleName(tr("Redo"));
+        m_redoButton->setText(m_propertiesDetached ? QString() : tr("Redo"));
         m_redoButton->setToolTip(tr("Redo (Ctrl+Y / Ctrl+Shift+Z)"));
         m_redoButton->setEnabled(canTriggerRedo());
     }
@@ -3903,16 +4136,30 @@ void BlueprintV2View::updateBannerAndButtons()
         m_editorErrorLabel->setVisible(!m_editorError.isEmpty());
     }
 
-    m_gridSnapCheck->setText(tr("Snap to grid"));
     m_gridSnapCheck->setToolTip(
         tr("Snap dragged nodes to the %1 px grid").arg(static_cast<int>(GridStep)));
 
-    m_saveLayoutButton->setText(m_layoutDirty ? tr("Save layout *") : tr("Save layout"));
+    const auto saveLabel = m_layoutDirty ? tr("Save layout *") : tr("Save layout");
+    if (m_propertiesDetached && (m_saveLayoutButton->icon().isNull()
+                                 || m_saveLayoutButton->accessibleName() != saveLabel)) {
+        m_saveLayoutButton->setIcon(P2GStyle::icon(P2GStyle::Icon::LayoutSave,
+            m_layoutDirty ? P2GStyle::Tone::Accent : P2GStyle::Tone::Normal));
+    }
+    m_saveLayoutButton->setAccessibleName(saveLabel);
+    m_saveLayoutButton->setText(m_propertiesDetached ? QString() : saveLabel);
     m_saveLayoutButton->setEnabled(m_layoutSaveEnabled && !m_busy);
-    m_saveLayoutButton->setToolTip(
-        m_layoutSaveEnabled
-            ? tr("Save external Blueprint node positions and viewport (does not modify blueprint.json)")
-            : tr("Layout saving is disabled until the Blueprint project is reopened"));
+    const auto saveHint = m_layoutSaveEnabled
+        ? tr("Save external Blueprint node positions and viewport (does not modify blueprint.json)")
+        : tr("Layout saving is disabled until the Blueprint project is reopened");
+    m_saveLayoutButton->setToolTip(m_propertiesDetached ? saveLabel + QLatin1Char('\n') + saveHint : saveHint);
+}
+
+void BlueprintV2View::activateFind()
+{
+    if (!m_findButton->isEnabled() || !isVisible()) return;
+    m_findButton->setChecked(true);
+    m_findEdit->setFocus();
+    m_findEdit->selectAll();
 }
 
 void BlueprintV2View::refreshFindMatches()
@@ -3980,6 +4227,7 @@ QString BlueprintV2View::selectedNodeType() const
 void BlueprintV2View::showSelection()
 {
     m_locateSelection->setEnabled(!m_scene->selectedItems().isEmpty());
+    static_cast<V2GraphicsScene *>(m_scene)->setDeveloperInfo(m_developerInfo->isChecked());
     m_diagnostics->setVisible(m_developerInfo->isChecked());
     const QJsonArray nodes = m_reply.value(QStringLiteral("nodes")).toArray();
     const QVector<int> indices = selectedSourceIndices();
@@ -3992,30 +4240,51 @@ void BlueprintV2View::showSelection()
         if (index >= 0 && index < nodes.size()) {
             const auto node = nodes.at(index).toObject();
             const auto data = node["data"].toObject();
-            QStringList lines{nodeName(node), nodeDescription(node)};
-            if (node["kind"] != "known") {
-                lines << tr("Unknown node · read-only");
-                for (const auto &reason : node["reasonCodes"].toArray())
-                    lines << reason.toString();
+            const auto name = nodeName(node);
+            QStringList ports;
+            for (const auto &value : data["ports"].toArray()) {
+                const auto port = value.toObject();
+                ports << portCaption(port["kind"].toString(), port["direction"] == "out", port["name"].toString());
             }
+            QStringList values;
             const auto properties = data["properties"].toObject();
             for (auto it = properties.begin(); it != properties.end(); ++it) {
                 if ((it.key() == "name" || it.key() == "description"
-                     || (it.key() == "label" && it.value().toString() == nodeName(node))) && it.value().isString())
+                     || (it.key() == "label" && it.value().toString() == name)) && it.value().isString())
                     continue;
                 if (!it.value().isArray() && !it.value().isObject())
-                    lines << it.key() + QStringLiteral(" · ") + it.value().toVariant().toString();
+                    values << it.key() + QStringLiteral(" · ") + it.value().toVariant().toString();
             }
-            lines << QString();
-            for (const auto &value : data["ports"].toArray()) {
-                const auto port = value.toObject();
-                lines << portCaption(port["kind"].toString(), port["direction"] == "out", port["name"].toString());
-            }
+            // Format only the headings. User data always enters as plain text
+            // and copy/select-all continues to return a readable snapshot.
+            QTextCursor content(m_properties->document());
+            content.beginEditBlock();
+            content.select(QTextCursor::Document);
+            const QTextCharFormat body;
+            QTextCharFormat heading;
+            heading.setFontWeight(QFont::DemiBold);
+            content.insertText(name, heading);
+            const auto description = nodeDescription(node);
+            if (!description.isEmpty())
+                content.insertText(QLatin1Char('\n') + description, body);
+            if (node["kind"] != "known")
+                content.insertText(QLatin1Char('\n') + tr("Unknown node · read-only"), body);
+
+            if (m_propertiesDetached)
+                heading.setForeground(P2GStyle::colors(palette()).accentText);
+            const auto section = [&](const QString &title, const QString &text) {
+                if (text.isEmpty()) return;
+                content.insertText(QStringLiteral("\n\n") + title + QLatin1Char('\n'), heading);
+                content.insertText(text, body);
+            };
+            section(tr("Ports"), ports.join(QLatin1Char('\n')));
+            section(tr("Properties"), values.join(QLatin1Char('\n')));
             if (m_developerInfo->isChecked()) {
-                lines << QString::fromUtf8(QJsonDocument(node).toJson(QJsonDocument::Indented))
-                      << m_reply["sourceText"].toString();
+                section(tr("Node data"), QString::fromUtf8(QJsonDocument(node).toJson(QJsonDocument::Indented)));
+                section(tr("Source document"), m_reply["sourceText"].toString());
             }
-            m_properties->setPlainText(lines.join(QLatin1Char('\n')));
+            content.endEditBlock();
+            m_properties->moveCursor(QTextCursor::Start);
             emit selectionChanged();
             return;
         }
@@ -4074,7 +4343,9 @@ void BlueprintV2View::showSelection()
         return;
     }
     const auto edgeCount = m_reply["document"].toObject()["edges"].toArray().size();
-    m_properties->setPlainText(tr("%1 nodes · %2 connections").arg(nodes.size()).arg(edgeCount)
+    const auto nodeText = nodes.size() == 1 ? tr("1 node") : tr("%1 nodes").arg(nodes.size());
+    const auto edgeText = edgeCount == 1 ? tr("1 connection") : tr("%1 connections").arg(edgeCount);
+    m_properties->setPlainText(nodeText + QStringLiteral(" · ") + edgeText
         + QStringLiteral("\n\n") + tr("Select a node or connection to inspect it.")
         + (canEditProperties() ? QStringLiteral("\n\n") + tr("Double-click a node to edit it. Drag from a right output to a left input.") : QString()));
     emit selectionChanged();
@@ -4120,8 +4391,16 @@ void BlueprintV2View::requestCreateNode(const QString &typeId, std::optional<QPo
 
 void BlueprintV2View::openTemplateLibrary(const QString &storageDirectory, bool saveSelection)
 {
-    if (!isTopologyEditable() || !m_templateButton->isEnabled()
-        || !m_pendingNodeIds.isEmpty() || !m_pendingEdgeIds.isEmpty()) return;
+    const bool pending = !m_pendingNodeIds.isEmpty() || !m_pendingEdgeIds.isEmpty();
+    if (!isTopologyEditable() || !m_templateButton->isEnabled() || pending) {
+        if (m_propertiesDetached && m_libraryToggle->isVisible()) {
+            const auto hint = m_busy || pending ? tr("Wait for the current operation to finish.")
+                                                : m_templateButton->toolTip();
+            QToolTip::showText(m_libraryToggle->mapToGlobal(m_libraryToggle->rect().bottomLeft()),
+                               hint, m_libraryToggle);
+        }
+        return;
+    }
     const auto epoch = m_templateEpoch;
     NodeTemplates::Context context{m_reply, m_templateRegistry, {},
                                    QSet<QString>(m_sessionPositionsById.keyBegin(), m_sessionPositionsById.keyEnd())};
@@ -5226,9 +5505,10 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
         m_scene->setSceneRect(QRectF());
     }
 
-    const auto &colors = EditorTheme::colors();
+    if (m_propertiesDetached)
+        static_cast<V2GraphicsScene *>(m_scene)->setWorkbenchPalette(palette());
+    const auto &colors = static_cast<V2GraphicsScene *>(m_scene)->canvasColors();
     m_scene->setBackgroundBrush(colors.canvas);
-    updateBannerAndButtons();
 
     const QJsonArray nodes = m_reply.value(QStringLiteral("nodes")).toArray();
 
@@ -5558,6 +5838,9 @@ void BlueprintV2View::rebuildScene(bool preservePositions,
                     preserveViewport ? preservedZoom : 0.0);
     m_suppressLayoutNotifications = false;
 
+    // Layout history looks up its targets in the scene. Refresh buttons only
+    // after the index is restored, including replies that land in chat mode.
+    updateBannerAndButtons();
     refreshFindMatches();
     showSelection();
 

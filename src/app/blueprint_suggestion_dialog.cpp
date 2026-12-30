@@ -64,6 +64,13 @@ QString workflowFamilies(const QJsonObject &registry)
     return families.join("; ");
 }
 
+QString changeCounts(const QJsonObject &result)
+{
+    return BlueprintSuggestionDialog::tr("Changes: %1   ·   Affected nodes: %2   ·   Connections: %3")
+        .arg(result["changes"].toArray().size()).arg(result["affectedNodeIds"].toArray().size())
+        .arg(result["affectedEdgeIds"].toArray().size());
+}
+
 bool isWorkflow(const QJsonArray &nodes)
 {
     for (const auto &node : nodes) {
@@ -94,17 +101,23 @@ BlueprintSuggestionDialog::BlueprintSuggestionDialog(BlueprintSuggestionContext 
     resize(850, 630);
     m_reader->setConfiguration(m_context.node, m_context.entry, m_context.timeoutMs);
     connect(m_reader, &BlueprintV2Reader::finished, this, &BlueprintSuggestionDialog::receiveSuggestion);
-    connect(this, &QDialog::finished, this, [this] {
+    connect(this, &QDialog::finished, this, [this](int result) {
         m_stage = Stage::Closed;
-        m_reader->cancel();
-        if (m_client) {
-            m_client->deleteLater();
-            m_client.clear();
+        stopRequest();
+        if (result != QDialog::Accepted) {
+            m_preview = {};
+            m_combined = {};
+            m_result = {};
         }
     });
 
     auto *layout = new QVBoxLayout(this);
     auto *row = new QHBoxLayout;
+    m_heading = new QLabel(tr("Blueprint draft"), this);
+    m_heading->setObjectName("suggestionHeading");
+    m_heading->setProperty("role", "title");
+    m_heading->hide();
+    row->addWidget(m_heading);
     m_mode = new QComboBox(this);
     m_mode->setObjectName("suggestionMode");
     m_mode->setAccessibleName(tr("Type of change"));
@@ -137,6 +150,7 @@ BlueprintSuggestionDialog::BlueprintSuggestionDialog(BlueprintSuggestionContext 
     layout->addWidget(m_prompt);
     m_origin = new QLabel(this);
     m_origin->setObjectName("suggestionOrigin");
+    m_origin->setProperty("role", "muted");
     m_origin->setTextFormat(Qt::PlainText);
     m_origin->setWordWrap(true);
     QFont heading = m_origin->font();
@@ -158,11 +172,14 @@ BlueprintSuggestionDialog::BlueprintSuggestionDialog(BlueprintSuggestionContext 
     m_impact->setTextFormat(Qt::PlainText);
     m_impact->setWordWrap(true);
     m_impact->setObjectName("suggestionImpact");
+    m_impact->setProperty("role", "accent");
     reviewLayout->addWidget(m_impact);
     m_changes = new QTableWidget(0, 2);
     m_changes->setObjectName("suggestionChanges");
     m_changes->setHorizontalHeaderLabels({tr("Proposed change"), tr("Reason")});
     m_changes->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_changes->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_changes->horizontalHeader()->setHighlightSections(false);
     m_changes->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_changes->verticalHeader()->hide();
     m_changes->setShowGrid(false);
@@ -220,7 +237,9 @@ BlueprintSuggestionDialog::BlueprintSuggestionDialog(BlueprintSuggestionContext 
     m_apply = buttons->addButton(tr("Apply to draft"), QDialogButtonBox::AcceptRole);
     m_apply->setObjectName("suggestionApply");
     m_apply->setProperty("role", "primary");
-    buttons->button(QDialogButtonBox::Cancel)->setText(tr("Cancel"));
+    m_cancel = buttons->button(QDialogButtonBox::Cancel);
+    m_cancel->setObjectName("suggestionCancel");
+    m_cancel->setText(tr("Cancel"));
     layout->addWidget(buttons);
     for (auto *button : findChildren<QPushButton *>()) {
         button->setAutoDefault(false);
@@ -277,11 +296,14 @@ BlueprintSuggestionDialog::BlueprintSuggestionDialog(BlueprintSuggestionContext 
     connect(m_restore, &QPushButton::clicked, this, [this] {
         if (m_stage != Stage::Idle || !editsOutOfDate()) return;
         m_restored = true;
+        m_useAi = m_editsUseAi;
         m_mode->setCurrentIndex(m_mode->findData(m_editsMode));
         if (m_prompt->toPlainText() != m_editsPrompt) {
             m_prompt->selectAll();
             m_prompt->insertPlainText(m_editsPrompt);
         }
+        // A provider-only switch does not emit a text or mode change.
+        changeMode();
         m_tabs->setCurrentWidget(m_details);
         m_details->setFocus();
     });
@@ -297,7 +319,7 @@ BlueprintSuggestionDialog::BlueprintSuggestionDialog(BlueprintSuggestionContext 
     });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, this, [this] {
-        if (m_stage != Stage::Idle || m_preview.isEmpty()) return;
+        if (m_stage != Stage::Idle || m_preview.isEmpty() || editsOutOfDate()) return;
         if (!m_context.stillCurrent()) {
             invalidate(tr("This preview is out of date. Close it and reload the project."));
             return;
@@ -308,25 +330,104 @@ BlueprintSuggestionDialog::BlueprintSuggestionDialog(BlueprintSuggestionContext 
     m_prompt->setFocus();
 }
 
+void BlueprintSuggestionDialog::startRequest(const QString &description, bool useAi, bool fromHome)
+{
+    if (m_stage != Stage::Idle) return;
+    m_entry = fromHome ? Entry::Home : Entry::Chat;
+    m_useAi = useAi;
+    setWindowTitle(fromHome ? tr("Blueprint draft") : tr("Describe a blueprint change"));
+    m_heading->setVisible(fromHome);
+    m_mode->setVisible(!fromHome || m_mode->count() > 1);
+    m_apply->setText(fromHome ? tr("Enter workbench") : tr("Apply to draft"));
+    m_cancel->setText(fromHome ? tr("Back to edit") : tr("Cancel"));
+    m_prompt->setPlainText(description);
+    m_startPending = true;
+    if (isVisible()) startPreview();
+}
+
+void BlueprintSuggestionDialog::showEvent(QShowEvent *event)
+{
+    QDialog::showEvent(event);
+    if (m_startPending) startPreview();
+}
+
+void BlueprintSuggestionDialog::startPreview()
+{
+    m_startPending = false;
+    if (!validPrompt(prompt())) {
+        m_prompt->setFocus();
+        return;
+    }
+    if (m_useAi && m_online->isHidden()) {
+        invalidate(tr("AI is unavailable for this project. Preview locally instead."));
+        return;
+    }
+    if (m_useAi) askProvider();
+    else requestSuggestion();
+}
+
+void BlueprintSuggestionDialog::stopRequest()
+{
+    m_reader->cancel();
+    if (m_client) {
+        m_client->deleteLater();
+        m_client.clear();
+    }
+}
+
+QString BlueprintSuggestionDialog::prompt() const { return m_prompt->toPlainText(); }
+
+QString BlueprintSuggestionDialog::summary() const
+{
+    if (m_preview.isEmpty()) return {};
+    const auto changes = m_result["changes"].toArray();
+    QStringList lines{m_editsSource};
+    if (changes.size() <= 2) {
+        for (const auto change : changes) lines << change.toObject()["summary"].toString();
+    } else {
+        // Keep a long proposal compact in the conversation. Prefer the actual
+        // parameters over the first structural change (often a Start node).
+        lines << changeCounts(m_result);
+        const auto edits = m_result["edits"].toArray();
+        for (qsizetype i = 0; i < edits.size() && i < changes.size(); ++i) {
+            const auto edit = edits[i].toObject();
+            if (edit["kind"] == "node-property" || edit["properties"].toObject().contains("description")) {
+                lines << changes[i].toObject()["summary"].toString();
+                break;
+            }
+        }
+    }
+    return lines.join('\n');
+}
+
 QString BlueprintSuggestionDialog::mode() const { return m_mode->currentData().toString(); }
 
 // The Reader checks manually supplied edits as-is, without deriving them from
 // the description. Keep the original request with the JSON until it is replaced.
 void BlueprintSuggestionDialog::rememberEditsRequest()
 {
-    m_editsPrompt = m_prompt->toPlainText();
+    m_editsPrompt = prompt();
+    m_editsUseAi = m_useAi;
     m_editsMode = !m_details->document()->isEmpty() && validPrompt(m_editsPrompt) ? mode() : QString();
 }
 
 bool BlueprintSuggestionDialog::editsOutOfDate() const
 {
     return !m_editsMode.isEmpty()
-        && (mode() != m_editsMode || m_prompt->toPlainText().trimmed() != m_editsPrompt.trimmed());
+        && (mode() != m_editsMode || m_useAi != m_editsUseAi || prompt().trimmed() != m_editsPrompt.trimmed());
 }
 
 void BlueprintSuggestionDialog::changeMode()
 {
-    if (m_stage != Stage::Idle) return;
+    if (m_stage == Stage::Closed) return;
+    if (m_stage != Stage::Idle) {
+        // Read-only controls can still be replaced programmatically. A late
+        // reply must never be treated as a preview of the replacement text.
+        m_stage = Stage::Idle;
+        stopRequest();
+        if (auto *box = findChild<QMessageBox *>("suggestionSendConfirmation"))
+            box->reject();
+    }
     QString sample;
     if (mode() == "draft")
         sample = m_families.isEmpty() ? tr("Create a button counter that increments by 1 per click")
@@ -347,6 +448,8 @@ void BlueprintSuggestionDialog::changeMode()
         status = tr("Request restored. Validate these edits locally before applying.");
     else if (m_editsOrigin == EditOrigin::Manual && !m_details->document()->isEmpty())
         status = tr("The edits changed. Validate them again before applying.");
+    else if (m_entry != Entry::Menu && m_useAi)
+        status = tr("AI requires confirmation before each request.");
     else
         status = tr("Local preview stays on this device. Applying changes only updates the unsaved draft.");
     invalidate(status);
@@ -368,12 +471,14 @@ void BlueprintSuggestionDialog::setStage(Stage stage, const QString &status)
     m_details->setReadOnly(!idle || stale);
     m_restore->setVisible(stale);
     m_restore->setEnabled(idle && stale);
-    m_validate->setVisible(!stale);
-    const bool recheck = m_restored || m_editsOrigin == EditOrigin::Manual;
-    m_validate->setEnabled(valid && !stale && recheck && m_preview.isEmpty() && !m_details->document()->isEmpty());
+    const bool recheck = (m_restored || m_editsOrigin == EditOrigin::Manual)
+        && m_preview.isEmpty() && !m_details->document()->isEmpty();
+    m_validate->setVisible(!stale && (m_entry == Entry::Menu || recheck));
+    m_validate->setEnabled(valid && !stale && recheck);
     m_tabs->setTabEnabled(1, idle && !m_preview.isEmpty());
+    m_tabs->setTabVisible(2, m_entry == Entry::Menu || m_edge->count() > 0);
     m_tabs->setTabEnabled(2, idle && m_edge->count() > 0);
-    m_apply->setEnabled(idle && !m_preview.isEmpty());
+    m_apply->setEnabled(idle && !stale && !m_preview.isEmpty());
     m_status->setText(status);
 }
 
@@ -396,6 +501,7 @@ void BlueprintSuggestionDialog::clarify(const QString &origin)
 void BlueprintSuggestionDialog::invalidate(const QString &message)
 {
     showOrigin({});
+    if (!m_preview.isEmpty()) m_snapshot->clearDocument();
     m_preview = {};
     m_combined = {};
     m_result = {};
@@ -416,17 +522,18 @@ void BlueprintSuggestionDialog::requestSuggestion(const QJsonValue &edits)
     // Validating restored JSON is always local. Retain its source until a
     // successful new preview replaces the proposal or the user edits it.
     const bool generated = edits.isUndefined() || m_stage == Stage::Online;
+    if (edits.isUndefined()) m_useAi = false;
     if (generated) {
         m_edge->clear();
         m_restored = false;
+        if (m_entry != Entry::Menu) m_tabs->setCurrentIndex(0);
     }
     m_pendingOrigin = m_stage == Stage::Online ? EditOrigin::AI
         : edits.isUndefined() ? EditOrigin::Offline : m_editsOrigin;
-    const QString source = m_pendingOrigin == EditOrigin::AI ? tr("AI model · checked locally")
-        : m_pendingOrigin == EditOrigin::Offline ? tr("Offline rules · on this device") : tr("Edited proposal · checked locally");
     invalidate({});
-    showOrigin(source);
-    setStage(Stage::Suggest, tr("Checking the proposed changes…"));
+    if (m_pendingOrigin == EditOrigin::Offline) showOrigin(tr("Offline rules · on this device"));
+    setStage(Stage::Suggest, edits.isUndefined() ? tr("Preparing a local proposal…")
+                                                 : tr("Checking the proposed changes…"));
     m_reader->suggest(readSource(m_context.accepted), m_context.registry, mode(),
                       m_prompt->toPlainText().trimmed(), m_context.language, edits);
 }
@@ -498,7 +605,9 @@ void BlueprintSuggestionDialog::showPreview(const QJsonObject &reply)
     m_snapshot->openDocument(read, &m_context.layout);
     const QString affected = tr("Nodes: %1   ·   Connections: %2")
         .arg(idList(m_result["affectedNodeIds"]), idList(m_result["affectedEdgeIds"]));
-    m_impact->setText(m_impact->fontMetrics().elidedText(affected, Qt::ElideRight, qMax(240, width() - 88)));
+    m_impact->setText(m_entry == Entry::Menu
+        ? m_impact->fontMetrics().elidedText(affected, Qt::ElideRight, qMax(240, width() - 88))
+        : changeCounts(m_result));
     m_impact->setToolTip(affected.toHtmlEscaped());
     m_impact->setAccessibleDescription(affected);
     for (const auto value : m_result["changes"].toArray()) {
@@ -511,7 +620,16 @@ void BlueprintSuggestionDialog::showPreview(const QJsonObject &reply)
             m_changes->setItem(row, column, cell);
         }
     }
+    // Only claim a successful local check after replay. Restoring an AI
+    // proposal retains the original model even if provider settings changed.
     m_editsOrigin = m_pendingOrigin;
+    if (m_editsOrigin == EditOrigin::Manual)
+        m_editsSource = tr("Edited proposal · checked locally");
+    else if (!m_restored)
+        m_editsSource = m_editsOrigin == EditOrigin::AI
+            ? tr("AI model · checked locally") + QStringLiteral(" · ") + m_onlineModel
+            : tr("Offline rules · on this device");
+    showOrigin(m_editsSource);
     m_restored = false;
     const QSignalBlocker detailsBlock(m_details);
     const QSignalBlocker edgeBlock(m_edge);
@@ -541,6 +659,7 @@ void BlueprintSuggestionDialog::showPreview(const QJsonObject &reply)
     const bool workflow = isWorkflow(nodes);
     setStage(Stage::Idle, workflow
         ? tr("Startup runs once. Live updates and interactions need page code. Review the steps before applying this draft.")
+        : m_entry == Entry::Home ? tr("Review the draft before entering the workbench. No code will be generated.")
         : tr("Review these changes. You can undo the entire proposal in one step."));
     m_tabs->setCurrentIndex(mode() == "draft" && workflow ? 1 : 0);
     QTimer::singleShot(0, this, &BlueprintSuggestionDialog::fit);
@@ -627,7 +746,13 @@ void BlueprintSuggestionDialog::askProvider()
         invalidate(tr("This preview is out of date. Close it and reload the project."));
         return;
     }
-    m_checkedPrompt = m_prompt->toPlainText().trimmed();
+    // The menu can still compare AI with a local preview when consent is
+    // declined. In a composer session, changing providers starts a new turn.
+    if (m_entry != Entry::Menu && !m_useAi) {
+        m_useAi = true;
+        changeMode();
+    }
+    m_checkedPrompt = prompt().trimmed();
     m_checkedMode = mode();
     m_previousStatus = m_status->text();
     setStage(Stage::Preflight, tr("Checking this request locally before asking AI…"));
@@ -638,7 +763,7 @@ void BlueprintSuggestionDialog::askProvider()
 bool BlueprintSuggestionDialog::preflightCurrent() const
 {
     return isVisible() && mode() == m_checkedMode && m_prompt->toPlainText().trimmed() == m_checkedPrompt
-        && m_context.onlineAllowed();
+        && m_context.stillCurrent() && m_context.onlineAllowed();
 }
 
 void BlueprintSuggestionDialog::confirmProvider()
@@ -724,6 +849,9 @@ void BlueprintSuggestionDialog::confirmProvider()
     confirm->button(QMessageBox::Cancel)->setText(tr("Cancel"));
     confirm->setDefaultButton(QMessageBox::Cancel);
     confirm->setTextFormat(Qt::PlainText);
+    confirm->setInformativeText(
+        tr("Qt Widgets · %1\nIncludes node descriptions, the unit ID, language and editing rules. Project files and chat history are excluded.")
+            .arg(unit));
     confirm->setDetailedText(task);
     m_stage = Stage::Confirm;
     connect(confirm, &QDialog::finished, this, [this, provider, task](int result) {
@@ -752,7 +880,9 @@ void BlueprintSuggestionDialog::sendToProvider(const AiProviderSettings &provide
     m_restored = false;
     m_edge->clear();
     invalidate({});
-    setStage(Stage::Online, tr("Waiting for a suggestion…"));
+    m_useAi = true;
+    m_onlineModel = provider.model;
+    setStage(Stage::Online, tr("Sending the confirmed request to %1…").arg(provider.model));
     if (m_client) {
         m_client->deleteLater();
         m_client.clear();
@@ -784,6 +914,10 @@ void BlueprintSuggestionDialog::sendToProvider(const AiProviderSettings &provide
     const auto active = [this, client = m_client, id = request.requestId](const QUuid &replyId) {
         return client && m_client == client && m_stage == Stage::Online && replyId == id;
     };
+    connect(m_client, &IAiClient::transferProgress, this, [this, active](const QUuid &id, IAiClient::Transfer stage, qint64) {
+        if (active(id) && stage == IAiClient::Transfer::Sent)
+            m_status->setText(tr("Waiting for a suggestion…"));
+    });
     connect(m_client, &IAiClient::requestFailed, this, [this, active](const QUuid &id, const AiClientError &error) {
         if (!active(id)) return;
         if (error.kind == AiErrorKind::Timeout) invalidate(tr("The request timed out. Retry or use local preview."));

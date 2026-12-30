@@ -68,6 +68,33 @@
         <message><source>Explore four connected nodes and review sample code. No API key needed.</source><translation>查看四个节点如何连线，试着审阅示例代码。无需 API 密钥。</translation></message>
         <message><source>Drop a project folder or blueprint.json here.</source><translation>也可以将工程文件夹或 blueprint.json 拖到这里。</translation></message>
         <message><source>Release to choose a node library and open the project.</source><translation>松开后可选择节点库，确认打开工程。</translation></message>
+        <message><source>Shorten your description to 4096 characters or fewer.</source><translation>请将描述缩短到 4096 个字符以内。</translation></message>
+        <message><source>Describe your app or choose a template first.</source><translation>请先描述你想创建的应用，或选择一个模板。</translation></message>
+        <message><source>Review the request before sending it to AI.</source><translation>发送给 AI 前，请先核对请求内容。</translation></message>
+        <message><source>Local rules work without an API key.</source><translation>使用本地规则无需 API 密钥。</translation></message>
+        <message><source>Toggle navigation</source><translation>切换导航</translation></message>
+        <message><source>Close navigation</source><translation>收起导航</translation></message>
+        <message><source>New project</source><translation>新建工程</translation></message>
+        <message><source>Return to project</source><translation>返回工程</translation></message>
+        <message><source>What would you like to build?</source><translation>今天想创建什么应用？</translation></message>
+        <message><source>Describe your app</source><translation>描述你的应用</translation></message>
+        <message><source>Describe your idea to create an editable blueprint…</source><translation>描述你的想法，生成一张可编辑的蓝图…</translation></message>
+        <message><source>Enter to preview, Shift+Enter for a new line.</source><translation>按 Enter 预览，按 Shift+Enter 换行。</translation></message>
+        <message><source>Insert a template</source><translation>插入模板</translation></message>
+        <message><source>Generation mode</source><translation>生成模式</translation></message>
+        <message><source>Local rules</source><translation>本地规则</translation></message>
+        <message><source>AI assisted</source><translation>AI 辅助</translation></message>
+        <message><source>Preview blueprint</source><translation>预览蓝图</translation></message>
+        <message><source>AI settings</source><translation>AI 设置</translation></message>
+        <message><source>Templates</source><translation>模板库</translation></message>
+        <message><source>No recent projects</source><translation>暂无最近的工程</translation></message>
+        <message><source>Switch theme</source><translation>切换主题</translation></message>
+        <message><source>Button counter</source><translation>按钮计数器</translation></message>
+        <message><source>Button counter, initial value 8, increment by 20</source><translation>按钮计数器，初始值 8，每次加二十</translation></message>
+        <message><source>File organizer</source><translation>文件整理</translation></message>
+        <message><source>Read a list of files, deduplicate, sort by name and display the results</source><translation>读取文件列表，去重，按名称排序，显示结果</translation></message>
+        <message><source>Weather stations</source><translation>气象站数据</translation></message>
+        <message><source>Read a list of weather stations, deduplicate, sort by altitude and display the results</source><translation>读入观测站列表，去重，按海拔排序，显示结果</translation></message>
     </context>
     <context>
         <name>BlueprintV2EditDialog</name>
@@ -397,6 +424,16 @@ Read-only snapshot
         <message><source>The startup flow ends here</source><translation>启动流程到这里结束</translation></message>
         <message><source>Execution starts here</source><translation>从这里开始执行</translation></message>
         <message><source>Unknown node</source><translation>未知节点</translation></message>
+        <message><source>More canvas tools</source><translation>更多画布工具</translation></message>
+        <message><source>Editing</source><translation>编辑中</translation></message>
+        <message><source>Read-only</source><translation>只读</translation></message>
+        <message><source>Ports</source><translation>端口</translation></message>
+        <message><source>Node data</source><translation>节点数据</translation></message>
+        <message><source>Source document</source><translation>源文档</translation></message>
+        <message><source>1 node</source><translation>1 个节点</translation></message>
+        <message><source>%1 nodes</source><translation>%1 个节点</translation></message>
+        <message><source>1 connection</source><translation>1 条连线</translation></message>
+        <message><source>%1 connections</source><translation>%1 条连线</translation></message>
     </context>
     <context>
         <name>BuildDeployService</name>
@@ -450,6 +487,8 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>windeployqt finished, but qt.conf could not be written. Choose a new folder and retry.</source><translation>windeployqt 已结束，但无法写入 qt.conf。请选择新文件夹后重试。</translation></message>
         <message><source>Could not start windeployqt: %1</source><translation>无法启动 windeployqt：%1</translation></message>
         <message><source>CMakeCache.txt no longer matches the recorded MinGW compiler. Rebuild before deploying.</source><translation>CMakeCache.txt 与构建时记录的 MinGW 编译器不匹配。请重新构建后再部署。</translation></message>
+        <message><source>Choose a deployment folder outside the workspace directory.</source><translation>请选择工作区以外的部署目录。</translation></message>
+        <message><source>Choose a deployment folder outside the blueprint project directory.</source><translation>请选择蓝图工程以外的部署目录。</translation></message>
     </context>
     <context>
         <name>BuildEnvironment</name>
@@ -667,6 +706,15 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Close candidate review</source><translation>关闭候选审核</translation></message>
         <message><source>Reject all remaining candidates and close? Accepted files will be retained.</source><translation>拒绝所有剩余候选并关闭吗？已经接受的文件会保留。</translation></message>
         <message><source>Select a single range of consecutive candidate lines to add a comment.</source><translation>请选择一段连续的候选代码行再添加批注。</translation></message>
+        <message><source>The file changed on disk. Refresh the preview and review the new differences before accepting.</source><translation>磁盘上的文件已更改。请刷新预览，核对新的差异后再接受修改。</translation></message>
+        <message><source>Show code</source><translation>显示代码</translation></message>
+        <message><source>Show feedback</source><translation>显示反馈</translation></message>
+        <message><source>Back to canvas</source><translation>返回画布</translation></message>
+        <message><source>Code review · %1</source><translation>代码审阅 · %1</translation></message>
+        <message><source>Close review</source><translation>关闭审阅</translation></message>
+        <message><source>Keep pending files for later review.</source><translation>保留待审阅的文件，稍后继续审阅。</translation></message>
+        <message><source>Module: %1</source><translation>模块：%1</translation></message>
+        <message><source> — Refresh required</source><translation> — 需要刷新</translation></message>
     </context>
     <context>
         <name>EditorExample</name>
@@ -780,6 +828,15 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Resume review</source><translation>恢复审阅</translation></message>
         <message><source>Start generation</source><translation>开始生成</translation></message>
         <message><source>Selected modules: %1    Planned AI requests: %1</source><translation>已选 %1 个模块    预计发送 %1 次 AI 请求</translation></message>
+        <message><source>Module %1</source><translation>模块 %1</translation></message>
+        <message><source>Approved paths: %1</source><translation>已批准的路径：%1</translation></message>
+        <message><source>Online generation · %1 on %2</source><translation>在线生成 · %1（%2）</translation></message>
+        <message><source>Local impact</source><translation>本地改动范围</translation></message>
+        <message><source>Request context</source><translation>请求上下文</translation></message>
+        <message><source>This module is unchecked. No request is planned for it.</source><translation>未勾选此模块，不会为其发送请求。</translation></message>
+        <message><source>Cannot prepare the module context. Check the Blueprint.</source><translation>无法准备模块上下文，请检查蓝图。</translation></message>
+        <message><source>Requests may incur charges. Accept all files and close each review to continue. Closing early or rejecting a file stops the queue.</source><translation>请求可能产生费用。请在每轮审阅中接受全部文件并关闭审阅窗口，才能继续处理下一项。提前关闭或拒绝任一文件都会停止队列。</translation></message>
+        <message><source>Send and generate</source><translation>发送并生成</translation></message>
     </context>
     <context>
         <name>GenerationProgressWidget</name>
@@ -832,6 +889,8 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
     <message><source>%1 bytes</source><translation>%1 字节</translation></message>
     <message><source>Stage: %1</source><translation>本阶段用时 %1</translation></message>
     <message><source>Request sent. Waiting for model response...</source><translation>请求已发送，正在等待模型返回生成结果。</translation></message>
+    <message><source>Review the model and context before retrying %1.</source><translation>重新生成 %1 的代码前，请核对模型和上下文。</translation></message>
+    <message><source>Code generated</source><translation>代码已生成</translation></message>
 </context>
     <context>
         <name>MainWindow</name>
@@ -1415,6 +1474,34 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>Preview a draft, connections or local edits. No key is needed for local preview.</source><translation>预览草案、连线或局部改动。本地预览无需密钥。</translation></message>
         <message><source>Open a writable single-unit project and finish any pending operation first.</source><translation>请先打开一个可写的单单元工程，等待当前操作完成。</translation></message>
         <message><source>Opened read-only without loading the built-in node library. Reopen the project with the built-in library to edit.</source><translation>工程已只读打开，未加载内置节点库。如需编辑，请使用内置节点库重新打开工程。</translation></message>
+        <message><source>%1 must be a local drive-absolute directory path.</source><translation>%1必须使用带盘符的本地绝对路径。</translation></message>
+        <message><source>%1 must not contain parent-directory traversal (..).</source><translation>%1的路径中不能包含上级目录符号（..）。</translation></message>
+        <message><source>Finish the active deployment, export or environment operation before creating Blueprint.</source><translation>请等待当前部署、导出或环境配置操作完成，再新建蓝图。</translation></message>
+        <message><source>Finish the active deployment, export or environment operation before opening Blueprint.</source><translation>请等待当前部署、导出或环境配置操作完成，再打开蓝图。</translation></message>
+        <message><source>Choose a folder outside the workspace, build, export and deployment directories for Save As.</source><translation>请在生成工作区、构建目录、导出目录和部署目录之外选择另存位置。</translation></message>
+        <message><source>Preparing the Visual Studio build environment...</source><translation>正在准备 Visual Studio 构建环境…</translation></message>
+        <message><source>Wait for the current build to finish before closing.</source><translation>请等待当前构建完成后再关闭窗口。</translation></message>
+        <message><source>Wait for the current deployment to finish before closing.</source><translation>请等待当前部署完成后再关闭窗口。</translation></message>
+        <message><source>Home</source><translation>首页</translation></message>
+        <message><source>Generate selected</source><translation>生成所选模块</translation></message>
+        <message><source>Blueprint changed — project files can be updated</source><translation>蓝图已更改，可更新工程文件</translation></message>
+        <message><source>Blueprint changed — incremental update available</source><translation>蓝图已更改，可进行增量更新</translation></message>
+        <message><source>Open Generation plan to update project files (no AI request needed)</source><translation>打开“生成计划”更新工程文件（无需调用 AI）</translation></message>
+        <message><source>Open Generation plan to update affected modules</source><translation>打开“生成计划”更新受影响的模块</translation></message>
+        <message><source>No module interfaces or requirements changed. Open Generation plan to update project files locally while keeping your source files.</source><translation>模块接口和需求均未更改。打开“生成计划”即可在本地更新工程文件，保留现有源码。</translation></message>
+        <message><source>Open Generation plan to regenerate only affected modules while preserving unaffected source files and local edits.</source><translation>打开“生成计划”，只重新生成受影响的模块，保留未受影响的源码和本地修改。</translation></message>
+        <message><source>This shortcut can send a request without opening the generation plan.</source><translation>此操作可直接发送请求，无需先打开生成计划。</translation></message>
+        <message><source>Resume review for %1</source><translation>继续审阅 %1</translation></message>
+        <message><source>Choose an export folder outside the deployment folder.</source><translation>请选择部署目录以外的导出目录。</translation></message>
+        <message><source>Choose a build folder outside the deployment folder.</source><translation>请选择部署目录以外的构建目录。</translation></message>
+        <message><source>Choose an export folder outside the active deployment directory.</source><translation>请选择当前部署目录以外的导出目录。</translation></message>
+        <message><source>Choose a build folder outside the active deployment directory.</source><translation>请选择当前部署目录以外的构建目录。</translation></message>
+        <message><source>Could not prepare the Visual Studio build environment.</source><translation>无法准备 Visual Studio 构建环境。</translation></message>
+        <message><source>Deployment directory</source><translation>部署目录</translation></message>
+        <message><source>The deployment directory contains a blueprint project. Choose a different deployment directory.</source><translation>部署目录中已有蓝图工程，请另选部署目录。</translation></message>
+        <message><source>Choose a deployment folder outside the generated workspace.</source><translation>请选择生成工作区以外的部署目录。</translation></message>
+        <message><source>Choose a deployment folder outside the build directory.</source><translation>请选择构建目录以外的部署目录。</translation></message>
+        <message><source>Awaiting review · %1</source><translation>待审阅 · %1</translation></message>
     </context>
     <context>
         <name>ProjectExporter</name>
@@ -1738,5 +1825,103 @@ Blueprint Editor 的 MIT 许可证不能替代 Qt 或其他第三方组件的许
         <message><source>The provider returned an invalid edit list. Nothing was applied.</source><translation>服务返回的编辑列表无效，未应用任何改动。</translation></message>
         <message><source>Restore original request</source><translation>恢复原请求</translation></message>
         <message><source>Request restored. Validate these edits locally before applying.</source><translation>已恢复原请求。应用前请在本地重新校验这些编辑。</translation></message>
+        <message><source>Changes: %1   ·   Affected nodes: %2   ·   Connections: %3</source><translation>改动 %1 项   ·   涉及节点 %2 个   ·   连线 %3 条</translation></message>
+        <message><source>Blueprint draft</source><translation>蓝图草案</translation></message>
+        <message><source>Enter workbench</source><translation>进入工作台</translation></message>
+        <message><source>Back to edit</source><translation>返回修改</translation></message>
+        <message><source>AI is unavailable for this project. Preview locally instead.</source><translation>当前工程无法使用 AI，请改用本地预览。</translation></message>
+        <message><source>AI requires confirmation before each request.</source><translation>每次向 AI 发送请求前都需确认。</translation></message>
+        <message><source>Preparing a local proposal…</source><translation>正在本地生成建议…</translation></message>
+        <message><source>Review the draft before entering the workbench. No code will be generated.</source><translation>请先核对草案，再进入工作台。此步骤不会生成代码。</translation></message>
+        <message><source>Qt Widgets · %1
+Includes node descriptions, the unit ID, language and editing rules. Project files and chat history are excluded.</source><translation>Qt Widgets · %1
+将一并发送节点描述、单元标识、语言和编辑规则，不会发送工程文件或对话记录。</translation></message>
+        <message><source>Sending the confirmed request to %1…</source><translation>正在向 %1 发送已确认的请求…</translation></message>
+    </context>
+    <context>
+        <name>OutputPanel</name>
+        <message><source>Problems</source><translation>问题</translation></message>
+        <message><source>Output</source><translation>输出</translation></message>
+        <message><source>Generation</source><translation>生成</translation></message>
+        <message><source>Build</source><translation>构建</translation></message>
+        <message><source>Run</source><translation>运行</translation></message>
+        <message><source>Folders</source><translation>目录</translation></message>
+        <message><source>No problems reported.</source><translation>暂无问题。</translation></message>
+        <message><source>Blueprint project</source><translation>蓝图工程</translation></message>
+        <message><source>Generation history</source><translation>生成历史</translation></message>
+        <message><source>Application output appears here.</source><translation>此处显示应用程序输出。</translation></message>
+        <message><source>Expand panel</source><translation>展开面板</translation></message>
+        <message><source>Collapse panel</source><translation>收起面板</translation></message>
+        <message><source>Project · %1</source><translation>工程 · %1</translation></message>
+    </context>
+    <context>
+        <name>P2GChat</name>
+        <message><source>Draft opened in the workbench.</source><translation>已在工作台中打开草案。</translation></message>
+        <message><source>Blueprint updated.</source><translation>蓝图已更新。</translation></message>
+        <message><source>%1 · Applied %2</source><translation>%1 · 已应用 %2</translation></message>
+        <message><source>%1 · Rejected %2</source><translation>%1 · 已拒绝 %2</translation></message>
+        <message><source>Project chat</source><translation>工程对话</translation></message>
+        <message><source>Describe a change to this blueprint. You can review each suggestion before applying it.</source><translation>描述你想对蓝图做的改动。每条建议都可以先核对，再应用。</translation></message>
+        <message><source>Describe a blueprint change…</source><translation>描述你想对蓝图做的改动…</translation></message>
+        <message><source>Describe a blueprint change</source><translation>描述蓝图改动</translation></message>
+        <message><source>Suggestion mode</source><translation>建议模式</translation></message>
+        <message><source>Local rules</source><translation>本地规则</translation></message>
+        <message><source>Online AI</source><translation>在线 AI</translation></message>
+        <message><source>Preview suggestion</source><translation>预览建议</translation></message>
+        <message><source>Save and check</source><translation>保存并检查</translation></message>
+        <message><source>Save and check the blueprint</source><translation>保存并检查蓝图</translation></message>
+        <message><source>Generate</source><translation>生成</translation></message>
+        <message><source>Review</source><translation>审阅</translation></message>
+        <message><source>Review code for %1</source><translation>审阅 %1 的代码</translation></message>
+        <message><source>Retry</source><translation>重试</translation></message>
+        <message><source>Retry generation for %1</source><translation>重新生成 %1 的代码</translation></message>
+        <message><source>Cancel</source><translation>取消</translation></message>
+        <message><source>Cancel generation</source><translation>取消生成</translation></message>
+        <message><source>Unsaved blueprint changes</source><translation>蓝图有未保存的更改</translation></message>
+        <message><source>Code target · %1</source><translation>目标模块 · %1</translation></message>
+        <message><source>Confirm before sending this request and blueprint details. Chat history and project files are excluded.</source><translation>本次需求和蓝图详情将在确认后发送。不会发送对话记录或工程文件。</translation></message>
+        <message><source>Local preview uses the current blueprint. No network request.</source><translation>基于当前蓝图在本地预览，无需联网。</translation></message>
+        <message><source>On device</source><translation>本机</translation></message>
+        <message><source>%1 / 4096</source><translation>%1 / 4096</translation></message>
+        <message><source>Limit the request to 4096 characters.</source><translation>请将需求控制在 4096 个字符以内。</translation></message>
+        <message><source>Preview suggestion (Enter). Use Shift+Enter for a new line.</source><translation>按 Enter 预览建议，按 Shift+Enter 换行。</translation></message>
+    </context>
+    <context>
+        <name>P2GContext</name>
+        <message><source>Each online request includes the project summary, module requirements, direct interfaces, generated types and contract, and any approved module paths. Workspace implementations and chat history stay local.</source><translation>每次在线请求都会发送工程摘要、模块需求、直接关联的接口、生成的类型与契约，以及已批准的模块路径。工作区中的实现代码和对话记录仅保留在本机。</translation></message>
+        <message><source>Rework sends the project summary, module requirements, direct interfaces, generated types and contract, review summary, IDs and hashes, submitted comments and excerpts, and the latest candidate paths and contents (up to 16 KiB per file). Workspace implementations and chat history stay local.</source><translation>返工时会发送工程摘要、模块需求、直接关联的接口、生成的类型与契约、审阅摘要、标识和哈希值、已提交的批注和摘录，以及最新候选文件的路径和内容（每个文件最多 16 KiB）。工作区中的实现代码和对话记录仅保留在本机。</translation></message>
+    </context>
+    <context>
+        <name>P2GDraft</name>
+        <message><source>The built-in Qt Widgets library is unavailable.</source><translation>内置 Qt Widgets 节点库不可用。</translation></message>
+        <message><source>Cannot create a temporary folder for the preview.</source><translation>无法为预览创建临时目录。</translation></message>
+        <message><source>Preparing a blank blueprint…</source><translation>正在准备空白蓝图…</translation></message>
+        <message><source>Cancel</source><translation>取消</translation></message>
+        <message><source>Blueprint preview</source><translation>蓝图预览</translation></message>
+        <message><source>Could not prepare the temporary blueprint. Try previewing again. %1</source><translation>无法准备临时蓝图，请重试预览。%1</translation></message>
+        <message><source>Cannot prepare the blueprint preview. %1</source><translation>无法准备蓝图预览。%1</translation></message>
+        <message><source>The preview is out of date. Preview the description again.</source><translation>预览已过期，请根据当前描述重新预览。</translation></message>
+        <message><source>Choose the built-in Qt Widgets library used for this preview.</source><translation>请选择本次预览使用的内置 Qt Widgets 节点库。</translation></message>
+        <message><source>Cannot verify the new project folder. Choose another location.</source><translation>无法验证新工程目录，请另选位置。</translation></message>
+    </context>
+    <context>
+        <name>P2GWorkbench</name>
+        <message><source>Home</source><translation>首页</translation></message>
+        <message><source>New project</source><translation>新建工程</translation></message>
+        <message><source>Open project</source><translation>打开工程</translation></message>
+        <message><source>Project history</source><translation>工程历史</translation></message>
+        <message><source>Save</source><translation>保存</translation></message>
+        <message><source>Run</source><translation>运行</translation></message>
+        <message><source>Output</source><translation>输出</translation></message>
+        <message><source>AI settings</source><translation>AI 设置</translation></message>
+        <message><source>Node library</source><translation>节点库</translation></message>
+        <message><source>Templates</source><translation>模板库</translation></message>
+        <message><source>Recent projects</source><translation>最近的工程</translation></message>
+        <message><source>Chat</source><translation>对话</translation></message>
+        <message><source>Blueprint</source><translation>蓝图</translation></message>
+        <message><source>Split</source><translation>分屏</translation></message>
+        <message><source>Toggle navigation</source><translation>切换导航</translation></message>
+        <message><source>Toggle properties</source><translation>切换属性面板</translation></message>
+        <message><source>More actions</source><translation>更多操作</translation></message>
     </context>
 </TS>

@@ -45,6 +45,9 @@ public:
                           ProjectScaffolder::Mode mode = ProjectScaffolder::Mode::ModulesOnly,
                           ContextGuard contextGuard = {});
 
+    // Call before mounting this review in the workbench. The same session,
+    // drafts and close/finish handling are shared with the standalone dialog.
+    void prepareForWorkbench();
     void invalidateContext();
     void setFollowingGenerationPending(bool pending);
     void handleRegenerationSucceeded(const CandidateBatch &batch);
@@ -60,8 +63,13 @@ public:
     void reject() override;
 signals:
     void stopFollowingGenerationRequested();
+    void backToCanvasRequested();
+    void fileDecisionRecorded(const QString &relativePath, bool accepted);
 protected:
     void changeEvent(QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 private:
     struct Impl;
     std::unique_ptr<Impl> d;

@@ -26,7 +26,8 @@ public:
 
     GenerationPlanDialog(const BlueprintDocument &document, const QString &workspace,
                          const QString &sourceIdentity, const AiProviderSettings &provider,
-                         QWidget *parent = nullptr, IncrementalGeneration::PlannedUpdate update = {});
+                         QWidget *parent = nullptr, IncrementalGeneration::PlannedUpdate update = {},
+                         const QString &retryNode = {});
     QVector<Request> selectedNodes() const;
     QString resumeNode() const { return m_resumeNode; }
     bool contractsOnly() const { return m_contractsOnly; }
@@ -42,4 +43,5 @@ private:
     QString m_resumeNode;
     bool m_contractsOnly = false;
     IncrementalGeneration::PlannedUpdate m_update;
+    std::optional<ProjectScaffolder::Scaffold> m_preview;
 };

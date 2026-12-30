@@ -1,9 +1,12 @@
 #include "app/generation_plan_dialog.h"
 
 #include "ai/ai_provider_settings.h"
+#include "app/generation_controller.h"
+#include "app/p2g_context.h"
 #include "app/project_snapshot_p.h"
 #include "blueprint/blueprint_document.h"
 #include "generation/generation_service.h"
+#include "generation/prompt_compiler.h"
 #include "generation/workspace_io.h"
 #include "workspace/workspace_file_policy.h"
 
@@ -13,11 +16,13 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QPlainTextEdit>
 #include <QSignalBlocker>
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
+#include <QTabWidget>
 #include <QVBoxLayout>
 
 namespace {
@@ -176,6 +181,29 @@ QString portSummary(const QVector<PortSpec> &ports)
     return labels.isEmpty() ? QStringLiteral("—") : labels.join(", ");
 }
 
+// The plan can precede creation of the workspace. Derive the public headers
+// and Blueprint context in memory just as the runtime scaffold will.
+QString contextPreview(const ProjectScaffolder::Scaffold &scaffold, const QJsonObject &manifest,
+                       const QString &nodeId)
+{
+    const auto ir = QJsonDocument::fromJson(scaffold.files.value("src/contracts/blueprint.json")).object();
+    const auto context = P2GContext::moduleContext(ir, nodeId);
+    const auto modules = context.value("modules").toArray();
+    const auto types = scaffold.files.value("src/contracts/types.h");
+    const auto contract = scaffold.files.value("src/modules/" + nodeId + "/contract.h");
+    if (modules.size() != 1 || types.isEmpty() || contract.isEmpty()) return {};
+
+    QStringList sections{GenerationPlanDialog::tr("Module %1").arg(nodeId)};
+    const auto paths = P2GContext::approvedPaths(manifest, nodeId);
+    if (!paths.isEmpty())
+        sections << GenerationPlanDialog::tr("Approved paths: %1").arg(paths.join(", "));
+    sections << PromptCompiler::compileProjectPrompt(context)
+             << QString::fromUtf8(QJsonDocument(modules.first().toObject()).toJson(QJsonDocument::Indented))
+             << QStringLiteral("src/contracts/types.h\n") + QString::fromUtf8(types)
+             << QStringLiteral("src/modules/%1/contract.h\n").arg(nodeId) + QString::fromUtf8(contract);
+    return sections.join(QStringLiteral("\n\n"));
+}
+
 QStringList changeLabels(const IncrementalGeneration::Impact &impact)
 {
     using Dialog = GenerationPlanDialog;
@@ -194,12 +222,13 @@ QStringList changeLabels(const IncrementalGeneration::Impact &impact)
 
 GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, const QString &workspace,
                                            const QString &identity, const AiProviderSettings &provider,
-                                           QWidget *parent, IncrementalGeneration::PlannedUpdate transition)
+                                           QWidget *parent, IncrementalGeneration::PlannedUpdate transition,
+                                           const QString &retryNode)
     : QDialog(parent), m_nodes(new QListWidget(this)), m_update(std::move(transition))
 {
     setObjectName("generationPlanDialog");
     setWindowTitle(tr("Generation plan"));
-    resize(720, 540);
+    resize(760, 600);
     auto *layout = new QVBoxLayout(this);
     const auto label = [this, layout](const QString &message) {
         auto *text = new QLabel(message, this);
@@ -212,8 +241,14 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
     auto font = heading->font();
     font.setBold(true);
     heading->setFont(font);
-    label(tr("Model %1 on %2").arg(provider.model, provider.displayOrigin()));
-    label(tr("Workspace: %1").arg(workspace));
+    auto *destination = label(tr("Online generation · %1 on %2").arg(
+        GenerationController::sanitizeSafeText(provider.model), provider.displayOrigin()));
+    destination->setObjectName("generationPlanProvider");
+    destination->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto *directory = label(tr("Workspace: %1").arg(workspace));
+    directory->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    directory->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    directory->setToolTip(workspace.toHtmlEscaped());
     auto *notice = label({});
     notice->setVisible(bool(m_update));
     auto *selection = new QHBoxLayout;
@@ -239,9 +274,15 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
     if (m_update) manifest = m_update->previewManifest();
     else if (!WorkspaceIo::loadManifest(workspace, manifest, nullptr)) manifest = {};
     auto baseline = m_update ? m_update->baseline() : IncrementalGeneration::fingerprints(document);
+    // Retrying limits the visible rows, never the graph used to compute
+    // upstream impacts or the actual request context.
+    const auto showNode = [&retryNode](const BlueprintNode &node) {
+        return (node.type == NodeType::LogicModule || node.type == NodeType::UiPage)
+            && (retryNode.isEmpty() || node.id == retryNode);
+    };
     QVector<ModuleState> modules;
     for (const auto &node : document.nodes) {
-        if (node.type != NodeType::LogicModule && node.type != NodeType::UiPage) continue;
+        if (!showNode(node)) continue;
         auto module = inspect(workspace, node.id, identity, manifest);
         if (module.decision == Decision::New) baseline.remove(node.id);
         if (!m_update && !module.reviewDigest.isEmpty()
@@ -261,7 +302,7 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
     int index = 0;
     int firstAffected = -1;
     for (const auto &node : document.nodes) {
-        if (node.type != NodeType::LogicModule && node.type != NodeType::UiPage) continue;
+        if (!showNode(node)) continue;
         const auto &module = modules.at(index++);
         const auto state = module.decision;
         const auto impact = impacts.value(node.id);
@@ -334,11 +375,39 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
     details->setAccessibleName(tr("Affected files and dependencies"));
     details->setReadOnly(true);
     details->setMinimumHeight(60);
-    layout->addWidget(details, 1);
+    auto *tabs = new QTabWidget(this);
+    tabs->setObjectName("generationPlanDetails");
+    tabs->addTab(details, tr("Local impact"));
+    auto *preview = new QPlainTextEdit(tabs);
+    preview->setObjectName("generationContextDetails");
+    preview->setReadOnly(true);
+    preview->setAccessibleName(tr("Request context"));
+    preview->setMinimumHeight(60);
+    tabs->addTab(preview, tr("Request context"));
+    layout->addWidget(tabs, 2);
+
+    // Render only when the user opens the context tab. Never use the current
+    // canvas selection or read implementation files to populate this preview.
+    const auto showContext = [this, tabs, preview, document, manifest] {
+        if (tabs->currentWidget() != preview) return;
+        const auto *row = m_nodes->currentItem();
+        if (!row || row->checkState() != Qt::Checked) {
+            preview->setPlainText(tr("This module is unchecked. No request is planned for it."));
+            return;
+        }
+        const auto nodeId = row->data(NodeId).toString();
+        if (!m_preview)
+            m_preview = m_update ? std::optional{m_update->target()} : ProjectScaffolder::renderRuntime(document);
+        const auto text = m_preview ? contextPreview(*m_preview, manifest, nodeId) : QString();
+        preview->setPlainText(text.isEmpty() ? tr("Cannot prepare the module context. Check the Blueprint.") : text);
+    };
+    connect(tabs, &QTabWidget::currentChanged, this, showContext);
     auto *count = label({});
     count->setObjectName("generationPlanCount");
-    label(tr("Each request sends module instructions, contracts and approved file paths to the provider and may incur charges. "
-             "Accept all files and close each review to continue. Closing early or rejecting a file stops the queue."));
+    auto *scope = label(P2GContext::generationScope());
+    scope->setObjectName("generationPlanScope");
+    label(tr("Requests may incur charges. Accept all files and close each review to continue. "
+             "Closing early or rejecting a file stops the queue."));
     auto *actions = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
     layout->addWidget(actions);
     auto *resume = actions->addButton(tr("Resume review"), QDialogButtonBox::ActionRole);
@@ -351,7 +420,7 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
         m_contractsOnly = true;
         accept();
     });
-    auto *start = actions->addButton(tr("Start generation"), QDialogButtonBox::ActionRole);
+    auto *start = actions->addButton(tr("Send and generate"), QDialogButtonBox::ActionRole);
     start->setObjectName("startGenerationPlan");
     start->setProperty("role", "primary");
     start->setToolTip(tr("Check one or more modules before starting."));
@@ -360,7 +429,7 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
     resume->setAutoDefault(false);
     actions->button(QDialogButtonBox::Cancel)->setText(tr("Cancel"));
     actions->button(QDialogButtonBox::Cancel)->setDefault(true);
-    const auto update = [this, count, start, resume, pending, only, details, contracts, local] {
+    const auto update = [this, count, start, resume, pending, only, details, contracts, local, showContext] {
         const auto size = selectedNodes().size();
         count->setText(tr("Selected modules: %1    Planned AI requests: %1").arg(size)
                        + tr("    Awaiting review: %1").arg(pending));
@@ -370,6 +439,7 @@ GenerationPlanDialog::GenerationPlanDialog(const BlueprintDocument &document, co
         resume->setEnabled(row && row->data(AwaitingReview).toBool());
         only->setEnabled(row && row->data(CanSelect).toBool());
         if (row) details->setPlainText(row->data(Details).toString());
+        showContext();
     };
     connect(affected, &QPushButton::clicked, this, [this, update] {
         const QSignalBlocker guard(m_nodes);
