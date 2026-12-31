@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "projectId": "counter",
+  "projectName": "Counter",
+  "pluginLocks": [
+    {
+      "pluginId": "org.blueprint.core",
+      "package": "blueprint-core",
+      "version": "0.1.0",
+      "sha256": "f2bd240a898a5589aa1c76ca58d40e05d18319eb86cf079dbedfb6f6a36b2d5e",
+      "pluginApiVersion": "1.0-draft"
+    },
+    {
+      "pluginId": "org.blueprint.qt",
+      "package": "blueprint-qt-target",
+      "version": "0.2.0",
+      "sha256": "7df1a6aeec212d46fc0257282aad88f40a4f9c46ec8fbe3c5e6dd4b033564224",
+      "pluginApiVersion": "1.0-draft"
+    }
+  ],
+  "units": [
+    {
+      "id": "main",
+      "targetId": "org.blueprint.qt/widgets",
+      "pluginId": "org.blueprint.qt",
+      "settings": {}
+    }
+  ],
+  "nodes": [{"id":"start","unitId":"main","typeId":"org.blueprint.qt/start","nodeDefinitionVersion":"1.0.0-draft.1","properties":{"name":"Start"},"ports":[{"id":"flow-out","name":"Flow","direction":"out","kind":"control","typeId":"org.blueprint.core/control-flow@1"}]},{"id":"logic","unitId":"main","typeId":"org.blueprint.qt/logic-module","nodeDefinitionVersion":"1.0.0-draft.1","properties":{"name":"Counter","description":"Start the counter at 8. On each button click, increment by 20 and output the message and count."},"ports":[{"id":"flow-in","name":"Flow","direction":"in","kind":"control","typeId":"org.blueprint.core/control-flow@1"},{"id":"flow-out","name":"Flow","direction":"out","kind":"control","typeId":"org.blueprint.core/control-flow@1"},{"id":"message-out","name":"message","direction":"out","kind":"data","typeId":"org.blueprint.qt/QString@1"},{"id":"count-out","name":"count","direction":"out","kind":"data","typeId":"org.blueprint.qt/int@1"}]},{"id":"page","unitId":"main","typeId":"org.blueprint.qt/ui-page","nodeDefinitionVersion":"1.0.0-draft.1","properties":{"name":"Counter view","description":"Show a button and the current count. Use the step specified by the logic module."},"ports":[{"id":"flow-in","name":"Flow","direction":"in","kind":"control","typeId":"org.blueprint.core/control-flow@1"},{"id":"flow-out","name":"Flow","direction":"out","kind":"control","typeId":"org.blueprint.core/control-flow@1"},{"id":"message-in","name":"message","direction":"in","kind":"data","typeId":"org.blueprint.qt/QString@1"},{"id":"count-in","name":"count","direction":"in","kind":"data","typeId":"org.blueprint.qt/int@1"}]},{"id":"end","unitId":"main","typeId":"org.blueprint.qt/end","nodeDefinitionVersion":"1.0.0-draft.1","properties":{"name":"End"},"ports":[{"id":"flow-in","name":"Flow","direction":"in","kind":"control","typeId":"org.blueprint.core/control-flow@1"}]}],
+  "edges": [{"id":"start-logic","kind":"control","source":{"nodeId":"start","portId":"flow-out"},"target":{"nodeId":"logic","portId":"flow-in"}},{"id":"logic-page","kind":"control","source":{"nodeId":"logic","portId":"flow-out"},"target":{"nodeId":"page","portId":"flow-in"}},{"id":"page-end","kind":"control","source":{"nodeId":"page","portId":"flow-out"},"target":{"nodeId":"end","portId":"flow-in"}},{"id":"message","kind":"data","source":{"nodeId":"logic","portId":"message-out"},"target":{"nodeId":"page","portId":"message-in"}},{"id":"count","kind":"data","source":{"nodeId":"logic","portId":"count-out"},"target":{"nodeId":"page","portId":"count-in"}}],
+  "channels": [],
+  "driverBindings": [],
+  "extensions": {}
+}
