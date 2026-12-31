@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createInterface, type Interface } from "node:readline/promises";
+import { setImmediate } from "node:timers/promises";
 import { AgentError, type RuntimeEvent } from "../contracts.ts";
 import type { ProtocolHost } from "../protocol/index.ts";
 
@@ -99,6 +100,13 @@ export async function conversation(host: PromptHost, resume: string | undefined,
   }
 }
 
+/** Let Node stop the pending Windows ConPTY read before close restores cooked mode. */
+export async function closeTerminal(lines: Interface) {
+  lines.pause();
+  await setImmediate();
+  lines.close();
+}
+
 export async function prompt(host: PromptHost, resume?: string) {
   const lines = createInterface({ input: process.stdin, output: process.stderr, historySize: 0 });
   const stop = new AbortController();
@@ -112,7 +120,7 @@ export async function prompt(host: PromptHost, resume?: string) {
   } catch (error) {
     if (!stop.signal.aborted) throw error;
   } finally {
-    process.off("SIGINT", cancel);
-    lines.close();
+    try { await closeTerminal(lines); }
+    finally { process.off("SIGINT", cancel); }
   }
 }
