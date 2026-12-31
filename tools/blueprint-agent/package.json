@@ -8,9 +8,9 @@
     "npm": ">=11.16.0 <12"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.test.json",
-    "build": "tsc -p tsconfig.json",
-    "test": "node --test --test-concurrency=3 \"test/**/*.test.ts\""
+    "typecheck": "node scripts/build-qbg.mjs && tsc --noEmit -p tsconfig.test.json",
+    "build": "node scripts/build-qbg.mjs && tsc -p tsconfig.json",
+    "test": "node scripts/build-qbg.mjs && node --test --test-concurrency=3 \"test/**/*.test.ts\""
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.12.0",
